@@ -85,8 +85,19 @@ TTS/朗读、在线书城、云同步、账号体系、PDF/MOBI/AZW3、整书自
 | 追加 | AI Agent loop（read_chapter / web_search / web_fetch，4 轮） | ✅ 2026-12-04 |
 | 追加 | Markdown 渲染、role 修复、工具误判修复、封面/页宽/滚动修复 | ✅ 2026-12-04 |
 | 追加 | 书页滚动条改为自绘（细/无轨道/闲置淡出/靠近边缘唤醒） | ✅ 2026-12-04 |
+| 复习① | 存储 v2（cards/reviewLogs/studySessions）、SM-2 调度、复习 Tab 自评 | ✅ 2026-12-04 |
 
 ### 2.2 关键模块现状
+
+**AI 陪读与复习（第一阶段已完成，2026-12-04）**
+- 方案文档：`AI陪读与复习功能技术方案.docx`（**本地参考，未入库**）。接口契约：`docs/STAGE1-CONTRACT.md`（已入库，后续阶段照它分派）。
+- **存储**：DB 版本 1→2，新增 `cards` / `reviewLogs` / `studySessions`。索引改用 `STORE_INDEXES` 映射表按 store 声明（旧逻辑表达不了 due/state 这类索引）。
+- **到期查询必须走索引**：`listDueCards` 用 `index('due').openCursor(IDBKeyRange.upperBound(now))`，不要 `getAll()` 再 filter（上万卡片会卡主线程）。`countDueCards` 也必须过滤 `state:'suspended'`，否则「待复习 N 张」与实际队列数量对不上。
+- **调度**：`views/library/study/scheduler.js` 是纯函数（无 storage/DOM 依赖），可 `node scheduler.test.mjs` 直接跑 11 个用例。`interval` 经唯一出口归一，保证 ≥1，杜绝 `due=now` 死循环。
+- **复习页**：图书馆内第 5 个 Tab（`state.screen = 'review'`），**不新增 hash 路由**。自评模式：问题 → 摘录折叠 → 答案+要点 → 四档自评（0/2/4/5）→ 重算落库 → 写 reviewLogs。
+- **每日上限是软提示**：30 张只用于文案，不 disabled 按钮、不截断队列。
+- **级联删除顺序**：`state.js` 的 `data.removeBook` 必须先取卡片 id 再删卡片，否则 reviewLogs 清不掉。
+- **备份**：`exportAll` 遍历 `STORES` 自动覆盖新表，本阶段无需改 `backupProvider`。但备份格式 `version: 1` 未动，做备份时需处理「旧备份不含新表」的提示。
 
 **阅读器布局（步 14 + 后续修正）**
 - 栅格：左 240（图标条常驻 56 + 面板 184）、正文容器 720–900（默认 760）居中、右 380（可拖 320–560）。
@@ -343,6 +354,10 @@ CDP_WINDOW=1500,900 CDP_SHOT="$PWD/preview-x.png" node tools/cdp-run.js "http://
 | `_probe35` | 三栏布局 / 图标条 / 拖拽 / 模式 / 断点 |
 | `_probe37` | 白底书 + 深色主题 + 滚动模式 900px |
 | `_probe38` | 书页滚动条：闲置淡出 / 滚动唤醒 / 靠近右缘唤醒 / 边缘穿透 / 分页隐藏 |
+| `_probe39` | 复习第一阶段集成：迁移索引 / CRUD / 到期查询 / 评分落库 / Tab 渲染 / 自评流程（41 项） |
+| `_probe39a` | 仅存储层：迁移、三 store、due 范围查、备份覆盖（30 项） |
+| `_probe39b` | 级联删除：删书后 cards / reviewLogs / studySessions 不留孤儿（11 项） |
+| `_probe39c` | 为复习页截图造数据（配合 `tools/cdp-review-shot.js`） |
 
 ### 6.5 mock 场景（`tools/mock-llm.js`）
 `mock-chat`（普通流式）、`slow-model`（慢流测中断）、`no-tools`（400 不支持工具）、`agent-mock`（调 web_search）、`book-mock` / `book-mock-2`（调 read_chapter 第 0/2 章）、`fetch-mock`（调 web_fetch）、`strict-roles`（role 严格校验）、`toolword-error`（含 tool 枚举的 400）、`missing-model`（404）。

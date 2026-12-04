@@ -2,23 +2,64 @@
    业务只调 storage.listBooks() 这类函数；IndexedDB 字样只出现在实现内部。
    内存缓存 + 异步落盘：翻书 / 打开书走内存秒开，落盘失败也不阻塞本次使用。 */
 const DB_NAME = 'my-workbench';
-const STORES = ['books', 'annotations', 'bookmarks', 'sessions', 'skills', 'chunks', 'meta'];
+/* 版本 2 加入 AI 陪读与复习的三个 store；顺序即导出顺序，备份按此遍历 */
+const DB_VERSION = 2;
+const STORES = ['books', 'annotations', 'bookmarks', 'sessions', 'skills', 'chunks', 'meta',
+                'cards', 'reviewLogs', 'studySessions'];
+/* 索引按 store 分别声明：原来用「除 books/meta/skills 外一律建 bookId」的统一逻辑，
+   新 store 各自需要 due/cardId/ts 这类索引，统一逻辑表达不了 */
+const STORE_INDEXES = {
+  books: [],
+  annotations: ['bookId'],
+  bookmarks: ['bookId'],
+  sessions: ['bookId'],
+  skills: [],
+  chunks: ['bookId'],
+  meta: [],
+  cards: ['bookId', 'due', 'state'],
+  reviewLogs: ['cardId', 'ts'],
+  studySessions: ['bookId', 'startedAt']
+};
 let dbPromise = null;
 const cache = new Map();
 
+/* 迁移失败与普通读写失败要分开：前者必须让 UI 看到「只读，可重建」，
+   后者按原设计降级成空值继续跑，否则界面会整块白掉 */
+function makeUpgradeError(e) {
+  const err = new Error('storage upgrade failed: ' + (e && e.message ? e.message : String(e)));
+  err.name = 'StorageUpgradeError';
+  return err;
+}
+function isUpgradeError(e) {
+  return !!e && e.name === 'StorageUpgradeError';
+}
+/* 只补缺失的 store：已存在的 store 再 createObjectStore 会清空老数据，必须先 contains 判 */
+function ensureStore(d, s) {
+  if (d.objectStoreNames.contains(s)) return;
+  const os = d.createObjectStore(s, { keyPath: 'id' });
+  for (const idx of STORE_INDEXES[s] || []) os.createIndex(idx, idx);
+}
+function upgrade(d, oldVersion) {
+  /* 只写增量：以后升版本继续往下追加块，别改已发布的块，否则老库会漏建 store */
+  if (oldVersion < 2) for (const s of STORES) ensureStore(d, s);
+}
 function openDB() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((ok, no) => {
-    const rq = indexedDB.open(DB_NAME, 1);
-    rq.onupgradeneeded = () => {
-      const d = rq.result;
-      for (const s of STORES) if (!d.objectStoreNames.contains(s)) {
-        const os = d.createObjectStore(s, { keyPath: 'id' });
-        if (s !== 'books' && s !== 'meta' && s !== 'skills') os.createIndex('bookId', 'bookId');
+    const rq = indexedDB.open(DB_NAME, DB_VERSION);
+    let upgradeErr = null;
+    rq.onupgradeneeded = event => {
+      try {
+        upgrade(rq.result, event.oldVersion);
+      } catch (e) {
+        /* 在升级事务里抛错会让浏览器整体回滚，v1 数据原样保留；
+           包装成可识别错误交给上层提示，不静默吞掉 */
+        upgradeErr = makeUpgradeError(e);
+        try { rq.transaction.abort(); } catch {}
       }
     };
-    rq.onsuccess = () => ok(rq.result);
-    rq.onerror = () => no(rq.error);
+    rq.onsuccess = () => (upgradeErr ? no(upgradeErr) : ok(rq.result));
+    rq.onerror = () => no(upgradeErr || rq.error || new Error('storage open failed'));
   });
   return dbPromise;
 }
@@ -59,36 +100,114 @@ async function get(store, id) {
   const key = store + ':' + id;
   if (cache.has(key)) return cache.get(key);
   try { const r = await readDisk(store, id); if (r) cache.set(key, r); return r; }
-  catch { return null; }
+  catch (e) { if (isUpgradeError(e)) throw e; return null; }
 }
 function withTimeout(promise, ms, fallback) {
   return Promise.race([promise, new Promise(ok => setTimeout(() => ok(fallback), ms))]);
 }
 /* 读列表：失败/超时返回 null（区别于合法的空数组），调用方决定是否重试 */
-async function readAll(store, bookId, ms) {
+async function readAll(store, filter, ms, indexName = 'bookId') {
   try {
     const rows = await withTimeout(tx(store, 'readonly', os => {
-      const rq = bookId && os.indexNames.contains('bookId')
-        ? os.index('bookId').getAll(bookId) : os.getAll();
+      const rq = filter && os.indexNames.contains(indexName)
+        ? os.index(indexName).getAll(filter) : os.getAll();
       return { __rq: rq };
     }), ms, null);
     return Array.isArray(rows) ? rows : [];
-  } catch { return null; }
+  } catch (e) {
+    /* 迁移失败不是「读不到」，降级成空列表会让界面显示空库，必须往上抛 */
+    if (isUpgradeError(e)) throw e;
+    return null;
+  }
 }
-async function all(store, bookId) {
+/* 按任意索引过滤读列表：reviewLogs 只有 cardId 维度，没有 bookId，故不能复用 all() 的固定索引 */
+async function allBy(store, filter, indexName) {
   /* 受限环境里首次读事务可能不回调：把「没读到」误当「空库」会造成示例书重复入库等连锁问题，超时后再试一次 */
-  let rows = await readAll(store, bookId, 1200);
-  if (rows === null) rows = await readAll(store, bookId, 2500);
+  let rows = await readAll(store, filter, 1200, indexName);
+  if (rows === null) rows = await readAll(store, filter, 2500, indexName);
   if (rows === null) rows = [];
   /* 写入立即可见：内存缓存覆盖磁盘结果，不等落盘回调（某些受限环境里 IDB 不回调也不会丢界面） */
   const merged = new Map(rows.map(r => [r.id, r]));
   const prefix = store + ':';
   for (const [k, v] of cache) {
     if (!k.startsWith(prefix)) continue;
-    if (bookId && v.bookId && v.bookId !== bookId) continue;
+    if (filter && v[indexName] && v[indexName] !== filter) continue;
     merged.set(v.id, v);
   }
   return Array.from(merged.values());
+}
+async function all(store, bookId) {
+  return allBy(store, bookId, 'bookId');
+}
+
+/* 到期卡片必须走 due 索引的范围扫描：卡片上万时 getAll 再 filter 会阻塞主线程，
+   项目已有翻页 103ms / 冷读 598ms 的卡顿，不能再引入同源问题 */
+function readDueRange(now, cap) {
+  return new Promise((ok, no) => {
+    openDB().then(d => {
+      const t = d.transaction('cards', 'readonly');
+      const rq = t.objectStore('cards').index('due').openCursor(IDBKeyRange.upperBound(now));
+      const out = [];
+      rq.onsuccess = () => {
+        const cur = rq.result;
+        /* 游标在索引键上正序推进，先到 due 小的；够 limit 就不再继续扫，省掉剩余遍历 */
+        if (!cur || out.length >= cap) { ok(out); return; }
+        if (cur.value.state !== 'suspended') out.push(cur.value);
+        cur.continue();
+      };
+      rq.onerror = () => no(rq.error);
+      t.onabort = () => no(t.error);
+    }).catch(no);
+  });
+}
+async function dueCards(now, cap) {
+  /* 与 all() 同款重试：受限环境首次读事务可能不回调，别把「没读到」当成「没有到期卡」 */
+  let rows = null;
+  try { rows = await withTimeout(readDueRange(now, cap), 1200, null); }
+  catch (e) { if (isUpgradeError(e)) throw e; rows = null; }
+  if (rows === null) {
+    try { rows = await withTimeout(readDueRange(now, cap), 2500, null); }
+    catch (e) { if (isUpgradeError(e)) throw e; rows = null; }
+  }
+  if (rows === null) rows = [];
+  /* 刚 put 还没落盘的卡片也要进队列，否则当次复习看不到新卡 */
+  const merged = new Map(rows.map(r => [r.id, r]));
+  for (const [k, v] of cache) {
+    if (!k.startsWith('cards:')) continue;
+    if (v.state === 'suspended') continue;
+    if (typeof v.due !== 'number' || v.due > now) continue;
+    merged.set(v.id, v);
+  }
+  const list = Array.from(merged.values()).sort((a, b) => a.due - b.due);
+  return cap === Infinity ? list : list.slice(0, cap);
+}
+async function countDue(now) {
+  /* 必须和 listDueCards 用同一套过滤条件：只 count 索引会把 suspended 也数进去，
+     于是「今日待复习 3 张」点进去只有 2 张。索引 count 无法过滤非键字段，
+     所以退化为游标扫描（只取值不取全量记录，仍比 getAll 省内存） */
+  const run = () => new Promise((ok, no) => {
+    openDB().then(d => {
+      const t = d.transaction('cards', 'readonly');
+      const rq = t.objectStore('cards').index('due').openCursor(IDBKeyRange.upperBound(now));
+      let n = 0;
+      rq.onsuccess = () => {
+        const cur = rq.result;
+        if (!cur) { ok(n); return; }
+        if (cur.value.state !== 'suspended') n++;
+        cur.continue();
+      };
+      rq.onerror = () => no(rq.error);
+      t.onabort = () => no(t.error);
+    }).catch(no);
+  });
+  let n = null;
+  try { n = await withTimeout(run(), 1200, null); }
+  catch (e) { if (isUpgradeError(e)) throw e; n = null; }
+  if (n === null) {
+    try { n = await withTimeout(run(), 2500, null); }
+    catch (e) { if (isUpgradeError(e)) throw e; n = null; }
+  }
+  return typeof n === 'number' ? n : 0;
 }
 
 export const storage = {
@@ -123,6 +242,24 @@ export const storage = {
     for (const r of rows) del('chunks', r.id);
     window.dispatchEvent(new CustomEvent('wb:chunks-changed', { detail: { bookId } }));
   },
+
+  /* 问答卡片：有 bookId 走 bookId 索引，省略则整表读 */
+  listCards: bookId => all('cards', bookId),
+  getCard: id => get('cards', id),
+  putCard: rec => put('cards', rec),
+  deleteCard: id => del('cards', id),
+  /* 到期队列按 due 升序截断；limit 省略即不截断 */
+  listDueCards: (now, limit) => dueCards(now, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity),
+  countDueCards: now => countDue(now),
+
+  /* 复习记录只有 cardId 维度，没有 bookId */
+  listReviewLogs: cardId => allBy('reviewLogs', cardId, 'cardId'),
+  putReviewLog: rec => put('reviewLogs', rec),
+  deleteReviewLog: id => del('reviewLogs', id),
+
+  listStudySessions: bookId => all('studySessions', bookId),
+  putStudySession: rec => put('studySessions', rec),
+  deleteStudySession: id => del('studySessions', id),
 
   getMeta: key => get('meta', key),
   putMeta: (key, value) => put('meta', { id: key, value }),

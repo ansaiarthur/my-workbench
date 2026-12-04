@@ -1,14 +1,15 @@
-/* 图书馆模块入口：模块内四个 Tab（书库 / 统计 / 技能 / 设置）+ 阅读器 + 全库搜索 */
+/* 图书馆模块入口：模块内五个 Tab（书库 / 复习 / 统计 / 技能 / 设置）+ 阅读器 + 全库搜索 */
 import { $, esc, modal, closeModal, toast } from '../../lib/ui.js';
 import { state, bus, data } from './state.js';
 import { mountShelf, importFiles, ensureDemoBook } from './shelf.js';
 import { enterReader, leaveReader } from './reader.js';
 import { mountStats } from './stats.js';
+import { mountReview } from './review.js';
 import { mountSkills, mountSettings, ensureSkills } from './ai.js';
 import { search } from './search.js';
 
 export const meta = { key: 'library', title: '图书馆', sub: '本地书库 · AI 可对话' };
-const TABS = [['shelf', '书库'], ['stats', '统计'], ['skills', '技能'], ['settings', '设置']];
+const TABS = [['shelf', '书库'], ['review', '复习'], ['stats', '统计'], ['skills', '技能'], ['settings', '设置']];
 let bound = false, gTimer = null, viewRoot = null;
 
 export function mount(root) {
@@ -35,6 +36,7 @@ function redraw(root) {
     `<div class="tab ${state.screen === k ? 'on' : ''}" data-tab="${k}">${n}</div>`).join('')}</div><div id="libBody"></div>`;
   const body = $('#libBody');
   if (state.screen === 'shelf') mountShelf(body);
+  else if (state.screen === 'review') mountReview(body);
   else if (state.screen === 'stats') mountStats(body);
   else if (state.screen === 'skills') mountSkills(body);
   else if (state.screen === 'settings') mountSettings(body);

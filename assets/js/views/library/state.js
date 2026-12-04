@@ -79,10 +79,17 @@ export const data = {
   book: id => storage.getBook(id),
   saveBook: b => storage.putBook(b),
   async removeBook(id) {
+    /* 先记下卡片 id 再删卡片：复习记录挂在卡片上，顺序反了就查不到该清哪些记录 */
+    const cardIds = new Set((await storage.listCards(id)).map(c => c.id));
+    for (const log of await storage.listReviewLogs()) {
+      if (cardIds.has(log.cardId)) await storage.deleteReviewLog(log.id);
+    }
     for (const [list, del] of [
       [storage.listAnnotations, storage.deleteAnnotation],
       [storage.listBookmarks, storage.deleteBookmark],
-      [storage.listSessions, storage.deleteSession]
+      [storage.listSessions, storage.deleteSession],
+      [storage.listCards, storage.deleteCard],
+      [storage.listStudySessions, storage.deleteStudySession]
     ]) {
       const rows = await list.call(storage, id);
       for (const r of rows) await del.call(storage, r.id);
