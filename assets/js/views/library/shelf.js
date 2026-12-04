@@ -1,0 +1,239 @@
+/* 书库：批量导入、元数据解析、哈希去重、网格 / 列表、筛选排序、书籍管理 */
+import { makeBook } from '../../foliate/view.js';
+import { fileSource } from '../../lib/fileSource.js';
+import { $, esc, toast, modal, closeModal, setModalFoot, confirmBox, uid, fmtTime, fmtSize, today } from '../../lib/ui.js';
+import { state, bus, data } from './state.js';
+import { buildIndex } from './search.js';
+
+let rootEl = null;
+const fmt = x => !x ? '' : (typeof x === 'string' ? x : (typeof x === 'object' ? String(x[Object.keys(x)[0]] ?? '') : String(x)));
+const fmtA = x => Array.isArray(x) ? x.map(fmt).filter(Boolean).join(' / ') : fmt(x);
+const statusText = b => b.status === 'done' ? '已读完' : b.status === 'reading' ? '在读' : '未读';
+
+export function mountShelf(root) { rootEl = root; render(); }
+
+function blankBook(file, hash, title, author) {
+  return {
+    id: uid(), hash, title, author, publisher: '', published: '', language: '', isbn: '',
+    cover: null, file, size: file.size, addedAt: Date.now(), lastOpen: 0,
+    progress: 0, lastLoc: null, status: 'unread', fav: false, tags: [], group: '',
+    chapters: 0, words: 0, indexed: false
+  };
+}
+
+/* 先入库让用户立刻看到书，元数据 / 封面 / 全文索引在后台补：大书导入期间界面不阻塞 */
+async function enrich(rec, file, quiet) {
+  try {
+    const b = await makeBook(file);
+    const m = b.metadata || {};
+    const ident = m.identifier || m.isbn || '';
+    rec.isbn = typeof ident === 'object' ? String(ident.value || ident.ISBN || '') : String(ident);
+    rec.publisher = fmt(m.publisher) || '';
+    rec.published = fmt(m.published || m.date) || '';
+    rec.language = fmt(m.language) || '';
+    rec.chapters = b.sections?.length || 0;
+    if (fmt(m.title)) rec.title = fmt(m.title);
+    if (fmtA(m.author)) rec.author = fmtA(m.author);
+    try {
+      rec.cover = await Promise.race([
+        Promise.resolve(b.getCover?.()),
+        new Promise(ok => setTimeout(() => ok(null), 1200))
+      ]) || null;
+    } catch {}
+    await data.saveBook(rec); render();
+    const r = await buildIndex(rec.id, file, p => {
+      const el = document.querySelector(`[data-idx="${rec.id}"]`);
+      if (el && !p.finished) el.textContent = `建索引中 ${p.done}/${p.total}`;
+    }, b);
+    rec.words = r.words; rec.chapters = r.chapters; rec.indexed = true;
+    await data.saveBook(rec); render();
+    if (!quiet) toast(`《${rec.title}》已建好全文索引（${r.chunks.length} 块）`, 'ok');
+  } catch (e) { console.warn('补全书籍信息失败', e); }
+}
+
+export async function ensureDemoBook() {
+  const books = await data.books();
+  if (books.length) return;
+  try {
+    const res = await fetch('/demo-book.epub');
+    if (!res.ok) throw new Error('http ' + res.status);
+    const file = new File([await res.blob()], '深读练习册.epub', { type: 'application/epub+zip' });
+    /* 哈希必须与手动导入同一套（真实文件哈希），否则用户手动导入示例书无法去重 */
+    const hash = await fileSource.hash(file);
+    /* 拉取+哈希耗时后再查一次：all() 超时返回空列表的竞态下，避免重复入库 */
+    const dup = (await data.books()).find(b => b.hash === hash);
+    if (dup) return;
+    const rec = blankBook(file, hash, '深读练习册', '工作台示例');
+    await data.saveBook(rec);
+    render();
+    enrich(rec, file, true);
+  } catch (e) {
+    console.warn('示例书载入失败', e);
+    toast('示例书未自动载入，可点「导入 EPUB」', 'warn');
+  }
+}
+
+export async function importFiles(files, quiet = false) {
+  const list = Array.from(files || []).filter(f => /\.epub$/i.test(f.name));
+  if (!list.length) { toast('目前只支持 EPUB 格式', 'warn'); return; }
+  let added = 0;
+  for (const file of list) {
+    try {
+      const hash = await fileSource.hash(file);
+      const dup = (await data.books()).find(b => b.hash === hash);
+      if (dup) { toast(`《${dup.title}》已在书库，跳过重复导入`, 'warn'); continue; }
+      const rec = blankBook(file, hash, file.name.replace(/\.epub$/i, '') || '未命名', '未知作者');
+      await data.saveBook(rec);
+      added++;
+      render();
+      enrich(rec, file, quiet);
+    } catch (e) {
+      console.error(e);
+      toast(`《${file.name}》导入失败：${e.message || e}`, 'warn');
+    }
+  }
+  if (added && !quiet) toast(`已导入 ${added} 本`, 'ok');
+}
+
+function coverHTML(b, small = false) {
+  const url = b.cover instanceof Blob ? URL.createObjectURL(b.cover) : (typeof b.cover === 'string' ? b.cover : '');
+  const inner = url ? `<img src="${esc(url)}" alt="">` : '';
+  const style = `background:linear-gradient(135deg, var(--accent), var(--surface-3));color:var(--on-accent)`;
+  if (small) return `<div class="rc" style="${style}">${inner || esc((b.title || '书').slice(0, 4))}</div>`;
+  return `<div class="book-cover" style="${style}">
+    ${inner}
+    ${url ? '' : `<div class="bt">${esc((b.title || '未命名').slice(0, 14))}</div><div class="ba">${esc((b.author || '').slice(0, 16))}</div>`}
+    ${b.fav ? '<span style="position:absolute;top:8px;left:8px;font-size:13px">★</span>' : ''}
+  </div>`;
+}
+function bookOps(b) {
+  return `<button class="btn sm book-del" data-act="book-menu" data-id="${esc(b.id)}" title="更多操作">···</button>`;
+}
+async function render() {
+  if (!rootEl) return;
+  const books = await data.books();
+  const q = (state.shelfQuery || '').toLowerCase();
+  const filter = state.shelfFilter || 'all';
+  const view = state.shelfView || 'grid';
+  let list = books.filter(b => {
+    if (filter === 'fav' && !b.fav) return false;
+    if (['reading', 'unread', 'done'].includes(filter) && (b.status || 'unread') !== filter) return false;
+    if (q && !(`${b.title} ${b.author} ${(b.tags || []).join(' ')}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+  const order = { reading: 0, unread: 1, done: 2 };
+  list.sort((a, b) => (b.lastOpen || b.addedAt || 0) - (a.lastOpen || a.addedAt || 0));
+  const recent = books.filter(b => b.status === 'reading').sort((a, b) => (b.lastOpen || 0) - (a.lastOpen || 0))[0];
+
+  rootEl.innerHTML = `
+    ${recent ? `<div class="shelf-hero">
+      ${coverHTML(recent, true)}
+      <div style="flex:1;min-width:0">
+        <div class="hint">继续阅读</div>
+        <h3>${esc(recent.title)}</h3>
+        <div class="hint">${esc(recent.author)} · 已读 ${Math.round((recent.progress || 0) * 100)}% · ${fmtTime(recent.lastOpen)}</div>
+        <div class="progress mini-progress" style="margin-top:8px"><i style="width:${Math.round((recent.progress || 0) * 100)}%"></i></div>
+      </div>
+      <button class="btn primary sm" data-act="book-open" data-id="${esc(recent.id)}">继续读</button>
+    </div>` : ''}
+    <div class="shelf-tools">
+      <button class="btn primary sm" data-act="import">导入 EPUB</button>
+      <input id="shelfSearch" class="inp grow" placeholder="搜索书名 / 作者 / 标签" value="${esc(state.shelfQuery || '')}" style="max-width:260px">
+      <button class="btn sm ${view === 'grid' ? 'on' : ''}" data-act="view" data-v="grid">封面墙</button>
+      <button class="btn sm ${view === 'list' ? 'on' : ''}" data-act="view" data-v="list">列表</button>
+      <span style="flex:1"></span>
+      ${[['all', '全部'], ['reading', '在读'], ['unread', '未读'], ['done', '已读完'], ['fav', '收藏']].map(([k, n]) =>
+        `<span class="pill ${filter === k ? 'on' : ''}" data-act="filter" data-k="${k}" style="cursor:pointer">${n}</span>`).join('')}
+    </div>
+    <div class="section-title">我的书库 <span class="hint">共 ${books.length} 本 · 当前显示 ${list.length} 本</span></div>
+    ${list.length ? (view === 'grid'
+      ? `<div class="book-grid">${list.map(b => `
+        <div class="book" data-act="book-open" data-id="${esc(b.id)}">
+          ${bookOps(b)}
+          ${coverHTML(b)}
+          <div class="book-name">${esc(b.title)}</div>
+          <div class="book-meta">${esc(b.author)} · ${statusText(b)}${b.progress ? ' ' + Math.round(b.progress * 100) + '%' : ''}</div>
+          <div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
+          <div class="book-meta" data-idx="${esc(b.id)}">${b.indexed ? `${fmtSize(b.size)} · ${b.chapters} 章` : '建索引中…'}</div>
+        </div>`).join('')}</div>`
+      : `<div class="book-list">${list.map(b => `
+        <div class="book-row" data-act="book-open" data-id="${esc(b.id)}">
+          ${coverHTML(b, true)}
+          <div class="ri"><div class="rt">${esc(b.title)}</div>
+            <div class="rm">${esc(b.author)} · ${esc(statusText(b))} · ${b.chapters} 章 · ${fmtSize(b.size)}</div></div>
+          <div class="rp"><div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
+            <div class="rm" style="text-align:right">${Math.round((b.progress || 0) * 100)}% · ${fmtTime(b.lastOpen)}</div></div>
+          ${bookOps(b)}
+        </div>`).join('')}</div>`)
+      : `<div class="card"><div class="empty"><div class="empty-ill">书</div>
+          <div style="font-size:14px;color:var(--text)">${books.length ? '没有符合筛选条件的书' : '书库还是空的'}</div>
+          <div style="margin-top:6px">把 EPUB 拖进窗口，或点「导入 EPUB」开始</div></div></div>`}
+    <div class="hint mt16">文件哈希去重，重复导入会提示而不是静默覆盖。书籍与索引都存在本机，首次导入会自动建立全文索引。</div>`;
+
+  rootEl.onclick = async e => {
+    const t = e.target.closest('[data-act="book-menu"]');
+    if (t) { e.stopPropagation(); e.preventDefault(); bookMenu(t.dataset.id); return; }
+    const el = e.target.closest('[data-act]'); if (!el) return;
+    const act = el.dataset.act;
+    if (act === 'import') { $('#fileInput').click(); }
+    else if (act === 'view') { state.shelfView = el.dataset.v; render(); }
+    else if (act === 'filter') { state.shelfFilter = el.dataset.k; render(); }
+    else if (act === 'book-open') bus.emit('open-book', el.dataset.id);
+  };
+  rootEl.oninput = e => { if (e.target.id === 'shelfSearch') { state.shelfQuery = e.target.value; render(); } };
+  const fileInput = $('#fileInput');
+  if (fileInput && !fileInput.__bound) {
+    fileInput.__bound = true;
+    fileInput.addEventListener('change', () => { if (fileInput.files.length) importFiles(fileInput.files); fileInput.value = ''; });
+  }
+  const hint = $('#dropHint');
+  if (hint && !hint.__bound) {
+    hint.__bound = true;
+    let depth = 0;
+    document.addEventListener('dragenter', e => { e.preventDefault(); if (++depth === 1) hint.hidden = false; });
+    document.addEventListener('dragleave', e => { e.preventDefault(); if (--depth <= 0) { depth = 0; hint.hidden = true; } });
+    document.addEventListener('dragover', e => e.preventDefault());
+    document.addEventListener('drop', e => {
+      e.preventDefault(); depth = 0; hint.hidden = true;
+      if (e.dataTransfer?.files?.length) importFiles(e.dataTransfer.files);
+    });
+  }
+}
+
+async function bookMenu(id) {
+  const b = await data.book(id); if (!b) return;
+  const body = modal('书籍管理', `
+    <div class="kv"><span class="k">书名</span><span>${esc(b.title)}</span></div>
+    <div class="kv"><span class="k">作者</span><span>${esc(b.author)}</span></div>
+    <div class="kv"><span class="k">出版社 / 出版日期</span><span>${esc(b.publisher || '—')} / ${esc(b.published || '—')}</span></div>
+    <div class="kv"><span class="k">语言 / ISBN</span><span>${esc(b.language || '—')} / ${esc(b.isbn || '—')}</span></div>
+    <div class="kv"><span class="k">章节 / 字数 / 大小</span><span>${b.chapters} 章 / ${b.words || 0} 字 / ${fmtSize(b.size)}</span></div>
+    <div class="kv"><span class="k">加入时间</span><span>${fmtTime(b.addedAt)}</span></div>
+    <label class="field mt12"><span>重命名</span><input id="bkTitle" value="${esc(b.title)}"></label>
+    <div class="row2">
+      <label class="field"><span>分组 / 书单</span><input id="bkGroup" value="${esc(b.group || '')}" placeholder="如：2026 书单"></label>
+      <label class="field"><span>标签（逗号分隔）</span><input id="bkTags" value="${esc((b.tags || []).join(', '))}"></label>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:6px">
+      <button class="btn sm" data-act="bk-fav">${b.fav ? '取消收藏' : '收藏'}</button>
+      <button class="btn sm" data-act="bk-status">标记为${b.status === 'done' ? '在读' : '已读完'}</button>
+    </div>`,
+    `<button class="btn sm danger" data-act="bk-del">删除这本书</button>
+     <button class="btn sm" data-act="close-modal">取消</button>
+     <button class="btn primary sm" data-act="bk-save">保存</button>`);
+  body.closest('.modal-mask').addEventListener('click', async e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'bk-save') {
+      b.title = $('#bkTitle').value.trim() || b.title;
+      b.group = $('#bkGroup').value.trim();
+      b.tags = $('#bkTags').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      await data.saveBook(b); closeModal(); render(); toast('已保存', 'ok');
+    } else if (act === 'bk-fav') { b.fav = !b.fav; await data.saveBook(b); closeModal(); render(); }
+    else if (act === 'bk-status') { b.status = b.status === 'done' ? 'reading' : 'done'; await data.saveBook(b); closeModal(); render(); }
+    else if (act === 'bk-del') {
+      if (await confirmBox('删除书籍', `确定删除《${b.title}》吗？它的标注、书签、会话和索引也会一并删除，此操作无法撤销。`)) {
+        await data.removeBook(b.id); closeModal(); render(); toast('已删除');
+      }
+    }
+  });
+}

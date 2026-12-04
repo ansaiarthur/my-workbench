@@ -1,0 +1,66 @@
+/* 通用 UI 工具：与工作台一致的最小封装 */
+export const $ = s => document.querySelector(s);
+export const $$ = s => Array.from(document.querySelectorAll(s));
+export const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const today = () => new Date().toISOString().slice(0, 10);
+export const dateAdd = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+export const uid = () => 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+export const fmtTime = t => {
+  if (!t) return '—';
+  const d = new Date(t), now = new Date();
+  if (d.toDateString() === now.toDateString()) return '今天 ' + d.toTimeString().slice(0, 5);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+};
+export const fmtSize = n => !n ? '—' : (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB');
+
+export function toast(msg, kind) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind ? ' ' + kind : '');
+  el.textContent = msg;
+  $('#toastWrap')?.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 220); }, 2600);
+}
+
+/* modal 返回 body 元素，调用方自行绑定事件；closeModal 统一收口
+   注意：CSP 的 script-src 不含 'unsafe-inline'，模板里写内联 onclick 会被静默禁用，
+   所以「点弹窗内部不误关」必须在下方 document 级监听里判断，不能靠 stopPropagation。 */
+export function modal(title, bodyHTML, footHTML = '<button class="btn sm" data-act="close-modal">关闭</button>') {
+  $('#modalWrap').innerHTML = `<div class="modal-mask" data-act="close-modal"><div class="modal" style="width:640px">
+    <div class="modal-head"><div class="modal-title">${esc(title)}</div><button class="icon-btn" data-act="close-modal">✕</button></div>
+    <div class="modal-body" id="modalBody">${bodyHTML}</div>
+    <div class="modal-foot" id="modalFoot">${footHTML}</div>
+  </div></div>`;
+  return $('#modalBody');
+}
+export function closeModal() { $('#modalWrap').innerHTML = ''; }
+export function setModalFoot(html) { const f = $('#modalFoot'); if (f) f.innerHTML = html; }
+document.addEventListener('click', e => {
+  /* 点弹窗内部时 closest 会一路找到遮罩，不能据此关闭；
+     只认「点在自身带 close-modal 的元素（✕ / 取消按钮）」或「点遮罩空白」。 */
+  const el = e.target.closest('[data-act="close-modal"]');
+  if (e.target.classList?.contains('modal-mask') || (el && el === e.target)) closeModal();
+});
+
+export function download(filename, content, mime = 'text/plain;charset=utf-8') {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+/* 中文确认框：不阻塞渲染，避免原生 confirm 在沉浸阅读里打断 */
+export function confirmBox(title, text) {
+  return new Promise(resolve => {
+    const body = modal(title, `<div style="font-size:13px;line-height:1.8">${esc(text)}</div>`,
+      `<button class="btn sm" data-act="confirm-no">取消</button><button class="btn sm danger" data-act="confirm-yes">确定</button>`);
+    const mask = body.closest('.modal-mask');
+    mask.addEventListener('click', e => {
+      const a = e.target.closest('[data-act]')?.dataset.act;
+      if (a === 'confirm-yes') { closeModal(); resolve(true); }
+      else if (a === 'confirm-no' || a === 'close-modal') { closeModal(); resolve(false); }
+    });
+  });
+}

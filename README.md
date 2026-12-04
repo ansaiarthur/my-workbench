@@ -1,1 +1,188 @@
-# my-workbench
+# my-workbench · 我的工作台（图书馆模块）
+
+个人自用的本地优先阅读工作台：左侧只有「首页（占位）」和「图书馆」，图书、标注、笔记、统计全部存在本机浏览器，AI 只在提问时联网。
+
+- 零依赖：原生 JS ESM + Node 静态服务，没有构建步骤，改完刷新即生效
+- EPUB 引擎：[foliate-js](https://github.com/johnfactotum/foliate-js)（MIT，已裁剪 TTS）
+- 当前阶段：书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计已点测；备份恢复与性能大文件指标见 `SELF-TEST.md`
+
+## 快速开始
+
+```bash
+cd "E:/Own projects/个人工作台/my-workbench"
+node server.js            # 默认 http://127.0.0.1:8761
+```
+
+浏览器打开 `http://127.0.0.1:8761/#/library`。
+
+- **不能双击 `index.html` 用 `file://` 打开**：ES module、`fetch`、EPUB 解析都要求 http。
+- 默认 hash 是 `#/home`（占位页），直接开 `http://127.0.0.1:8761/` 会看到空首页。
+- 端口 8761 是本项目默认；8733 是原 personal-workbench 的端口，两者可同时运行。
+- 服务只监听 `127.0.0.1`，并校验同源与本机令牌。
+
+## 目录结构
+
+```
+my-workbench/
+├── server.js                零依赖 Node：静态资源 + 本机令牌 + 唯一联网出口
+├── index.html               外壳：侧栏 / 顶栏 / #view / 主题下拉 / 备份按钮 / token meta
+├── assets/css/
+│   ├── main.css             15 套主题变量与工作台基础样式（勿手改）
+│   └── library.css          图书馆与阅读器样式
+├── assets/js/
+│   ├── app.js               hash 路由（home/library）、主题、备份按钮、Ctrl K
+│   ├── lib/                 抽象层：storage / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
+│   ├── foliate/             上游 MIT 库（已删 tts.js、裁掉 view.js 的 initTTS）
+│   └── views/library/
+│       ├── index.js         模块入口：4 个 Tab + 全库搜索弹窗 + bus 事件
+│       ├── state.js         共享 state / bus / data 门面 / 主题同步 readerCSS / 标注缓存
+│       ├── shelf.js         书库：导入、去重、元数据、视图与筛选
+│       ├── reader.js        三栏阅读器：排版、标注、书签、搜索、快捷键、AI 面板交互
+│       ├── search.js        关键词索引与站内搜索（书内 / 全库）
+│       ├── ai.js            对话、技能、设置页
+│       └── stats.js         计时与统计图表
+├── tools/
+│   ├── mock-llm.js          本地 mock 模型服务（测试连接 / SSE 流式 / 请求日志）
+│   └── cdp-run.js           用 CDP 在真实时间下跑探针页
+├── assets/_probe*.html/js   各功能点验证探针（见 SELF-TEST.md）
+├── assets/_long-book.epub   长章测试书（40 段单章）
+├── assets/_test-book.epub   两章测试书
+└── assets/_big-book.epub    2000 章性能测试书（1.77MB）
+```
+
+## 架构约定
+
+### 五个抽象层
+
+业务代码**不得出现** `indexedDB` / `dexie` / `file://` / 绝对路径，只调这些接口；换桌面壳时只需替换实现文件。
+
+| 层 | 文件 | 关键接口 |
+|---|---|---|
+| storage | `lib/storage.js` | `listBooks/getBook/putBook/deleteBook`；`listAnnotations/putAnnotation/deleteAnnotation`；`listBookmarks`、`listSessions`、`listSkills`、`listChunks/putChunks/clearChunks`；`getMeta/putMeta`；`exportAll/importAll` |
+| fileSource | `lib/fileSource.js` | `arrayBuffer/blob/hash/objectURL/revoke` |
+| llmClient | `lib/llmClient.js` | `chat({messages,onDelta,signal})`、`test()`、`linkLabel()`、`isConfigured('chat')`；`LLMError` + `friendlyError()` |
+| fontProvider | `lib/fontProvider.js` | `list/css/add/restore` |
+| backupProvider | `lib/backupProvider.js` | `export()/import(file)`（零依赖手写 ZIP，store 模式） |
+
+### 数据存储
+
+- **IndexedDB**：库名 `my-workbench`，version 1，7 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta`，`keyPath: 'id'`，除 `books/meta/skills` 外都有 `bookId` 索引。
+- **books 记录**：`id, hash, title, author, publisher, published, language, isbn, cover(Blob), file(Blob), size, addedAt, lastOpen, progress, lastLoc(CFI), status, fav, tags[], group, chapters, words, indexed, layout?`。
+- **chunks**：`{ id: bookId:index, bookId, index, chapter, href, text, tokens[] }`，仅服务站内搜索。
+- **localStorage**：单 key `mw.settings`（theme / linkMode / chat / layout / privacyNoticeShown），远小于 100KB。
+- 内存缓存：`storage` 内置写缓存（写入立即可见、异步落盘）；`search` 缓存 chunks 与 token 集合；`data.annotations` 按书缓存标注列表。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
+
+### 三栏布局
+
+阅读器按《阅读应用三栏布局规格说明》实现：
+
+- **宽屏（≥1440px）**：左栏 240px（目录/笔记/书签/搜索）、正文自适应、右栏 380px（AI/笔记）三栏并排。
+- **左栏**：图标条常驻（56px，目录/笔记/书签/搜索四个图标）；点图标向右滑出对应面板（合计 240px），**再点同一个图标收回**（面板右上角 × 也可收起）；菜单里可完全隐藏，隐藏后左边缘出现悬浮入口。工具栏不再放目录按钮。
+- **正文**：单栏，容器最大 760px 并居中，中文约 40–44 字/行，行高 1.7–1.9；空间不足时优先让左右栏变形态，不硬压正文。导入书自带的页宽/白底 CSS 会被主题强制覆盖。
+- **右栏**：可拖拽左边缘调宽（320–560px），松手记住；对话流独立滚动，输入框固定在底部。
+- **中屏（1024–1440px）**：右栏转为悬浮抽屉（约 1/3 宽），默认收起；正文拿回宽度。
+- **窄屏（<1024px）**：左栏转浮层，进入时默认收成 60px 图标条；正文单栏限宽。
+- **三种阅读模式**（工具栏 ⋯ 菜单）：对照学习（目录 + 正文 + AI）、专注阅读（两栏隐藏，Esc 退出）、集中问答（左栏收起、AI 加宽到 480px）。
+- **状态记忆**：左栏形态、右栏宽度、阅读模式存 `settings.ui`；右栏开合在宽屏/窄屏分开记，下次进入恢复。
+
+### 主题与阅读器
+
+- 主题 15 套（`lib/theme.js`），切换时派发 `wb:theme`；`state.js` 的 `readerCSS()` 把语义色解析成具体值注入书页 iframe，`renderer.setStyles()` 应用，不做轮询。
+- 高亮色由 `hlColor(key)` 从 `--amber/--green/--accent/--red` 派生（浅色 alpha 0.42 / 深色 0.30）；`library.css` 里 `--overlayer-highlight-opacity: 1` 避免与 foliate 自带的 0.3 叠加（否则几乎看不见）。
+- **标注定位一律用 EPUB CFI**，不用页码/坐标；改字号/行距/页宽后按 CFI 回位（`restoreCfi`），切分页↔滚动按书级进度回位（`restoreFraction`）。
+- **滚动模式是「按章滚动」**：foliate 的 `flow=scrolled` 只在一章内连续滚动，进入下一章会重新定位，不做跨章拼接。这是有意取舍：跨章连续滚动需要自己拼接章节、映射进度与 CFI，代价很高。
+- 排版参数按书记忆（`book.layout`），全局设置作为新书默认值。
+
+## 配置模型（AI）
+
+设置页（模块顶部「设置」）填三样即可：
+
+| 项 | 示例 |
+|---|---|
+| Base URL | `http://localhost:11434/v1`（Ollama） / `https://api.deepseek.com/v1` |
+| 模型名 | `qwen2.5:7b` / `deepseek-chat` |
+| API Key | 本地模型可留空；云端填自己的 Key（只存本机） |
+
+### Ollama 本地部署
+
+1. 安装 Ollama 后运行 `ollama serve`，拉模型：`ollama pull qwen2.5:7b`
+2. Base URL 填 `http://localhost:11434/v1`，模型名 `qwen2.5:7b`
+3. 默认链路「本地代理」：页面请求 `/api/ai/*`，由 `server.js` 转发到 Ollama，**不受 CORS 限制**
+
+### LM Studio / vLLM
+
+- LM Studio：开启 Local Server（默认 `http://localhost:1234/v1`），设置里打开 CORS
+- vLLM：默认 `http://localhost:8000/v1`
+- 设置页有一键预填按钮，填完核对模型名即可
+
+### CORS 排查（切到「直连」链路时）
+
+1. 浏览器控制台出现 `blocked by CORS policy` → 在模型服务端放行来源（Ollama 需设置 `OLLAMA_ORIGINS=*` 或用代理链路）
+2. 页面是 http 而端点 https / 反之 → 混合内容会被拦，改用「本地代理」
+3. 代理链路下报「网络不可达」→ 先在终端 `curl http://localhost:11434/v1/models` 确认服务在跑、端口没写错
+
+### Agent 模式（模型自己动手）
+
+提问时应用会把工具清单交给模型，由它自己决定要不要用、用哪个、用几次（最多 4 轮）。工具都在浏览器里执行——书本正文存在本机 IndexedDB，服务端读不到。
+
+| 工具 | 作用 | 何时用 |
+|---|---|---|
+| `read_chapter(index)` | 读取本书某一章正文（单次上限 6000 字） | 问「这章讲什么」「总结第二章」「原文依据」时，模型先读再答 |
+| `web_search(query)` | 联网搜索（Bing 免 Key / Tavily 可填 Key） | 判断自己的知识可能过期或不足时；设置页可关闭 |
+| `web_fetch(url)` | 抓取某个网页正文（限 2MB / 12000 字） | 搜索结果需要细读时；只接受搜索结果里的链接 |
+
+- 聊天里会显示步骤：「正在读取第 2 章… / 已读取「第二章 …」307 字」「正在联网搜索… / 已搜到 5 条（Bing）」「正在读取网页正文… / 已读取网页「…」171 字」。
+- 每条回答下方标注实际用到的信息层，例如 `来源：内部知识`、`来源：内部知识 + 书中原文`、`来源：内部知识 + 联网检索`、`来源：内部知识 + 网页正文`。
+- 系统提示里会带一份**目录**（章节编号 + 标题，最多 80 条），模型按编号读章，不需要你手动贴正文。
+- 模型/服务商不支持 tool calling（例如部分本地小模型）时自动降级为普通对话，界面提示「模型不支持工具调用」。
+- 关闭「联网搜索」只是去掉 `web_search`，`read_chapter` 仍然可用。
+- 对照：WorkBuddy / DeepSeek Harness 这类 Agent 还有文件、命令、知识库、连接器、任务规划与长期记忆；本项目目前是 3 个工具 + 4 轮循环。
+
+### 回答依据：三层来源
+
+系统提示里写死了优先级，模型按这个顺序取用：
+
+1. **参数化知识**（训练时学到的）：常识、概念、推理，能直接答就直接答，不为了显得严谨每次都检索。
+2. **用户给的上下文**（选中文字、当前章节、粘贴的文本）：问「这段 / 这章 / 这本书」时以它为准；需要更多原文用 `read_chapter`。与外部信息冲突时说明差异，不用外部知识覆盖原文。
+3. **工具检索**：只在模型判断「记忆可能过期或不足」时才发起——时效性信息（新闻、价格、版本、政策、人物近况）、具体数据、拿不准的事实。先 `web_search`，需要细读再用 `web_fetch`。
+
+检索后仍不确定、结果不相关或抓取失败时，要求模型明确说「没查到可靠信息」，不得编造；引用外部信息要附来源链接。
+
+### AI 行为说明（重要）
+
+- **提问不会检索书籍**：程序只把「书名 / 作者 / 当前章节」和你的问题（以及选中的文本，如果有）发给模型，**不会把整本书或书里的片段发出去**。
+- **模型是否联网取决于服务商**：本程序只做原样转发。Kimi / Perplexity / 开启 web search 的 OpenAI 接口会自己联网查；普通本地 Ollama 模型没有联网能力，只能凭自身知识回答。
+- 默认技能只有「生成思维导图」（可在技能页关闭），也是唯一会附带**当前章节正文**（≤12000 字）的技能——那是你正在读的内容，不是检索。原「阅读向导」长提示词已删除（它会限制联网与自由作答）。
+- 对话输入框 **Enter 发送、Shift+Enter 换行**（中文输入法组合中不会误发）。
+- 回答下方保留「存为笔记」「存为摘录」。
+- AI 回答按 **Markdown 渲染**（标题、粗体、列表、表格、引用、代码块、链接），不再显示 `##`、`**`、`|` 这些原始符号；用户消息仍按纯文本显示。渲染前先转义 HTML，链接只放行 http(s)。
+- 站内搜索（`Ctrl F` / `Ctrl K`）仍使用本地关键词索引，与 AI 无关。
+
+## 安全与隐私
+
+- 服务只监听 `127.0.0.1`，拒绝非本机访问与跨站 POST。
+- 每次启动生成随机令牌注入 `index.html` 的 `<meta name="wb-token">`，`/api/*`（除 `/api/ping`）必须携带。
+- **唯一联网出口**：`/api/ai/chat`（SSE 透传）、`/api/ai/test`；API Key 随请求体由页面带来，**服务端不写日志、不落盘**。
+- CSP：`script-src 'self'`（内联事件处理器会被禁用，写代码时注意）、`connect-src 'self' https: http://localhost:* http://127.0.0.1:*`、`frame-src 'self' blob:`。
+- API Key 只存在本机 `localStorage`；备份文件里也包含设置（含 Key），分享备份前请自行清理。
+
+## 常见问题
+
+**上游报 `unknown variant 'ai'` / `messages[n].role` 不合法**
+2026-12-04 前的 bug：本地会话把回答存成 `role:'ai'`，多轮时原样发给了模型（OpenAI 兼容接口只认 `assistant`）。已修；若仍出现，强制刷新（Ctrl+F5）确保加载新脚本。
+
+**明明能聊天，却提示「模型不支持工具调用」**
+旧版判定用 `/tool|function/` 粗匹配，某些 400 的错误信息里本来就含 `tool` 这个词（例如角色枚举），会被误判。现改为只认「does not support tools / 不支持工具」这类明确措辞。
+
+## 已知限制
+
+- 备份导出/恢复的完整回归还没做（零依赖 ZIP 已实现）——见 `SELF-TEST.md`。
+- 大书解析在主线程分片执行（每 8 章让出一次），**没有用 Web Worker**；2000 章实测主线程最大停顿 105ms。
+- 50MB / 2000 章规格未实测（环境限制），现有数据是 2000 章 / 1.77MB / 4 秒。
+- headless 虚拟时间下同一页面第二次 `view.open` 会挂起，属环境限制；真实浏览器请人工确认「退回书库再进书」。
+- 跨书搜索跳转、浮条「问 AI」尚未单独点测。
+
+## 许可证
+
+- `assets/js/foliate/` 为上游 foliate-js（MIT），LICENSE 随库保留。
+- 本项目个人自用、不商用、不分发。若将来分发或对外提供网络服务，需注意 AGPL 相关义务（见项目工作日志）。

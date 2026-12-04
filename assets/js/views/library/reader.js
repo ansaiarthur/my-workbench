@@ -1,0 +1,873 @@
+/* 阅读器：foliate-js 真实 EPUB 渲染 + 三栏面板 + 划词标注 + 搜索跳转 */
+import { Overlayer as OL } from '../../foliate/overlayer.js';
+import { storage } from '../../lib/storage.js';
+import { settings } from '../../lib/settings.js';
+import { fontProvider } from '../../lib/fontProvider.js';
+import { $, $$, esc, toast, modal, closeModal, setModalFoot, confirmBox, download, uid, fmtTime, today } from '../../lib/ui.js';
+import { state, bus, data, readerCSS, hlColor, applyAppearance, currentBookTitle, chapterCount } from './state.js';
+import { friendlyError } from '../../lib/llmClient.js';
+import { search, getChunks } from './search.js';
+import { startTimer, stopTimer } from './stats.js';
+import { aiPaneHTML, renderChat, refreshSessions, renderSkillQuick, ensureSkills, sendQuestion, saveCurrentSession, loadSession, newSession, saveAnswer, renderTemplate } from './ai.js';
+
+let saveTimer = null, searchTimer = null, searchPage = 0, currentCitations = [];
+const HL_KEYS = { y: '琥珀', g: '青绿', b: '湖蓝', r: '赭红' };
+
+/* ---------- 三栏布局状态 ---------- */
+/* 规格：左 240（可收 60 图标条 / 隐藏）、正文自适应、右 380（可拖 320–560） */
+const LEFT_W = { open: 240, icon: 56, hidden: 0 };
+function applyUI() {
+  const cols = $('#readerCols'); if (!cols) return;
+  cols.style.setProperty('--left-w', (LEFT_W[state.leftMode] ?? 240) + 'px');
+  cols.style.setProperty('--right-w', (state.rightOpen ? (state.ui.rightWidth || 380) : 0) + 'px');
+  document.body.classList.toggle('left-closed', state.leftMode === 'hidden');
+  document.body.classList.toggle('left-icon', state.leftMode === 'icon');
+  document.body.classList.toggle('right-closed', !state.rightOpen);
+  document.body.classList.toggle('focus-mode', !!state.focus);
+}
+function saveUI() {
+  const narrow = window.matchMedia('(max-width: 1439px)').matches;
+  settings.save({ ui: {
+    left: state.leftMode,
+    rightWidth: state.ui.rightWidth,
+    reading: state.ui.reading,
+    /* 宽屏三栏与窄屏抽屉分开记，避免在笔记本上关掉后回大屏也打不开 */
+    ...(narrow ? { rightOpenNarrow: state.rightOpen } : { rightOpen: state.rightOpen })
+  } });
+}
+/* 三种阅读模式：对照学习 / 专注阅读 / 集中问答（规格第 5 节） */
+async function applyReadingMode(mode) {
+  state.ui.reading = mode;
+  if (mode === 'focus') {
+    state.leftMode = 'hidden'; state.rightOpen = false; state.focus = true;
+    document.body.classList.add('focus-mode');
+  } else {
+    state.focus = false; document.body.classList.remove('focus-mode');
+    if (mode === 'qa') {
+      state.__prevRightWidth = state.ui.rightWidth;
+      state.leftMode = 'icon'; state.rightOpen = true;
+      state.ui.rightWidth = Math.max(480, state.ui.rightWidth || 380);
+    } else {
+      state.leftMode = 'open'; state.rightOpen = true;
+      if (state.__prevRightWidth) { state.ui.rightWidth = state.__prevRightWidth; state.__prevRightWidth = null; }
+    }
+  }
+  applyUI();
+  await renderPanes();
+  $('#readerToolbar').innerHTML = toolbarHTML();
+  saveUI();
+  toast(mode === 'focus' ? '专注阅读：按 Esc 退出' : mode === 'qa' ? '集中问答：左栏收起，AI 栏加宽' : '对照学习：目录与 AI 并排');
+}
+
+/* ---------- 外壳（只建一次，避免销毁 foliate-view） ---------- */
+export function renderShell(root) {
+  root.className = 'view flush';
+  root.innerHTML = `
+    <div class="reader-shell">
+      <div class="reader-toolbar" id="readerToolbar"></div>
+      <div class="reader-cols" id="readerCols">
+        <div class="pane pane-left" id="leftPane"></div>
+        <button class="edge-btn left" data-act="edge-left" title="展开目录">☰</button>
+        <div class="reader-host" id="readerHost"><div class="reader-loading" id="readerLoading">正在打开这本书…</div></div>
+        <button class="edge-btn right" data-act="edge-right" title="展开 AI">AI</button>
+        <div class="pane-resizer" id="rightResizer" title="拖拽调整 AI 栏宽度"></div>
+        <div class="pane pane-right" id="rightPane"></div>
+      </div>
+      <div id="readerFoot" style="height:26px;flex:0 0 26px;display:flex;align-items:center;gap:10px;padding:0 14px;border-top:1px solid var(--border);background:var(--surface);font-size:11.5px;color:var(--text-3)"></div>
+    </div>`;
+}
+
+function toolbarHTML() {
+  const L = state.layout;
+  const mode = state.ui?.reading || 'compare';
+  const tick = m => mode === m ? '<span>✓</span>' : '';
+  return `
+    <button class="icon-btn" data-act="back" title="返回书库">←</button>
+    <span class="tb-title" id="tbTitle">${esc(currentBookTitle())}</span>
+    <span class="tb-chap" id="tbChap"></span>
+    <span style="flex:1"></span>
+    <button class="icon-btn ${state.rightOpen ? 'on' : ''}" data-act="toggle-right" title="AI 对话 / 笔记">AI</button>
+    <details class="tb-menu" id="tbMenu">
+      <summary class="icon-btn" title="更多：阅读模式 / 外观 / 布局">⋯</summary>
+      <div class="tb-menu-list">
+        <button data-act="reading-mode" data-mode="compare">对照学习 ${tick('compare')}</button>
+        <button data-act="reading-mode" data-mode="focus">专注阅读 ${tick('focus')}</button>
+        <button data-act="reading-mode" data-mode="qa">集中问答 ${tick('qa')}</button>
+        <div class="tb-menu-sep"></div>
+        <button data-act="appearance">排版与外观</button>
+        <button data-act="mode">${L.mode === 'paginated' ? '切换为按章滚动' : '切换为分页'}</button>
+        <div class="tb-menu-sep"></div>
+        <button data-act="left-hide">隐藏左栏</button>
+        <button data-act="right-hide">隐藏右栏</button>
+        <button data-act="layout-reset">重置布局</button>
+      </div>
+    </details>
+    <span class="tb-progress" id="tbProgress">${Math.round((state.fraction || 0) * 100)}%</span>`;
+}
+function paneHead(tabs, active) {
+  return `<div class="pane-head"><div class="pane-tabs">${tabs.map(([k, n]) => `<div class="pane-tab ${k === active ? 'on' : ''}" data-act="tab" data-tab="${k}">${n}</div>`).join('')}</div></div>`;
+}
+
+/* ---------- 打开 / 离开 ---------- */
+export async function enterReader(root, bookId) {
+  state.screen = 'reader'; state.bookId = bookId;
+  state.book = await data.book(bookId);
+  if (!state.book?.file) { toast('这本书的文件不见了，请重新导入', 'warn'); state.screen = 'shelf'; return false; }
+  /* 这本书上次用的排版优先，没记过才用全局默认 */
+  state.layout = { ...settings.get().layout, ...(state.book.layout || {}) };
+  /* 规格是单栏限宽；旧书/旧设置里的双栏会产生空白第二页 */
+  state.layout.columns = 1;
+  /* 页宽夹在 720–900：旧设置可能留下 480 甚至更小，正文会缩成一条窄栏 */
+  state.layout.width = Math.min(900, Math.max(720, Number(state.layout.width) || 760));
+  state.leftTab = 'toc'; state.rightTab = 'ai'; state.chat = []; state.sessionId = null;
+  /* 恢复上次的栏位与阅读模式（规格：面板宽度 / 收起的栏 / 阅读模式要记忆） */
+  const savedUI = settings.get().ui || {};
+  state.leftMode = ['open', 'icon', 'hidden'].includes(savedUI.left) ? savedUI.left : 'open';
+  const narrow = window.matchMedia('(max-width: 1439px)').matches;
+  state.rightOpen = narrow ? savedUI.rightOpenNarrow === true : savedUI.rightOpen !== false;
+  state.ui = {
+    rightWidth: Math.min(560, Math.max(320, Number(savedUI.rightWidth) || 380)),
+    reading: savedUI.reading || 'compare'
+  };
+  if (state.ui.reading === 'focus') { state.leftMode = 'hidden'; state.rightOpen = false; }
+  /* 窄屏默认把左栏收成图标条，别一进来就盖住正文（规格 4：<1024 单栏） */
+  if (window.matchMedia('(max-width: 1023px)').matches && state.leftMode === 'open') state.leftMode = 'icon';
+  state.focus = state.ui.reading === 'focus';
+  document.body.classList.toggle('focus-mode', state.focus);
+  renderShell(root);
+  $('#readerToolbar').innerHTML = toolbarHTML();
+  applyUI();
+  try {
+    if (state.view) { try { state.view.close(); } catch {} state.view.remove(); }
+    state.view = document.createElement('foliate-view');
+    $('#readerHost').append(state.view);
+    await state.view.open(state.book.file);
+    const r = state.view.renderer;
+    r.setAttribute('flow', state.layout.mode === 'paginated' ? 'paginated' : 'scrolled');
+    /* 顺序很重要：gap / 栏数先设，最后设 max-inline-size 触发重排。
+       栏数属性本身不会触发 render，设晚了版面会停在默认双栏（iframe 被撑到约两倍宽）。 */
+    r.setAttribute('gap', '4%'); r.setAttribute('margin', '4');
+    r.setAttribute('max-column-count', String(state.layout.columns));
+    const host = $('#readerHost'); if (host) host.style.maxWidth = `${state.layout.width}px`;
+    /* 这个值会被直接塞进 CSS 变量（--_max-width: calc(...)），必须带单位；
+       无单位会让滚动模式下的网格列失效，正文缩成 min-content 窄条 */
+    r.setAttribute('max-inline-size', `${state.layout.width}px`);
+    r.setStyles?.(readerCSS());
+    state.view.addEventListener('relocate', onRelocate);
+    state.view.addEventListener('load', onLoad);
+    state.view.addEventListener('draw-annotation', onDrawAnnotation);
+    state.view.addEventListener('show-annotation', onShowAnnotation);
+    state.view.addEventListener('create-overlay', onCreateOverlay);
+    $('#tbTitle').textContent = state.book.title || '';
+    await state.view.init({ lastLocation: state.book.lastLoc || undefined });
+    state.book.lastOpen = Date.now();
+    if (!state.book.status || state.book.progress > 0) state.book.status = 'reading';
+    await data.saveBook(state.book);
+    $('#readerLoading')?.remove();
+    /* 预热：把索引与标注提前读进内存缓存，首次搜索 / 开笔记面板不用等 IDB */
+    void getChunks(state.bookId).catch(() => {});
+    void data.annotations(state.bookId).catch(() => {});
+    setTimeout(paintAllDocs, 300);
+    await refreshSessions();
+    renderPanes();
+    bindEvents(root);
+    startTimer();
+    return true;
+  } catch (e) {
+    console.error(e);
+    toast('这本书打不开：' + (e.message || e), 'warn');
+    leaveReader();
+    return false;
+  }
+}
+export function leaveReader() {
+  stopTimer();
+  if (state.view) { try { state.view.close(); } catch {} state.view.remove(); state.view = null; }
+  $('#selBar').hidden = true;
+  document.body.classList.remove('focus-mode', 'left-closed', 'right-closed', 'left-icon');
+  state.screen = 'shelf'; state.focus = false;
+}
+
+/* ---------- foliate 事件 ---------- */
+function onRelocate(e) {
+  const d = e.detail;
+  state.fraction = d.fraction || 0;
+  state.sectionIndex = d.section?.current ?? 0;
+  state.chapter = d.tocItem?.label || state.chapter;
+  state.lastCfi = d.cfi || state.lastCfi;
+  const p = $('#tbProgress'); if (p) p.textContent = Math.round(state.fraction * 100) + '%';
+  const c = $('#tbChap'); if (c) c.textContent = state.chapter || '';
+  const foot = $('#readerFoot');
+  if (foot) foot.innerHTML = `<span>第 ${state.sectionIndex + 1} 章 / 共 ${chapterCount()} 章</span><span>进度 ${Math.round(state.fraction * 100)}%</span>
+    <span style="margin-left:auto">跳转：<input id="gotoPct" class="inp" style="width:58px;display:inline-block;padding:2px 6px;font-size:11.5px" placeholder="%"> <button class="btn sm" data-act="goto-pct">前往</button></span>`;
+  $$('.toc-item').forEach(el => el.classList.toggle('on', el.dataset.label === (d.tocItem?.label || '')));
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    if (!state.book) return;
+    state.book.lastLoc = d.cfi || state.book.lastLoc;
+    state.book.progress = state.fraction;
+    state.book.status = state.fraction >= 0.995 ? 'done' : (state.fraction > 0 ? 'reading' : 'unread');
+    await data.saveBook(state.book);
+  }, 600);
+}
+/* 导入书的 CSS 可能自带白底/固定宽度，主题样式在某些文档里会被盖掉：
+   直接在文档根节点上写 important 背景色与文字色，保证深浅主题一致 */
+function paintDoc(doc) {
+  if (!doc?.documentElement) return;
+  try {
+    const cs = getComputedStyle(document.documentElement);
+    const bg = cs.getPropertyValue('--bg').trim();
+    const fg = cs.getPropertyValue('--text').trim();
+    doc.documentElement.style.setProperty('background', bg, 'important');
+    doc.documentElement.style.setProperty('color', fg, 'important');
+    doc.body?.style.setProperty('background', bg, 'important');
+    doc.body?.style.setProperty('color', fg, 'important');
+  } catch { /* 文档尚未就绪 */ }
+}
+function paintAllDocs() {
+  try { for (const c of state.view?.renderer?.getContents?.() || []) paintDoc(c.doc); } catch {}
+}
+function onLoad({ detail: { doc } }) {
+  paintDoc(doc);
+  doc.addEventListener('mouseup', e => onDocMouseup(doc, e));
+  doc.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight') state.view?.next();
+    else if (e.key === 'ArrowLeft') state.view?.prev();
+  });
+  doc.addEventListener('click', e => {
+    if (e.target.tagName === 'IMG') {
+      modal('图片', `<div style="text-align:center"><img src="${esc(e.target.src)}" style="max-width:100%;max-height:70vh;border-radius:8px"></div>`);
+    }
+  });
+}
+function onDrawAnnotation(e) {
+  const { draw, annotation } = e.detail;
+  const fn = annotation.kind === 'underline' ? OL.underline : OL.highlight;
+  draw(fn, { color: annotation.kind === 'underline' ? hlColor('b') : hlColor(annotation.key || 'y') });
+}
+async function onCreateOverlay() {
+  const list = await data.annotations(state.bookId);
+  for (const a of list) {
+    if (a.kind === 'highlight' || a.kind === 'underline') {
+      try { state.view.addAnnotation({ value: a.cfi, key: a.color, kind: a.kind }); } catch {}
+    }
+  }
+}
+async function onShowAnnotation(e) {
+  const list = await data.annotations(state.bookId);
+  const a = list.find(x => x.cfi === e.detail.value);
+  if (!a) return;
+  const body = modal('标注', `
+    <div class="note-card" style="cursor:default"><div class="nq">${esc(a.text)}</div>
+      <div class="nm"><span>${esc(a.chapter || '')} · ${fmtTime(a.createdAt)}</span></div></div>
+    <label class="field"><span>备注</span><textarea id="annNote" rows="3">${esc(a.note || '')}</textarea></label>`);
+  setModalFoot(`<button class="btn sm" data-act="ann-save" data-id="${esc(a.id)}">保存备注</button>
+    <button class="btn sm" data-act="ann-ask" data-text="${esc(a.text)}">问 AI 这段</button>
+    <button class="btn sm danger" data-act="ann-del" data-id="${esc(a.id)}">删除</button>
+    <button class="btn sm" data-act="close-modal">关闭</button>`);
+  body.closest('.modal-mask').addEventListener('click', async ev => {
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (act === 'ann-save') { a.note = $('#annNote').value; await data.saveAnnotation(a); closeModal(); toast('备注已保存', 'ok'); renderPanes(); }
+    else if (act === 'ann-del') {
+      state.view?.deleteAnnotation?.({ value: a.cfi });
+      await data.deleteAnnotation(a.id); closeModal(); renderPanes();
+    } else if (act === 'ann-ask') { closeModal(); state.rightTab = 'ai'; renderPanes(); askAI('', ev.target.closest('[data-act]').dataset.text); }
+  });
+}
+
+/* ---------- 划词 ---------- */
+function onDocMouseup(doc, e) {
+  const sel = doc.defaultView.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) { hideSel(); return; }
+  const text = sel.toString().trim();
+  if (!text) { hideSel(); return; }
+  const range = sel.getRangeAt(0);
+  const frame = doc.defaultView.frameElement;
+  const fr = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 };
+  const r = range.getBoundingClientRect();
+  state.pending = { text, range };
+  const bar = $('#selBar');
+  bar.innerHTML = `
+    ${Object.entries(HL_KEYS).map(([k, n]) => `<button data-act="hl" data-c="${k}" title="${n}高亮"><span class="dot" style="background:${hlColor(k)}"></span>${n}</button>`).join('')}
+    <button data-act="underline">下划线</button>
+    <button data-act="note">写笔记</button>
+    <button data-act="excerpt-one">摘录</button>
+    <button data-act="copy">复制</button>
+    <button data-act="ask-sel">问 AI</button>`;
+  bar.hidden = false;
+  const bw = bar.offsetWidth, bh = bar.offsetHeight;
+  bar.style.left = Math.max(8, Math.min(window.innerWidth - bw - 8, r.left + fr.left + r.width / 2 - bw / 2)) + 'px';
+  bar.style.top = Math.max(8, r.top + fr.top - bh - 8) + 'px';
+}
+function hideSel() { const b = $('#selBar'); if (b) b.hidden = true; state.pending = null; }
+async function addAnnotation(kind, color = 'y') {
+  if (!state.pending || !state.view) return null;
+  let cfi;
+  try { cfi = state.view.getCFI(state.sectionIndex, state.pending.range); }
+  catch (e) { toast('这段没法标注：' + (e.message || e), 'warn'); return null; }
+  const rec = {
+    id: uid(), bookId: state.bookId, cfi, kind, color,
+    text: state.pending.text.slice(0, 400), note: '',
+    chapter: state.chapter || '当前位置', createdAt: Date.now()
+  };
+  await data.saveAnnotation(rec);
+  if (kind === 'highlight' || kind === 'underline') {
+    try { state.view.addAnnotation({ value: cfi, key: color, kind }); } catch {}
+  }
+  try { state.view.deselect(); } catch {}
+  hideSel(); renderPanes();
+  toast(kind === 'excerpt' ? '已加入摘录' : kind === 'note' ? '已存为笔记' : '已标注', 'ok');
+  return rec;
+}
+
+/* ---------- 左右栏 ---------- */
+export async function renderPanes() {
+  const left = $('#leftPane'), right = $('#rightPane');
+  if (!left || !right) return;
+  applyUI();
+  const tabs = [['toc', '☰', '目录'], ['notes', '✎', '笔记'], ['marks', '⚑', '书签'], ['search', '⌕', '搜索']];
+  const label = (tabs.find(t => t[0] === state.leftTab) || tabs[0])[2];
+  /* 图标条常驻；面板展开时在右侧滑出，再点同一个图标收回（用户 2026-12-04 要求） */
+  left.innerHTML = `<div class="left-rail" id="leftRail">${tabs.map(([k, ic, n]) =>
+    `<button class="${state.leftMode === 'open' && state.leftTab === k ? 'on' : ''}" data-act="rail" data-tab="${k}" title="${n}">${ic}</button>`).join('')}</div>`
+    + (state.leftMode === 'open'
+      ? `<div class="left-panel" id="leftPanel">
+           <div class="left-panel-head"><span>${label}</span><button data-act="left-collapse" title="收起面板">×</button></div>
+           <div class="pane-body" id="leftBody"></div>
+         </div>`
+      : '');
+  if (state.leftMode === 'open') await renderLeftBody();
+  right.innerHTML = paneHead([['ai', 'AI 对话'], ['notes', '笔记']], state.rightTab)
+    + `<div class="pane-body" id="rightBody" style="padding:0;display:flex;flex-direction:column"></div>`;
+  await renderRightBody();
+}
+
+async function renderLeftBody() {
+  const el = $('#leftBody'); if (!el) return;
+  if (state.leftTab === 'toc') {
+    const toc = state.view?.book?.toc || [];
+    let n = 0;
+    const walk = (items, depth = 0) => items.map(t => {
+      n++;
+      return `<div class="toc-item" data-act="chapter" data-href="${esc(t.href || '')}" data-label="${esc(t.label || '')}" style="padding-left:${9 + depth * 12}px">
+        <span style="color:var(--text-3);font-size:11px">${n}</span><span>${esc(t.label || '未命名章节')}</span></div>`;
+    }).join('') + items.map(t => t.subitems?.length ? walk(t.subitems, depth + 1) : '').join('');
+    el.innerHTML = toc.length ? walk(toc) : '<div class="empty">这本书没有目录</div>';
+  } else if (state.leftTab === 'notes' || state.leftTab === 'marks') {
+    const list = state.leftTab === 'notes'
+      ? (await data.annotations(state.bookId)).filter(a => a.kind !== 'bookmark')
+      : await data.bookmarks(state.bookId);
+    cachedNotes = list;
+    const shown = state.__noteShown || 150;
+    el.innerHTML = `<div style="display:flex;gap:6px;margin-bottom:8px">
+        <input id="noteFilter" class="inp" placeholder="搜索…" value="${esc(state.__noteFilter || '')}" style="font-size:12px">
+        <select id="noteColor" class="inp" style="width:78px;font-size:12px">
+          <option value="">全部色</option>${Object.entries(HL_KEYS).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}
+        </select></div>
+      <div id="noteList">${noteListHTML(list, state.__noteFilter || '', state.__noteColor || '', shown)}</div>
+      ${state.leftTab === 'notes' ? '<button class="btn sm wide mt12" data-act="export-excerpts">导出摘录</button>' : '<button class="btn sm wide mt12" data-act="add-mark">在此时添加书签</button>'}`;
+  } else {
+    el.innerHTML = `<div style="display:flex;gap:6px;margin-bottom:8px">
+        <input id="searchInput" class="inp" placeholder="书内搜索…" value="${esc(state.searchQuery)}" style="font-size:12px">
+      </div>
+      <div class="seg" style="margin-bottom:8px">
+        <button data-act="search-scope" data-v="book" class="${state.searchScope === 'book' ? 'on' : ''}">本书</button>
+        <button data-act="search-scope" data-v="all" class="${state.searchScope === 'all' ? 'on' : ''}">全库</button>
+      </div>
+      <div id="searchResults">${searchResultsHTML()}</div>`;
+  }
+}
+function noteListHTML(list, filter, color, limit = 150) {
+  const f = String(filter || '').toLowerCase();
+  const all = list.filter(a => (!f || (a.text || '').toLowerCase().includes(f) || (a.note || '').toLowerCase().includes(f)) && (!color || a.color === color));
+  if (!all.length) return '<div class="empty">还没有内容</div>';
+  /* 万级标注不做一次性渲染：先出前 limit 条，底部按钮再加量，避免上千 DOM 卡住滚动 */
+  const rows = all.slice(0, limit);
+  const more = all.length > rows.length
+    ? `<button class="btn sm wide mt12" data-act="note-more">显示更多（已显示 ${rows.length} / 共 ${all.length}）</button>`
+    : (all.length > 150 ? `<div class="hint" style="text-align:center;margin-top:8px">已显示全部 ${all.length} 条</div>` : '');
+  const byChapter = {};
+  for (const a of rows) (byChapter[a.chapter || '未分章'] ||= []).push(a);
+  return Object.entries(byChapter).map(([ch, arr]) => `
+    <div style="font-size:11.5px;color:var(--text-3);margin:10px 0 6px">${esc(ch)}</div>
+    ${arr.map(a => `<div class="note-card" data-act="goto-note" data-cfi="${esc(a.cfi)}" data-id="${esc(a.id)}">
+      <div class="nq" style="border-left-color:${hlColor(a.color || 'y')}">${esc((a.text || '').slice(0, 90))}</div>
+      ${a.note ? `<div style="margin-top:5px;font-size:12px;color:var(--text-2)">${esc(a.note)}</div>` : ''}
+      <div class="nm"><span>${esc(a.kind || '标注')} · ${fmtTime(a.createdAt)}</span>
+        <span data-act="del-note" data-id="${esc(a.id)}" style="color:var(--text-3)">删除</span></div></div>`).join('')}`).join('') + more;
+}
+function searchResultsHTML() {
+  const list = state.searchResults || [];
+  if (!list.length) return `<div class="empty">${state.searchQuery ? '没有找到相关内容' : '输入关键词开始搜索'}</div>`;
+  const per = 10, pages = Math.ceil(list.length / per);
+  const page = Math.min(searchPage, Math.max(0, pages - 1));
+  const rows = list.slice(page * per, page * per + per);
+  const q = esc(state.searchQuery);
+  return rows.map(r => `<div class="sr-item" data-act="goto-search" data-href="${esc(r.href)}" data-book="${esc(r.bookId)}">
+      ${r.bookTitle !== state.book?.title ? `<div class="c">《${esc(r.bookTitle)}》</div>` : ''}
+      <div class="c">${esc(r.chapter)}</div>
+      <div>${esc(r.excerpt).replace(new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), m => `<mark>${m}</mark>`)}</div>
+    </div>`).join('')
+    + `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:11.5px;color:var(--text-3)">
+        <span>共 ${list.length} 条 · 第 ${page + 1}/${pages} 页</span>
+        <span><button class="btn sm" data-act="search-page" data-d="-1">上一页</button> <button class="btn sm" data-act="search-page" data-d="1">下一页</button></span></div>`;
+}
+async function renderRightBody() {
+  const el = $('#rightBody'); if (!el) return;
+  if (state.rightTab === 'ai') {
+    el.innerHTML = `<div style="flex:1;min-height:0;display:flex;flex-direction:column;padding:10px" id="aiScroll">${aiPaneHTML()}</div>`;
+    renderChat(); renderSkillQuick(); bindAIPane(el);
+  } else {
+    const list = await data.annotations(state.bookId);
+    el.innerHTML = `<div style="flex:1;overflow-y:auto;padding:10px">${noteListHTML(list, '', '')}</div>`;
+  }
+}
+
+/* ---------- AI 面板交互 ---------- */
+function bindAIPane(el) {
+  el.onclick = async e => {
+    const t = e.target.closest('[data-act]'); if (!t) return;
+    const act = t.dataset.act;
+    if (act === 'chat-send') {
+      const q = $('#chatText')?.value.trim();
+      if (q) { await askAI(q, state.__pendingSelection || ''); state.__pendingSelection = ''; }
+    }
+    else if (act === 'chat-stop') { state.abort?.abort(); state.streaming = false; }
+    else if (act === 'chat-clear') { await newSession(); renderChat(); }
+    else if (act === 'skill-run') {
+      const skills = await ensureSkills(), sk = skills.find(s => s.id === t.dataset.id);
+      if (sk && sk.enabled === false) { toast(`「${sk.name}」已关闭，可在技能页重新启用`, 'warn'); return; }
+      const q = $('#chatText')?.value.trim() || '';
+      /* 模板里带 {{context}} 的技能靠当前章节上下文就能跑；都不带的（如阅读向导）空跑没意义，提示用户 */
+      const tpl = String(sk?.user || '');
+      if (!q && !state.pending?.text && !tpl.includes('{{context}}')) { toast('先在输入框写一句问题，或选中一段文字再点技能', 'warn'); return; }
+      if (sk) await askAI(q, state.pending?.text || '', sk);
+    }
+    else if (act === 'cite') {
+      const n = +t.dataset.n, c = currentCitations[n - 1];
+      if (c) { await state.view?.goTo(c.href || c.cfi); toast('已跳到依据所在章节', 'ok'); }
+    }
+    else if (act === 'answer-note' || act === 'answer-excerpt') {
+      const last = [...state.chat].reverse().find(m => m.role === 'ai');
+      if (last) await saveAnswer(act === 'answer-excerpt' ? 'excerpt' : 'note', last.content);
+    }
+    else if (act === 'session-new') { await newSession(); await refreshSessions(); renderPanes(); }
+    else if (act === 'session-del') {
+      if (state.sessionId) { await data.deleteSession(state.sessionId); state.sessionId = null; state.chat = []; await refreshSessions(); renderPanes(); }
+    } else if (act === 'session-rename') {
+      const name = prompt('会话名称', '新对话');
+      if (name && state.sessionId) { const s = (await data.sessions(state.bookId)).find(x => x.id === state.sessionId); if (s) { s.name = name; await data.saveSession(s); await refreshSessions(); renderPanes(); } }
+    }
+  };
+  el.onchange = async e => {
+    if (e.target.id === 'sessionPick' && e.target.value) { await loadSession(e.target.value); renderChat(); }
+  };
+  /* 回车发送，Shift+回车换行；中文输入法组合中不触发 */
+  el.onkeydown = e => {
+    if (e.target.id !== 'chatText') return;
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      document.getElementById('sendBtn')?.click();
+    }
+  };
+}
+async function askAI(question, selection = '', skill = null) {
+  if (state.streaming) { toast('上一条回答还在输出，请稍候或点「中断」', 'warn'); return; }
+  const shown = question || (skill ? skill.name : '就选段提问');
+  state.chat.push({ role: 'user', content: shown });
+  if (selection) state.chat.push({ role: 'notice', content: `已附带选中的 ${selection.length} 字作为上下文锚点` });
+  const notice = { role: 'notice', content: '' };
+  notice.content = '正在思考…';
+  state.chat.push(notice);
+  renderChat();
+  const aiMsg = { role: 'ai', content: '', citations: [], mode: '' };
+  state.chat.push(aiMsg);
+  state.streaming = true;
+  const send = $('#sendBtn'), stop = $('#stopBtn');
+  if (send) send.hidden = true; if (stop) stop.hidden = false;
+  try {
+    const res = await sendQuestion({
+      question, selection, skill,
+      onMeta: ({ citations, mode, count, agent, toolsUnsupported }) => {
+        currentCitations = citations;
+        notice.content = toolsUnsupported
+          ? '模型不支持工具调用，已退回直接回答（仍可正常聊天）'
+          : agent
+            ? 'Agent 模式：模型可自行决定读章节或联网搜索'
+            : '本次会把你的问题直接发送到你配置的模型端点（不检索书籍）';
+        aiMsg.citations = citations;
+        renderChat();
+      },
+      onStep: step => {
+        const r = step?.result || {};
+        if (step?.type === 'tool-start') {
+          notice.content = step.name === 'read_chapter'
+            ? `正在读取第 ${(Number(step.args?.index) || 0) + 1} 章…`
+            : step.name === 'web_search'
+              ? `正在联网搜索「${step.args?.query || ''}」…`
+              : step.name === 'web_fetch'
+                ? '正在读取网页正文…'
+                : '正在调用工具…';
+        } else if (step?.type === 'tool-done') {
+          if (step.name === 'read_chapter') {
+            notice.content = r.error
+              ? `读取章节失败（${r.error}），继续用已有信息回答`
+              : `已读取「${r.title || '章节'}」${r.chars || 0} 字${r.truncated ? '（截断）' : ''}，继续思考…`;
+          } else if (step.name === 'web_fetch') {
+            notice.content = r.ok === false
+              ? `读取网页失败（${r.error}），继续用已有信息回答`
+              : `已读取网页「${r.title || '未命名'}」${r.chars || 0} 字，继续思考…`;
+          } else {
+            notice.content = r.ok === false
+              ? `联网搜索失败（${r.error}），继续用已有信息回答`
+              : `已搜到 ${r.items?.length || 0} 条（${r.provider || '搜索'}），继续思考…`;
+          }
+        }
+        renderChat();
+      },
+      onDelta: (_c, full) => { aiMsg.content = full; renderChat(); }
+    });
+    aiMsg.content = res.text || '（没有返回内容）';
+    aiMsg.mode = res.mode || '';
+  } catch (err) {
+    /* 中断要保留已经流出来的半截回答，直接盖成提示会把用户想看的内容弄丢 */
+    const partial = aiMsg.content || '';
+    /* 上游（模型服务）的原始错误要露出来，否则「请求被拒绝」这类兜底文案没法定位问题 */
+    const detail = err?.detail && err?.kind !== 'network' ? `\n\n上游信息：${String(err.detail).slice(0, 200)}` : '';
+    aiMsg.content = err?.name === 'AbortError'
+      ? (partial ? partial + '\n\n（已中断）' : '已中断本次回答。')
+      : `⚠ ${friendlyError(err)}${detail}`;
+    aiMsg.mode = '';
+  } finally {
+    state.streaming = false;
+    if (send) send.hidden = false; if (stop) stop.hidden = true;
+    const ta = $('#chatText'); if (ta) ta.value = '';
+    renderChat();
+    await saveCurrentSession();
+    await refreshSessions();
+  }
+}
+
+/* ---------- 摘录导出 ---------- */
+async function exportExcerpts(fmt) {
+  const list = (await data.annotations(state.bookId)).filter(a => a.kind === 'excerpt' || a.kind === 'note' || a.kind === 'highlight');
+  if (!list.length) { toast('还没有可导出的摘录', 'warn'); return; }
+  const lines = list.map((a, i) => fmt === 'md'
+    ? `## ${i + 1}. ${a.chapter || '未分章'}\n\n> ${a.text}\n\n${a.note ? '备注：' + a.note + '\n\n' : ''}位置：\`${a.cfi || '—'}\`\n`
+    : `${i + 1}. [${a.chapter || '未分章'}] ${a.text}${a.note ? '  备注：' + a.note : ''}  位置：${a.cfi || '—'}`);
+  const head = fmt === 'md' ? `# 《${currentBookTitle()}》摘录\n\n导出时间：${today()}\n\n` : `《${currentBookTitle()}》摘录  导出时间：${today()}\n\n`;
+  download(`${currentBookTitle()}-摘录.${fmt}`, head + lines.join('\n'), fmt === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8');
+  toast(`已导出 ${list.length} 条`, 'ok');
+}
+
+/* ---------- 外观 / 模式 ---------- */
+let layoutSaveTimer = null, restoreTimer = null;
+/* 只负责应用参数与样式，不负责恢复位置（两部分拆开，避免互相抢） */
+function applyLayout() {
+  /* 全局值作为新书的默认；当前书的排版按书记忆（规格要求「按书记忆……另有全局默认值」） */
+  settings.save({ layout: { ...state.layout } });
+  if (state.book) {
+    state.book.layout = { ...state.layout };
+    clearTimeout(layoutSaveTimer);
+    layoutSaveTimer = setTimeout(() => { if (state.book) data.saveBook(state.book); }, 400);
+  }
+  const r = state.view?.renderer; if (!r) return;
+  /* setAttribute 即使值相同也会触发重排，只在真正变化时设置，避免每次拖动字号都重建文档 */
+  const w = `${state.layout.width}px`, c = String(state.layout.columns);
+  /* 栏数先设，再设 max-inline-size 触发重排（栏数属性本身不触发 render） */
+  if (r.getAttribute('max-column-count') !== c) r.setAttribute('max-column-count', c);
+  /* 书页容器本身也限宽并居中：只给 foliate 设 max-inline-size 时，容器仍按整栏宽排版，窄屏会横向溢出 */
+  const host = $('#readerHost'); if (host) host.style.maxWidth = `${state.layout.width}px`;
+  if (r.getAttribute('max-inline-size') !== w) r.setAttribute('max-inline-size', w);
+  /* 重排会让已画的高亮按旧 rect 落在错位置（切模式时 overlay 随文档重建直接消失），
+     必须重放标注；applyAppearance 同时负责 setStyles，这里不再单独设置 */
+  void applyAppearance();
+  $('#readerToolbar').innerHTML = toolbarHTML();
+}
+/* 字号/行距/页宽/字体变更后按 CFI 精确回位：
+   重排完成时机不确定，必须等样式落定再跳，否则会跳到旧布局的位置（实测会前移半页）；
+   同一 CFI 重复跳转是幂等的，补跳一次兜住慢重排。 */
+function restoreCfi(cfi) {
+  if (!cfi || !state.view) return;
+  clearTimeout(restoreTimer);
+  restoreTimer = setTimeout(() => {
+    state.view?.goTo(cfi).catch(() => {});
+    setTimeout(() => state.view?.goTo(cfi).catch(() => {}), 400);
+  }, 180);
+}
+/* 分页↔滚动切换会重建文档，此刻 CFI 的 rect 不可靠，只能按「书级进度」回位（误差一页内） */
+function restoreFraction(frac) {
+  if (!(frac > 0)) return;
+  [300, 800, 1500].forEach(ms => setTimeout(() => {
+    state.view?.goToFraction(frac).catch(() => {});
+  }, ms));
+}
+function appearancePop() {
+  const L = state.layout;
+  modal('排版与外观', `
+    <div class="row2">
+      <label class="field"><span>字号（${L.fs}px）</span><input type="range" id="layFs" min="13" max="26" value="${L.fs}"></label>
+      <label class="field"><span>行距（${L.lh}）</span><input type="range" id="layLh" min="1.4" max="2.4" step="0.1" value="${L.lh}"></label>
+    </div>
+    <div class="row2">
+      <label class="field"><span>页宽（${L.width}px）</span><input type="range" id="layW" min="720" max="900" step="20" value="${L.width}"></label>
+      <label class="field"><span>段间距（${L.para}px）</span><input type="range" id="layPara" min="0" max="28" value="${L.para}"></label>
+    </div>
+    <div class="row2">
+      <label class="field"><span>字体</span><select id="layFont">${fontProvider.list().map(f => `<option value="${esc(f.id)}" ${f.id === L.font ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+    </div>
+    <label class="field"><span>上传字体文件（.ttf / .otf / .woff2）</span><input type="file" id="layFontFile" accept=".ttf,.otf,.woff2"></label>
+    <div class="hint">这些是阅读排版参数，颜色一律跟随全局主题；按书记忆，同时作为全局默认值。</div>`);
+  const mask = document.querySelector('.modal-mask');
+  mask.addEventListener('input', e => {
+    const id = e.target.id;
+    if (id === 'layFs') state.layout.fs = +e.target.value;
+    if (id === 'layLh') state.layout.lh = +e.target.value;
+    if (id === 'layW') state.layout.width = +e.target.value;
+    if (id === 'layPara') state.layout.para = +e.target.value;
+    if (['layFs', 'layLh', 'layW', 'layPara'].includes(id)) {
+      const keep = state.lastCfi;   // 先记位置：重排会改写 relocate，晚拿就不是原位置了
+      applyLayout();
+      restoreCfi(keep);
+    }
+  });
+  mask.addEventListener('change', async e => {
+    if (e.target.id === 'layFont') {
+      const keep = state.lastCfi;
+      state.layout.font = e.target.value; applyLayout(); restoreCfi(keep);
+    }
+    if (e.target.id === 'layFontFile' && e.target.files[0]) {
+      try { const name = await fontProvider.add(e.target.files[0]); toast(`字体「${name}」已加载`, 'ok'); appearancePop(); }
+      catch (err) { toast('字体加载失败：' + err.message, 'warn'); }
+    }
+  });
+}
+
+/* ---------- 事件绑定 ---------- */
+function bindEvents(root) {
+  const onAct = async e => {
+    const t = e.target.closest('[data-act]'); if (!t) return;
+    const act = t.dataset.act;
+    /* 点下拉里的条目后收起菜单（菜单本身用 details，点 summary 不算） */
+    if (e.target.closest('.tb-menu-list')) document.getElementById('tbMenu')?.removeAttribute('open');
+    if (act === 'back') { leaveReader(); bus.emit('goto-shelf'); }
+    else if (act === 'mode') {
+      /* 切 flow 会重建文档，CFI 的 rect 此刻不可靠（实测会掉回章首），必须按书级进度回位 */
+      const keepFrac = state.fraction || 0;
+      const mode = state.layout.mode === 'paginated' ? 'scrolled' : 'paginated';
+      state.layout.mode = mode;
+      state.view?.renderer.setAttribute('flow', mode);
+      applyLayout();
+      restoreFraction(keepFrac);
+      toast(mode === 'paginated' ? '已切换分页（按章滚动关闭）' : '已切换按章滚动', 'ok');
+    }
+    else if (act === 'appearance') appearancePop();
+    else if (act === 'toggle-right') {
+      state.rightOpen = !state.rightOpen;
+      if (state.ui.reading === 'focus') state.ui.reading = 'compare';
+      state.focus = false; document.body.classList.remove('focus-mode');
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      if (state.rightOpen) setTimeout(() => $('#chatText')?.focus(), 30);
+    }
+    else if (act === 'rail') {
+      const tab = t.dataset.tab;
+      const same = state.leftMode === 'open' && state.leftTab === tab;
+      state.leftTab = tab;
+      state.leftMode = same ? 'icon' : 'open';
+      if (state.ui.reading === 'focus') { state.ui.reading = 'compare'; state.focus = false; }
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      if (state.leftMode === 'open' && state.leftTab === 'search') setTimeout(() => $('#searchInput')?.focus(), 30);
+    }
+    else if (act === 'left-collapse') {
+      state.leftMode = 'icon';
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+    }
+    else if (act === 'edge-left') {
+      state.leftMode = 'open';
+      if (state.ui.reading === 'focus') { state.ui.reading = 'compare'; state.focus = false; }
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+    }
+    else if (act === 'edge-right') {
+      state.rightOpen = true; state.focus = false;
+      if (state.ui.reading === 'focus') state.ui.reading = 'compare';
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      setTimeout(() => $('#chatText')?.focus(), 30);
+    }
+    else if (act === 'reading-mode') { await applyReadingMode(t.dataset.mode); }
+    else if (act === 'left-hide') {
+      state.leftMode = 'hidden';
+      if (state.ui.reading === 'focus') { state.ui.reading = 'compare'; state.focus = false; }
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+    }
+    else if (act === 'right-hide') {
+      state.rightOpen = false;
+      if (state.ui.reading === 'qa') state.ui.reading = 'compare';
+      if (state.ui.reading === 'focus') { state.ui.reading = 'compare'; state.focus = false; }
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+    }
+    else if (act === 'layout-reset') {
+      state.leftMode = 'open'; state.rightOpen = true; state.ui.rightWidth = 380;
+      state.ui.reading = 'compare'; state.focus = false;
+      document.body.classList.remove('focus-mode');
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      toast('布局已重置：目录 + 正文 + AI', 'ok');
+    }
+    else if (act === 'tab') {
+      const pane = t.closest('.pane').id === 'leftPane' ? 'leftTab' : 'rightTab';
+      state[pane] = t.dataset.tab; await renderPanes();
+      if (state.leftTab === 'search') setTimeout(() => $('#searchInput')?.focus(), 30);
+    }
+    else if (act === 'chapter') {
+      try { await state.view?.goTo(t.dataset.href); } catch (err) { toast('跳转失败：' + err.message, 'warn'); }
+      /* 窄屏左栏是浮层，跳完自动收起，别挡住正文 */
+      if (window.matchMedia('(max-width: 1023px)').matches) {
+        state.leftMode = 'hidden'; await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      }
+    }
+    else if (act === 'goto-note' || act === 'goto-mark') { await state.view?.goTo(t.dataset.cfi); }
+    else if (act === 'del-note') { e.stopPropagation(); await data.deleteAnnotation(t.dataset.id); renderPanes(); }
+    else if (act === 'note-more') { state.__noteShown = (state.__noteShown || 150) + 150; renderLeftBody(); }
+    else if (act === 'add-mark') {
+      await data.saveBookmark({ id: uid(), bookId: state.bookId, cfi: state.lastCfi || '', chapter: state.chapter || '当前位置', label: (state.chapter || '书签').slice(0, 24), createdAt: Date.now() });
+      toast('书签已添加', 'ok'); renderPanes();
+    }
+    else if (act === 'export-excerpts') {
+      modal('导出摘录', '<div style="font-size:13px;line-height:1.8">选择格式，导出内容含书名、章节与定位符（CFI）。</div>',
+        '<button class="btn sm" data-act="close-modal">取消</button><button class="btn sm" data-act="exp-md">Markdown</button><button class="btn sm primary" data-act="exp-txt">TXT</button>');
+      document.querySelector('.modal-mask').addEventListener('click', ev => {
+        const a = ev.target.closest('[data-act]')?.dataset.act;
+        if (a === 'exp-md' || a === 'exp-txt') { closeModal(); exportExcerpts(a === 'exp-md' ? 'md' : 'txt'); }
+      });
+    }
+    else if (act === 'hl') await addAnnotation('highlight', t.dataset.c);
+    else if (act === 'underline') await addAnnotation('underline', 'b');
+    else if (act === 'note' || act === 'excerpt-one') {
+      const rec = await addAnnotation(act === 'note' ? 'note' : 'excerpt', 'y');
+      if (rec && act === 'note') {
+        const body = modal('写笔记', `<div class="note-card" style="cursor:default"><div class="nq">${esc(rec.text)}</div></div>
+          <label class="field mt12"><span>备注</span><textarea id="quickNote" rows="3"></textarea></label>`);
+        setModalFoot('<button class="btn sm" data-act="close-modal">取消</button><button class="btn primary sm" data-act="quick-note-save">保存</button>');
+        body.closest('.modal-mask').addEventListener('click', async ev => {
+          if (ev.target.closest('[data-act="quick-note-save"]')) { rec.note = $('#quickNote').value; await data.saveAnnotation(rec); closeModal(); renderPanes(); toast('笔记已保存', 'ok'); }
+        });
+      }
+    }
+    else if (act === 'copy') { if (state.pending) { await navigator.clipboard.writeText(state.pending.text).catch(() => {}); hideSel(); toast('已复制'); } }
+    else if (act === 'ask-sel') {
+      const text = state.pending?.text || ''; hideSel();
+      state.rightTab = 'ai'; state.rightOpen = true;
+      if (state.ui.reading === 'focus') state.ui.reading = 'compare';
+      state.focus = false; document.body.classList.remove('focus-mode');
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      const ta = $('#chatText'); if (ta) { ta.value = '请结合这段内容讲解：' + text.slice(0, 60); ta.focus(); }
+      state.__pendingSelection = text;
+    }
+    else if (act === 'ann-ask') { /* 由 onShowAnnotation 独立处理 */ }
+    else if (act === 'goto-pct') {
+      const v = +$('#gotoPct')?.value;
+      if (!isNaN(v) && v >= 0 && v <= 100) { try { await state.view.goToFraction(v / 100); } catch (err) { toast('跳转失败', 'warn'); } }
+    }
+    else if (act === 'search-scope') { state.searchScope = t.dataset.v; searchPage = 0; await doSearch(); }
+    else if (act === 'search-page') { searchPage = Math.max(0, searchPage + (+t.dataset.d)); $('#searchResults').innerHTML = searchResultsHTML(); }
+    else if (act === 'goto-search') {
+      if (t.dataset.book !== state.bookId) {
+        toast('正在打开目标书籍…');
+        const ok = await enterReader(document.querySelector('#view') || document.querySelector('.view'), t.dataset.book);
+        if (!ok) return;
+      }
+      try { await state.view?.goTo(t.dataset.href); } catch (err) { toast('跳转失败', 'warn'); }
+    }
+  };
+  /* 划词浮条在 #view 之外，必须单独绑，否则浮条上的高亮/笔记等按钮点了没反应 */
+  root.onclick = onAct;
+  const selBar = $('#selBar');
+  if (selBar) selBar.onclick = onAct;
+  root.oninput = e => {
+    if (e.target.id === 'noteFilter') { state.__noteFilter = e.target.value; $('#noteList').innerHTML = noteListHTMLCached(); }
+    if (e.target.id === 'searchInput') {
+      state.searchQuery = e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(doSearch, 220);
+    }
+  };
+  root.onchange = e => {
+    if (e.target.id === 'noteColor') { state.__noteColor = e.target.value; renderLeftBody(); }
+  };
+  /* 右栏拖拽调宽：320–560，松手才落盘（规格 3.4） */
+  const rz = $('#rightResizer');
+  if (rz) rz.onpointerdown = e => {
+    if (!state.rightOpen) return;
+    e.preventDefault();
+    rz.classList.add('dragging');
+    try { rz.setPointerCapture(e.pointerId); } catch {}
+    const x0 = e.clientX, w0 = state.ui.rightWidth || 380;
+    const move = ev => {
+      state.ui.rightWidth = Math.max(320, Math.min(560, Math.round(w0 - (ev.clientX - x0))));
+      applyUI();
+    };
+    const up = () => {
+      rz.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      saveUI();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up, { once: true });
+  };
+  /* 点阅读区空白处收起工具栏下拉 */
+  root.addEventListener('click', e => {
+    const menu = document.getElementById('tbMenu');
+    if (menu?.open && !e.target.closest('.tb-menu')) menu.open = false;
+  });
+  document.removeEventListener('keydown', readerKeys);
+  document.addEventListener('keydown', readerKeys);
+  window.removeEventListener('wb:theme', onThemeChange);
+  window.addEventListener('wb:theme', onThemeChange);
+}
+function onThemeChange() { paintAllDocs(); renderPanes(); }
+let cachedNotes = [];
+function noteListHTMLCached() { return noteListHTML(cachedNotes, state.__noteFilter || '', state.__noteColor || ''); }
+async function doSearch() {
+  if (!state.searchQuery.trim()) { state.searchResults = []; }
+  else state.searchResults = await search(state.searchQuery, state.searchScope, state.bookId);
+  searchPage = 0;
+  const el = $('#searchResults'); if (el) el.innerHTML = searchResultsHTML();
+}
+function readerKeys(e) {
+  if (state.screen !== 'reader') return;
+  const inField = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); state.leftTab = 'search'; state.leftMode = 'open'; state.ui.reading = state.ui.reading === 'focus' ? 'compare' : state.ui.reading; state.focus = false; document.body.classList.remove('focus-mode'); renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML(); setTimeout(() => $('#searchInput')?.focus(), 30); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); data.saveBookmark({ id: uid(), bookId: state.bookId, cfi: state.lastCfi || '', chapter: state.chapter || '书签', label: (state.chapter || '书签').slice(0, 24), createdAt: Date.now() }).then(() => { toast('书签已添加'); renderPanes(); }); return; }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'a') { e.preventDefault(); state.rightTab = 'ai'; state.rightOpen = true; state.ui.reading = state.ui.reading === 'focus' ? 'compare' : state.ui.reading; state.focus = false; document.body.classList.remove('focus-mode'); renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML(); setTimeout(() => $('#chatText')?.focus(), 30); return; }
+  if (e.key === 'Escape') {
+    if (state.focus) {
+      state.focus = false; state.ui.reading = 'compare'; state.leftMode = 'open'; state.rightOpen = true;
+      document.body.classList.remove('focus-mode');
+      renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      toast('已退出专注阅读');
+    }
+    else { $('#selBar').hidden = true; closeModal(); }
+    return;
+  }
+  if (e.key === '?') { shortcuts(); return; }
+  if (inField) return;
+  if (e.key === 'ArrowRight') { e.preventDefault(); state.view?.next(); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); state.view?.prev(); }
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const doc = state.view?.renderer?.getContents?.()?.[0]?.doc;
+    doc?.defaultView?.scrollBy(0, e.key === 'ArrowDown' ? 180 : -180);
+  }
+}
+function shortcuts() {
+  modal('快捷键', `<div style="font-size:13px;line-height:2">
+    <div class="kv"><span class="k">← / →</span><span>翻页</span></div>
+    <div class="kv"><span class="k">↑ / ↓</span><span>滚动</span></div>
+    <div class="kv"><span class="k">Ctrl + K</span><span>全局搜索</span></div>
+    <div class="kv"><span class="k">Ctrl + F</span><span>书内搜索</span></div>
+    <div class="kv"><span class="k">Ctrl + B</span><span>添加书签</span></div>
+    <div class="kv"><span class="k">Ctrl + Shift + A</span><span>唤出 AI</span></div>
+    <div class="kv"><span class="k">Esc</span><span>关闭面板 / 退出沉浸</span></div>
+  </div>`);
+}
+export { askAI };

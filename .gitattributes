@@ -1,0 +1,17 @@
+# 统一换行符：仓库内一律 LF，检出时由各平台自行决定
+# 不加这条，Windows 上 git add 会警告「LF will be replaced by CRLF」，
+# 且跨平台协作时整个文件都会显示成改动，review 没法看
+* text=auto eol=lf
+
+# 二进制文件不做换行转换
+*.epub binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.zip binary
+*.xlsx binary

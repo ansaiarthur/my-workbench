@@ -1,0 +1,399 @@
+/* 我的工作台 · 零依赖本地服务
+   静态资源 + 本机令牌 + 唯一的联网出口（AI 转发）。
+   业务代码只调相对路径 /api/ai/*，页面不直接持有上游地址以外的能力；
+   API Key 由页面随请求带来，只存在浏览器本机，不写进服务端日志。 */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const ROOT = __dirname;
+/* 默认避开原工作台常用的 8733，两个工作台可以同时开着 */
+const PORT = Number(process.argv[2]) || 8761;
+const TOKEN = crypto.randomBytes(18).toString('hex');
+const MAX_BODY = 8 * 1024 * 1024;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml',
+  '.epub': 'application/epub+zip', '.woff2': 'font/woff2', '.ico': 'image/x-icon'
+};
+
+/* connect-src 允许 https 与本机任意端口：直连模式下可连 Ollama / LM Studio；
+   默认链路走 /api/ai/* 转发，页面只与同源通信，不受 CORS 与混合内容影响。 */
+const CSP = [
+  "default-src 'self' blob:",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "frame-src 'self' blob:",
+  "connect-src 'self' https: http://localhost:* http://127.0.0.1:*",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'"
+].join('; ');
+const STATIC_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': CSP
+};
+const ALLOW_FILES = new Set(['index.html', 'demo-book.epub']);
+
+function send(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((ok, no) => {
+    let size = 0; const parts = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > MAX_BODY) { no(new Error('请求体过大')); req.destroy(); return; }
+      parts.push(c);
+    });
+    req.on('end', () => {
+      try { ok(JSON.parse(Buffer.concat(parts).toString('utf8') || '{}')); }
+      catch (e) { no(new Error('请求体不是合法 JSON')); }
+    });
+    req.on('error', no);
+  });
+}
+function boundPort() {
+  try { const a = server.address(); return a ? String(a.port) : String(PORT); } catch { return String(PORT); }
+}
+function isLocalHost(req) {
+  const m = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(String(req.headers.host || ''));
+  if (!m) return false;
+  const name = m[1].toLowerCase(), port = m[2] || '80';
+  return (name === '127.0.0.1' || name === 'localhost' || name === '[::1]' || name === '::1') && port === boundPort();
+}
+function isSameOrigin(req) {
+  const src = req.headers.origin || req.headers.referer;
+  if (!src) return true;
+  try { return new URL(src).host === (req.headers.host || ''); } catch { return false; }
+}
+
+/* ---------- AI 上游：错误三分类 ---------- */
+/* 只认「明确不支持工具」的措辞；不能用 /tool|function/ 粗匹配——
+   有些 400 的枚举列表里就含 `tool` 这个词，会被误判成不支持工具调用 */
+const TOOL_UNSUPPORTED_RE = /(?:does not|doesn't|not)\s+support[^\n]{0,30}(?:tool|function)|(?:tool|function)[^\n]{0,30}(?:not supported|unsupported|not available|not enabled)|不支持(?:工具|函数|function)/i;
+
+const ERR_TEXT = {
+  network: '网络不可达：请确认模型服务已启动、地址与端口正确',
+  auth: '鉴权失败：API Key 无效或没有权限（401 / 403）',
+  model: '模型不存在：请检查模型名，或确认 Base URL 是否应以 /v1 结尾（404）',
+  tools_unsupported: '当前模型不支持工具调用（function calling）',
+  other: '请求被拒绝：请查看模型服务返回的信息'
+};
+function kindOf(status) {
+  if (!status) return 'network';
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 404) return 'model';
+  return 'other';
+}
+function joinUrl(base, suffix) { return String(base || '').replace(/\/+$/, '') + suffix; }
+function headersFor(apiKey) {
+  const h = { 'Content-Type': 'application/json' };
+  if (apiKey) h.Authorization = 'Bearer ' + apiKey;
+  return h;
+}
+async function upstream(url, payload, apiKey, signal) {
+  return fetch(url, { method: 'POST', headers: headersFor(apiKey), body: JSON.stringify(payload), signal });
+}
+function aiError(res, kind, detail) {
+  send(res, 502, { error: ERR_TEXT[kind], kind, detail: String(detail || '').slice(0, 300) });
+}
+
+/* 对话：SSE 原样透传，客户端中断时同步中止上游 */
+async function handleChat(req, res, body) {
+  const { baseUrl, apiKey, model, messages, temperature = 0.3, maxTokens = 2048, stream = true, tools, toolChoice } = body;
+  if (!baseUrl || !model || !Array.isArray(messages)) return send(res, 400, { error: '缺少模型配置或消息' });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 180000);
+  let closed = false;
+  res.on('close', () => { if (!closed) ctrl.abort(); });
+  let r;
+  try {
+    /* tools 只透传不解释：工具由页面侧执行（书本正文在浏览器 IndexedDB 里，服务端读不到） */
+    const payload = { model, messages, temperature, max_tokens: Number(maxTokens) || 2048, stream: !!stream };
+    if (Array.isArray(tools) && tools.length) {
+      payload.tools = tools;
+      payload.tool_choice = toolChoice || 'auto';
+    }
+    r = await upstream(joinUrl(baseUrl, '/chat/completions'), payload, apiKey, ctrl.signal);
+  } catch (e) {
+    clearTimeout(timer); return aiError(res, 'network', e.message);
+  }
+  if (!r.ok) {
+    clearTimeout(timer);
+    const t = await r.text().catch(() => '');
+    /* 有些服务商对不支持 tools 的模型只回 400 + 一句英文；单独归类，前端好退回普通对话 */
+    const kind = (r.status === 400 || r.status === 422) && TOOL_UNSUPPORTED_RE.test(t) ? 'tools_unsupported' : kindOf(r.status);
+    return aiError(res, kind, t);
+  }
+  if (!stream) {
+    clearTimeout(timer);
+    const j = await r.json().catch(() => ({}));
+    closed = true;
+    const message = j?.choices?.[0]?.message || {};
+    /* 保留 content 字段兼容旧调用；message 里带 tool_calls 供 Agent 循环使用 */
+    return send(res, 200, { content: message.content || '', message });
+  }
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no',
+    'X-Content-Type-Options': 'nosniff'
+  });
+  try {
+    const reader = r.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(Buffer.from(value))) break;
+    }
+  } catch (e) {
+    if (!res.headersSent) aiError(res, 'network', e.message);
+  } finally {
+    clearTimeout(timer); closed = true;
+    try { res.end(); } catch {}
+  }
+}
+
+
+/* 联网搜索：给 AI 提问用。默认 Bing RSS（无需 Key），配了 Tavily Key 则走 Tavily（质量更好）。 */
+const stripTags = s => String(s || '').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<!\[CDATA\[(.*?)\]\]>/g, '$1').trim();
+
+async function doWebSearch(query, count, tavilyKey) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: false, error: '缺少搜索关键词' };
+  const n = Math.max(1, Math.min(8, +count || 5));
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    if (tavilyKey) {
+      const r = await fetch('https://api.tavily.com/search', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ api_key: tavilyKey, query: q, max_results: n, include_answer: false }),
+        signal: ctrl.signal
+      });
+      if (!r.ok) return { ok: false, error: 'Tavily 返回 ' + r.status + '：' + (await r.text()).slice(0, 160) };
+      const j = await r.json();
+      const items = (j.results || []).slice(0, n).map(x => ({ title: x.title || '', url: x.url || '', snippet: String(x.content || '').slice(0, 300) }));
+      return { ok: true, provider: 'Tavily', items };
+    }
+    const url = 'https://cn.bing.com/search?format=rss&setlang=zh-CN&q=' + encodeURIComponent(q);
+    const ua = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36' };
+    /* Bing 偶发返回空 RSS（限流/抖动），重试一次比直接把「0 条」丢给模型更好 */
+    const parseRss = xml => {
+      const items = [];
+      for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+        const seg = m[1];
+        const title = stripTags((seg.match(/<title>([\s\S]*?)<\/title>/) || [])[1]);
+        const link = stripTags((seg.match(/<link>([\s\S]*?)<\/link>/) || [])[1]);
+        const desc = stripTags((seg.match(/<description>([\s\S]*?)<\/description>/) || [])[1]);
+        if (link && title) items.push({ title, url: link, snippet: desc.slice(0, 300) });
+        if (items.length >= n) break;
+      }
+      return items;
+    };
+    let r = await fetch(url, { headers: ua, signal: ctrl.signal });
+    if (!r.ok) return { ok: false, error: 'Bing 返回 ' + r.status };
+    let items = parseRss(await r.text());
+    if (!items.length) {
+      await new Promise(ok => setTimeout(ok, 300));
+      r = await fetch(url, { headers: ua, signal: ctrl.signal });
+      if (r.ok) items = parseRss(await r.text());
+    }
+    if (!items.length) return { ok: false, error: 'Bing 未返回结果（可能被限流，稍后再试或填 Tavily Key）' };
+    return { ok: true, provider: 'Bing', items };
+  } catch (e) { return { ok: false, error: '联网搜索失败：' + e.message }; }
+  finally { clearTimeout(timer); }
+}
+
+/* 网页正文抓取：给 AI 的 web_fetch 工具用。
+   安全约束：只允许 http/https，拒绝本机/内网地址（含重定向后的目标），限 2MB、12000 字。 */
+function isPrivateHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '0.0.0.0' || h === '::1' || h === '::' ) return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  if (/^(fc|fd|fe80)/.test(h)) return true;
+  return false;
+}
+
+function htmlToText(html) {
+  let s = String(html)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ');
+  s = s.replace(/<\/(p|div|li|h[1-6]|tr|td|th|blockquote|section|article|pre)>/gi, '\n')
+       .replace(/<br\s*\/?>/gi, '\n')
+       .replace(/<[^>]+>/g, ' ');
+  s = s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+       .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
+       .replace(/&#(\d+);/g, (m, n) => String.fromCharCode(+n));
+  return s.replace(/[ \t\f\v\u00a0]+/g, ' ').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function doWebFetch(rawUrl, limit = 12000) {
+  let target;
+  try { target = new URL(String(rawUrl || '').trim()); }
+  catch { return { ok: false, error: 'URL 格式不正确' }; }
+  if (!/^https?:$/.test(target.protocol)) return { ok: false, error: '只支持 http/https 链接' };
+  if (isPrivateHost(target.hostname)) return { ok: false, error: '出于安全考虑，不抓取本机或内网地址' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const ua = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
+    let r;
+    /* 手动跟重定向，逐跳复查目标，避免 302 到内网 */
+    for (let hop = 0; hop < 3; hop++) {
+      r = await fetch(target, { headers: ua, signal: ctrl.signal, redirect: 'manual' });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get('location');
+        if (!loc) break;
+        const next = new URL(loc, target);
+        if (!/^https?:$/.test(next.protocol) || isPrivateHost(next.hostname))
+          return { ok: false, error: '网页重定向到不安全的地址，已停止' };
+        target = next;
+        continue;
+      }
+      break;
+    }
+    if (!r.ok) return { ok: false, error: '网页返回 ' + r.status };
+    const ct = r.headers.get('content-type') || '';
+    if (ct && !/text\/html|text\/plain|application\/xhtml|application\/xml|text\/xml/i.test(ct))
+      return { ok: false, error: '不是网页正文（' + ct.split(';')[0] + '）' };
+    const buf = await r.arrayBuffer();
+    if (buf.byteLength > 2 * 1024 * 1024) return { ok: false, error: '网页太大（超过 2MB）' };
+    let charset = (ct.match(/charset=([\w-]+)/i) || [])[1] || '';
+    if (!charset) {
+      const head = new TextDecoder('utf-8').decode(buf.slice(0, 2048));
+      charset = (head.match(/charset=["']?([\w-]+)/i) || [])[1] || 'utf-8';
+    }
+    let html;
+    try { html = new TextDecoder(charset).decode(buf); }
+    catch { html = new TextDecoder('utf-8').decode(buf); }
+    const title = htmlToText((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
+    const text = htmlToText(html);
+    return { ok: true, url: r.url || target.href, title, chars: text.length, truncated: text.length > limit, text: text.slice(0, limit) };
+  } catch (e) {
+    return { ok: false, error: '抓取失败：' + (e.name === 'AbortError' ? '超时（20 秒）' : e.message) };
+  } finally { clearTimeout(timer); }
+}
+
+async function handleWebFetch(req, res, body) {
+  const r = await doWebFetch(body.url, Math.max(2000, Math.min(20000, +body.limit || 12000)));
+  send(res, 200, r);
+}
+
+async function handleWebSearch(req, res, body) {
+  const { q, count = 5, tavilyKey = '' } = body;
+  const r = await doWebSearch(q, count, tavilyKey);
+  send(res, 200, r);
+}
+
+async function handleTest(req, res, body) {
+  const { baseUrl, apiKey, model, target = 'chat', apiStyle = 'openai' } = body;
+  if (!baseUrl || !model) return send(res, 200, { ok: false, kind: 'other', message: '请先填写 Base URL 与模型名' });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const url = target === 'embed'
+      ? (apiStyle === 'ollama' ? joinUrl(baseUrl, '/api/embeddings') : joinUrl(baseUrl, '/embeddings'))
+      : joinUrl(baseUrl, '/chat/completions');
+    const payload = target === 'embed'
+      ? (apiStyle === 'ollama' ? { model, prompt: '测试' } : { model, input: ['测试'], encoding_format: 'float' })
+      : { model, messages: [{ role: 'user', content: '回复「连接成功」四个字即可' }], max_tokens: 16, stream: false };
+    const r = await upstream(url, payload, apiKey, ctrl.signal);
+    if (!r.ok) {
+      const t = await r.text().catch(() => '');
+      /* 上游错误体多半是 JSON：抽出人能看懂的那条消息，别把整段 JSON 甩到界面上 */
+      let detail = t.slice(0, 200);
+      try {
+        const j = JSON.parse(t);
+        detail = j.error?.message || j.error || j.message || detail;
+      } catch { /* 非 JSON 就保留原文 */ }
+      return send(res, 200, { ok: false, kind: kindOf(r.status), message: ERR_TEXT[kindOf(r.status)], detail: String(detail).slice(0, 200) });
+    }
+    const j = await r.json().catch(() => ({}));
+    const dimension = target === 'embed'
+      ? (apiStyle === 'ollama' ? (j.embedding || []).length : (j.data?.[0]?.embedding || []).length)
+      : 0;
+    send(res, 200, { ok: true, kind: 'ok', message: target === 'embed' ? `连接成功 · 维度 ${dimension}` : '连接成功', dimension });
+  } catch (e) { send(res, 200, { ok: false, kind: 'network', message: ERR_TEXT.network, detail: e.message }); }
+  finally { clearTimeout(timer); }
+}
+
+/* ---------- 静态资源 ---------- */
+function serveStatic(res, rel) {
+  const file = path.join(ROOT, rel);
+  const r = path.relative(ROOT, file);
+  if (r.startsWith('..') || path.isAbsolute(r)) return res.writeHead(403).end('forbidden');
+  const segs = r.split(/[\\/]/);
+  if (segs.some(s => s.startsWith('.'))) return res.writeHead(404).end('404');
+  const ok = segs.length === 1 ? ALLOW_FILES.has(segs[0]) : segs[0] === 'assets';
+  if (!ok) return res.writeHead(404).end('404');
+  fs.readFile(file, (err, buf) => {
+    if (err) return res.writeHead(404).end('404');
+    if (rel === 'index.html') {
+      const html = buf.toString('utf8').replace('</head>',
+        `<meta name="wb-token" content="${TOKEN}">\n</head>`);
+      res.writeHead(200, { ...STATIC_HEADERS, 'Content-Type': MIME['.html'], 'Content-Length': Buffer.byteLength(html) });
+      return res.end(html);
+    }
+    res.writeHead(200, { ...STATIC_HEADERS, 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': buf.length });
+    res.end(buf);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://127.0.0.1').pathname;
+  if (!isLocalHost(req)) return send(res, 403, { error: '只接受本机访问' });
+  if (req.method === 'POST' && !isSameOrigin(req)) return send(res, 403, { error: '拒绝跨站调用' });
+  if (u.startsWith('/api/') && u !== '/api/ping') {
+    const got = String(req.headers['x-wb-token'] || '');
+    const valid = got.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(TOKEN));
+    if (!valid) return send(res, 401, { error: '本机令牌无效，请刷新页面' });
+  }
+  if (req.method === 'POST' && u === '/api/ai/chat') {
+    try { return await handleChat(req, res, await readBody(req)); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (req.method === 'POST' && u === '/api/ai/test') {
+    try { return await handleTest(req, res, await readBody(req)); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (req.method === 'POST' && u === '/api/web/search') {
+    try { return await handleWebSearch(req, res, await readBody(req)); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (req.method === 'POST' && u === '/api/web/fetch') {
+    try { return await handleWebFetch(req, res, await readBody(req)); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (u === '/api/ping') return send(res, 200, { app: 'my-workbench', version: 1 });
+  if (u === '/api/' || u.startsWith('/api/')) return send(res, 404, { error: '接口不存在' });
+  const rel = decodeURIComponent(u === '/' ? '/index.html' : u).replace(/^\/+/, '');
+  serveStatic(res, rel);
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`我的工作台已启动：http://127.0.0.1:${PORT}/`);
+  console.log('联网出口：/api/ai/chat（SSE / 工具透传） · /api/ai/test · /api/web/search · /api/web/fetch');
+});

@@ -1,0 +1,82 @@
+/* 应用外壳：路由、主题、备份、全局快捷键。只有首页与图书馆两个模块。 */
+import { $, $$, toast, modal, closeModal, download } from './lib/ui.js';
+import { THEMES, applyTheme } from './lib/theme.js';
+import { settings } from './lib/settings.js';
+import { fontProvider } from './lib/fontProvider.js';
+import { backupProvider } from './lib/backupProvider.js';
+import * as home from './views/home.js';
+import * as library from './views/library/index.js';
+
+const views = { home, library };
+const NAV = { home: ['首页', '暂未规划'], library: ['图书馆', '本地书库 · AI 可对话'] };
+
+function route() {
+  const key = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
+  const view = views[key] || home;
+  $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.key === key));
+  $('#pageTitle').textContent = NAV[key]?.[0] || '首页';
+  $('#pageSub').textContent = NAV[key]?.[1] || '';
+  const root = $('#view');
+  root.className = 'view';
+  try { view.mount(root); }
+  catch (err) {
+    console.error(err);
+    root.innerHTML = `<div class="card"><div class="card-title">这个页面出了点问题</div>
+      <div class="hint mt6">${String(err.message || err)}</div></div>`;
+  }
+}
+
+function initTheme() {
+  const sel = $('#themePick');
+  sel.innerHTML = THEMES.map(t => `<option value="${t.id}">${t.group} · ${t.name}</option>`).join('');
+  sel.value = settings.get().theme || 'chenwu';
+  applyTheme(sel.value, false);
+  sel.addEventListener('change', () => applyTheme(sel.value));
+}
+
+function initBackup() {
+  $('#backupBtn').addEventListener('click', () => {
+    const body = modal('备份与导出', `
+      <div style="font-size:13px;line-height:1.8;color:var(--text-2)">
+        把书籍文件、标注、书签、会话、技能模板、阅读统计和设置打包成一个 zip 存在本机。
+        向量索引不进备份（可由原文重建）。恢复时会覆盖同名数据。
+      </div>
+      <div class="mt12"><button class="btn primary sm" data-act="do-export">导出备份 zip</button>
+      <button class="btn sm" data-act="do-import">从备份恢复</button></div>
+      <div class="hint mt12" id="backupMsg"></div>`);
+    body.closest('.modal-mask').addEventListener('click', async e => {
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'do-export') {
+        const msg = $('#backupMsg'); msg.textContent = '正在打包…';
+        try { const r = await backupProvider.export(); msg.textContent = `已导出 ${r.books} 本书`; toast('备份已下载', 'ok'); }
+        catch (err) { msg.textContent = '导出失败：' + err.message; }
+      } else if (act === 'do-import') {
+        const inp = document.createElement('input');
+        inp.type = 'file'; inp.accept = '.zip,.json';
+        inp.onchange = async () => {
+          if (!inp.files[0]) return;
+          const msg = $('#backupMsg'); msg.textContent = '正在恢复…';
+          try { const r = await backupProvider.import(inp.files[0]); closeModal(); toast(`已恢复 ${r.books} 本书，刷新后生效`, 'ok'); setTimeout(() => location.reload(), 800); }
+          catch (err) { msg.textContent = '恢复失败：' + err.message; }
+        };
+        inp.click();
+      }
+    });
+  });
+}
+
+function initGlobalKeys() {
+  $('#searchTrigger').addEventListener('click', () => window.dispatchEvent(new CustomEvent('wb:global-search')));
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault(); window.dispatchEvent(new CustomEvent('wb:global-search'));
+    }
+  });
+}
+
+initTheme();
+initBackup();
+initGlobalKeys();
+fontProvider.restore();
+window.addEventListener('hashchange', route);
+route();

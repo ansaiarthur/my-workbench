@@ -1,0 +1,82 @@
+/* 图书馆模块入口：模块内四个 Tab（书库 / 统计 / 技能 / 设置）+ 阅读器 + 全库搜索 */
+import { $, esc, modal, closeModal, toast } from '../../lib/ui.js';
+import { state, bus, data } from './state.js';
+import { mountShelf, importFiles, ensureDemoBook } from './shelf.js';
+import { enterReader, leaveReader } from './reader.js';
+import { mountStats } from './stats.js';
+import { mountSkills, mountSettings, ensureSkills } from './ai.js';
+import { search } from './search.js';
+
+export const meta = { key: 'library', title: '图书馆', sub: '本地书库 · AI 可对话' };
+const TABS = [['shelf', '书库'], ['stats', '统计'], ['skills', '技能'], ['settings', '设置']];
+let bound = false, gTimer = null, viewRoot = null;
+
+export function mount(root) {
+  viewRoot = root;   // bus 回调不能写死 #view：挂载根可能叫别的 id（探针/未来嵌壳）
+  if (!bound) {
+    bound = true;
+    bus.on('open-book', id => { void enterReader(viewRoot, id); });
+    bus.on('goto-shelf', () => { state.screen = 'shelf'; redraw(viewRoot); });
+    bus.on('annotations-changed', () => { if (state.screen !== 'reader') redraw(viewRoot); });
+    bus.on('skills-changed', () => redraw(viewRoot));
+    window.addEventListener('wb:global-search', openGlobalSearch);
+  }
+  ensureSkills();
+  ensureDemoBook();
+  if (state.screen === 'reader' && state.bookId) { void enterReader(root, state.bookId); return; }
+  redraw(root);
+}
+
+function redraw(root) {
+  if (!root) return;
+  state.screen = state.screen === 'reader' ? 'shelf' : state.screen;
+  root.className = 'view';
+  root.innerHTML = `<div class="tabbar" id="libTabs">${TABS.map(([k, n]) =>
+    `<div class="tab ${state.screen === k ? 'on' : ''}" data-tab="${k}">${n}</div>`).join('')}</div><div id="libBody"></div>`;
+  const body = $('#libBody');
+  if (state.screen === 'shelf') mountShelf(body);
+  else if (state.screen === 'stats') mountStats(body);
+  else if (state.screen === 'skills') mountSkills(body);
+  else if (state.screen === 'settings') mountSettings(body);
+  $('#libTabs').onclick = e => {
+    const t = e.target.closest('[data-tab]'); if (!t) return;
+    state.screen = t.dataset.tab;
+    redraw(root);
+  };
+}
+
+function openGlobalSearch() {
+  const body = modal('全库搜索', `
+    <label class="field"><span>搜索所有书的正文（导入时已建立本地索引）</span>
+      <input id="gSearch" placeholder="输入关键词，如：重读、注意力"></label>
+    <div id="gResults" style="max-height:46vh;overflow-y:auto"></div>`);
+  const mask = body.closest('.modal-mask');
+  const results = $('#gResults');
+  const run = async q => {
+    if (!q.trim()) { results.innerHTML = '<div class="empty">输入关键词开始搜索</div>'; return; }
+    results.innerHTML = '<div class="empty"><span class="spin"></span> 检索中…</div>';
+    const rows = await search(q, 'all');
+    results.innerHTML = rows.length
+      ? rows.slice(0, 30).map(r => `<div class="sr-item" data-href="${esc(r.href)}" data-book="${esc(r.bookId)}">
+          <div class="c">《${esc(r.bookTitle)}》 · ${esc(r.chapter)}</div>
+          <div>${esc(r.excerpt)}</div></div>`).join('')
+      : '<div class="empty">没有找到相关内容</div>';
+  };
+  body.addEventListener('input', e => {
+    if (e.target.id !== 'gSearch') return;
+    clearTimeout(gTimer);
+    gTimer = setTimeout(() => run(e.target.value), 220);
+  });
+  mask.addEventListener('click', async e => {
+    const item = e.target.closest('[data-book]'); if (!item) return;
+    closeModal();
+    const root = document.querySelector('#view') || document.querySelector('.view');
+    /* 同一本书就不用重新打开（重开会丢掉当前位置，也白白重建阅读器） */
+    let ok = true;
+    if (item.dataset.book !== state.bookId) ok = await enterReader(root, item.dataset.book);
+    if (ok) { try { await state.view.goTo(item.dataset.href); } catch { toast('已打开书籍，但定位失败', 'warn'); } }
+  });
+  setTimeout(() => $('#gSearch')?.focus(), 30);
+}
+
+export { importFiles };
