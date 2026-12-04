@@ -42,6 +42,10 @@ const STATIC_HEADERS = {
   'Content-Security-Policy': CSP
 };
 const ALLOW_FILES = new Set(['index.html', 'demo-book.epub']);
+/* 放行的子目录：assets 是生产资源，tools/probes 是开发期验证探针。
+   探针从 assets 移出是为了让「生产资源」与「开发工具」在仓库里分得开，
+   但它们仍要靠同一个 http 服务跑（ESM 与 fetch 都不能走 file://）。 */
+const ALLOW_DIRS = new Set(['assets', 'tools']);
 
 function send(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -347,7 +351,7 @@ function serveStatic(res, rel) {
   if (r.startsWith('..') || path.isAbsolute(r)) return res.writeHead(403).end('forbidden');
   const segs = r.split(/[\\/]/);
   if (segs.some(s => s.startsWith('.'))) return res.writeHead(404).end('404');
-  const ok = segs.length === 1 ? ALLOW_FILES.has(segs[0]) : segs[0] === 'assets';
+  const ok = segs.length === 1 ? ALLOW_FILES.has(segs[0]) : ALLOW_DIRS.has(segs[0]);
   if (!ok) return res.writeHead(404).end('404');
   fs.readFile(file, (err, buf) => {
     if (err) return res.writeHead(404).end('404');

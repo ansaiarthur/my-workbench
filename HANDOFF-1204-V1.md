@@ -173,9 +173,11 @@ my-workbench/
 │       ├── search.js        索引/搜索
 │       ├── ai.js            对话、Agent loop、技能、设置页、Markdown
 │       └── stats.js         计时与统计
-├── tools/                   mock-llm.js、cdp-run.js
-└── assets/_probe*.js/html   各步验证探针（见 6.4）
+├── tools/                   mock-llm.js、cdp-run.js、cdp-sb-shot.js
+└── tools/probes/            各步验证探针 _probe*.js/html（见 6.4）
 ```
+
+**注意**：探针已从 `assets/` 移到 `tools/probes/`，与生产资源分开；`server.js` 的静态白名单同步放行了 `tools/`。探针里的 import 是 `../../assets/js/...`，HTML 仍用 `/assets/css/...` 绝对路径。新增探针要放在这个目录，否则服务器不认。
 
 ### 4.2 抽象层（硬规则）
 业务代码禁止出现 `indexedDB`/`dexie`/`file://`/绝对路径；只调下列接口。
@@ -271,7 +273,7 @@ my-workbench/
 | Edge `--screenshot/--dump-dom` 偶发空输出 | 本机 headless 环境不稳 | 改用 `CDP_SHOT=... node tools/cdp-run.js` |
 | 第二次开书永远 pending | zip.js worker + 虚拟时间 | 环境限制；保持一页一书，真机人工验证 |
 | 虚拟时间测不了 SSE | 页面虚拟时钟 vs Node 真实时钟 | 用 CDP 真实时间跑 |
-| 探针里阅读器高度 0 | 没引 CSS/没复刻 `.app/.main/.view` | 用 `assets/_probe8.html` 壳 |
+| 探针里阅读器高度 0 | 没引 CSS/没复刻 `.app/.main/.view` | 用 `tools/probes/_probe8.html` 壳 |
 | 导出验证把浏览器挂住 | headless 真实下载不退出 | 临时拦截 `HTMLAnchorElement.prototype.click` |
 | `node --check` 报 import 错 | 项目是 ESM 但无 `"type":"module"` | 复制成 `.mjs` 再检查 |
 
@@ -307,15 +309,15 @@ node --check server.js && node --check tools/mock-llm.js
 ### 6.3 CDP（真实时间，AI/布局都用它）
 ```bash
 # 宽屏
-CDP_WINDOW=1500,900 node tools/cdp-run.js "http://127.0.0.1:8761/assets/_probe35.html" 90000
+CDP_WINDOW=1500,900 node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe35.html" 90000
 # 中屏 / 窄屏
-CDP_WINDOW=1200,900 node tools/cdp-run.js "http://127.0.0.1:8761/assets/_probe35.html" 60000
-CDP_WINDOW=1000,900 node tools/cdp-run.js "http://127.0.0.1:8761/assets/_probe35.html" 60000
+CDP_WINDOW=1200,900 node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe35.html" 60000
+CDP_WINDOW=1000,900 node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe35.html" 60000
 # 截图（每次换文件名，避免查看器缓存）
-CDP_WINDOW=1500,900 CDP_SHOT="$PWD/preview-x.png" node tools/cdp-run.js "http://.../assets/_probe35.html" 90000
+CDP_WINDOW=1500,900 CDP_SHOT="$PWD/preview-x.png" node tools/cdp-run.js "http://.../tools/probes/_probe35.html" 90000
 ```
 
-### 6.4 探针清单（`assets/_probe*.js`）
+### 6.4 探针清单（`tools/probes/_probe*.js`）
 | 探针 | 用途 |
 |---|---|
 | `_probe.js` | 书库基线：挂载、开第一本书、sections/章节/进度 |

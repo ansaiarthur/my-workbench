@@ -1,8 +1,8 @@
-# SELF-TEST · 对照规格第十节与第十二节
+﻿# SELF-TEST · 对照规格第十节与第十二节
 
 > 环境：Windows 11 · Edge `--headless=new`（性能项用 `tools/cdp-run.js` 的真实时间模式）· Node 22
 > 服务：`node server.js`（8761）· mock 模型：`node tools/mock-llm.js 8762`
-> 探针页均在 `assets/_probe*.html`，真实时间用 `node tools/cdp-run.js <url> [timeout]` 跑。
+> 探针页均在 `tools/probes/_probe*.html`，真实时间用 `node tools/cdp-run.js <url> [timeout]` 跑。
 
 ## 一、性能硬指标（规格第十节）
 
@@ -65,13 +65,13 @@ PY
 node --check server.js
 
 # 3) 真实时间的探针（AI/统计/性能）
-node tools/cdp-run.js "http://127.0.0.1:8761/assets/_probe28.html" 150000
+node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe28.html" 150000
 
 # 4) 虚拟时间的快速探针（书库/搜索 UI）
 EDGE="/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 "$EDGE" --headless=new --disable-gpu --no-sandbox --window-size=1440,900 \
   --user-data-dir="E:/Own projects/个人工作台/my-workbench/_p" \
-  --virtual-time-budget=60000 --dump-dom "http://127.0.0.1:8761/assets/_probe19.html" \
+  --virtual-time-budget=60000 --dump-dom "http://127.0.0.1:8761/tools/probes/_probe19.html" \
   2>/dev/null | grep -o '<div id="out">[^<]*' | head -1
 rm -rf _p
 ```

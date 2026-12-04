@@ -43,8 +43,9 @@ my-workbench/
 │       └── stats.js         计时与统计图表
 ├── tools/
 │   ├── mock-llm.js          本地 mock 模型服务（测试连接 / SSE 流式 / 请求日志）
-│   └── cdp-run.js           用 CDP 在真实时间下跑探针页
-├── assets/_probe*.html/js   各功能点验证探针（见 SELF-TEST.md）
+│   ├── cdp-run.js           用 CDP 在真实时间下跑探针页
+│   ├── cdp-sb-shot.js       滚动条两态截图（滚动中 / 闲置后）
+│   └── probes/              开发期验证探针（_probe*.html/js，见 SELF-TEST.md）
 ├── assets/_long-book.epub   长章测试书（40 段单章）
 ├── assets/_test-book.epub   两章测试书
 └── assets/_big-book.epub    2000 章性能测试书（1.77MB）

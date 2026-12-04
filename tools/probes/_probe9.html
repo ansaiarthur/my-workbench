@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- 探针页：复刻 index.html 的外壳与样式（否则阅读器容器高度为 0，测不出真实布局） -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/library.css">
+</head>
+<body>
+<div class="app">
+  <main class="main">
+    <div class="view" id="app"></div>
+  </main>
+</div>
+<input type="file" id="fileInput" accept=".epub" multiple hidden>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="selBar" class="sel-bar" hidden></div>
+<div id="dropHint" class="drop-hint" hidden></div>
+<div id="out">start</div>
+<script type="module" src="_probe9.js"></script>
+</body>
+</html>
