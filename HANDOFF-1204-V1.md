@@ -3,6 +3,7 @@
 > 给下一个 Agent：这是**唯一权威交接材料**。动手前至少读完第 0、1、3、5 节。
 > 生成时间：2026-12-04 20:35 · 项目路径：`E:/Own projects/个人工作台/my-workbench/`
 > 工作日志：`E:/Own projects/个人工作台/.workbuddy/memory/2026-12-04.md`（按天追加）
+> **远端仓库**：https://github.com/ansaiarthur/my-workbench （私有，`main` 分支已跟踪 `origin/main`）
 
 ---
 
@@ -18,6 +19,14 @@
 2. **不能 `file://` 直开**：ESM、`fetch('/demo-book.epub')`、EPUB 解析都依赖 http。
 3. **端口**：本项目 8761；8733 是原 `personal-workbench`，别混。两者可同时开。
 4. **工作方式**：用户要求「一个小功能一步步做」——一次只改一个点，验证、写日志，再下一个。界面与注释用中文，注释只写「为什么」。
+
+### 0.1 推送到远端（踩过的坑）
+
+- 远端 URL 已配好且**不含 token**（`git remote get-url origin` 应是纯 https 地址）。推送走系统凭据管理器，不要把 token 写进 URL 或配置。
+- 首次推送时远端已有 GitHub 自动生成的 `Initial commit`（含占位 README），直接 `git push` 会被拒。正确做法是 `git fetch` 后 `git rebase FETCH_HEAD`，**不要 force push**。
+- README 冲突（远端占位版 vs 本地完整版）：保留本地完整版，删掉 `# my-workbench` 那一行。
+- 用 fine-grained token 时，除了「仓库范围」要包含目标仓库，**Repository permissions → Contents 必须是 Read and write**；只给 Read-only 会报 `Write access to repository not granted`。
+- 推送后如用 `https://user:token@...` 临时 URL，Windows 凭据管理器会被写入一条 `git:https://github.com` 记录，建议 `cmdkey /delete:git:https://github.com` 清掉。
 
 **规格来源**：
 - `C:/Users/ansai/Downloads/图书馆模块-Agent提示词.md`（功能/验收）
