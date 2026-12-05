@@ -210,6 +210,18 @@ async function countDue(now) {
   return typeof n === 'number' ? n : 0;
 }
 
+/* 「已掌握」的间隔门槛，必须与 cardManage.js 的 MASTERED_INTERVAL 保持同一个值。
+   为什么不从那里 import：storage 是数据层，cardManage 在 views 层，数据层反向依赖视图
+   会把视图代码拖进每个调用 storage 的地方，层级就烂了。
+   代价是这个字面量存在两处，所以判定条件（含 state !== 'suspended' 与「缺失 interval 不算掌握」）
+   都照抄 isMastered，一旦那边改口径，这里必须同步，否则书架进度条会和书内「已掌握」标签对不上。 */
+const MASTERED_INTERVAL = 21;
+/* 与 cardManage.js 的 isMastered 逐字对应：Number(undefined) 是 NaN，比较结果为 false，
+   正好就是「旧卡片没有 interval，按 0 处理即不掌握」；暂停的卡即使间隔再长也不算掌握。 */
+function isMasteredCard(card) {
+  return Number(card.interval) >= MASTERED_INTERVAL && card.state !== 'suspended';
+}
+
 /* 文件夹列表必须「一次遍历聚合」：书的数量远小于卡片数，全表读一次在内存里分组，
    比逐本查 bookId 索引（N+1 次事务）快一个量级，也不会随书变多线性变慢 */
 async function cardsByBook(now) {
@@ -224,12 +236,19 @@ async function cardsByBook(now) {
     bookOfCard.set(c.id, c.bookId);
     let row = agg.get(c.bookId);
     if (!row) {
-      row = { bookId: c.bookId, total: 0, dueCount: 0, lastReviewedAt: null };
+      /* masteredCount / pausedCount 与 total 在同一趟循环里累加：
+         统计口径天然一致，也不会为多两个字段再读一次库或再遍历一次卡片 */
+      row = { bookId: c.bookId, total: 0, dueCount: 0, masteredCount: 0, pausedCount: 0, lastReviewedAt: null };
       agg.set(c.bookId, row);
     }
     row.total++;
     /* 与 listDueCards 同一套口径：suspended 不算待复习，否则文件夹数字和队列对不上 */
     if (c.state !== 'suspended' && typeof c.due === 'number' && c.due <= now) row.dueCount++;
+    /* 暂停与掌握互斥：isMastered 里带 state !== 'suspended'，所以一张 interval 很长的暂停卡
+       只进 pausedCount。两条判定分开写而不是 if/else，是为了让「暂停优先」这件事由
+       isMastered 自己表达，避免以后改口径时漏改这个分支 */
+    if (c.state === 'suspended') row.pausedCount++;
+    if (isMasteredCard(c)) row.masteredCount++;
   }
   if (!agg.size) return [];
   const logs = await all('reviewLogs');
@@ -388,7 +407,9 @@ export const storage = {
   /* 到期队列按 due 升序截断；limit 省略即不截断 */
   listDueCards: (now, limit) => dueCards(now, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity),
   countDueCards: now => countDue(now),
-  /* 文件夹列表：待复习多的书排前面，一次遍历聚合，不做 N+1 查询 */
+  /* 文件夹列表：待复习多的书排前面，一次遍历聚合，不做 N+1 查询。
+     返回 [{ bookId, total, dueCount, masteredCount, pausedCount, lastReviewedAt }]，
+     新增的两个计数字段是向后兼容的追加，老调用方只读原有字段不受影响 */
   listCardsByBook: () => cardsByBook(Date.now()),
   /* 书内到期队列按 due 升序截断；limit 省略即不截断 */
   listDueCardsByBook: (bookId, now, limit) => dueCardsByBook(

@@ -402,3 +402,112 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
    避免折叠与展开两种状态之间标题左右跳动 */
 .card-chap [data-act="chap-toggle"] { flex:0 0 auto; width:16px; font-size:13px; line-height:1; color:var(--text-3); padding:2px 0; text-align:center; }
 .card-chap [data-act="chap-toggle"]:hover { color:var(--text); background:transparent; }
+
+/* ---------- 复习页 · 书架封面网格（第四阶段B） ----------
+   本段全部是新增规则，前缀只有 review-shelf- / review-cover- 两类；
+   上方任何既有规则（尤其是书内卡片列表 card- 段与复习队列 review- 段）一行未改。
+   封面色 = 8 个预设色相 + 主题变量：JS 只写 data-cover="0..7"，颜色全部在这里合成，
+   所以切主题时 CSS 变量自动重算，不需要重绘书架（契约 1.2）。 */
+
+/* 封面的饱和度 / 明度由主题决定：浅色主题是「浅底深字」，深色主题要压暗压灰，
+   否则 hsl(160 32% 88%) 在夜航 / 墨夜 / 深潭下就是一块刺眼的亮块（契约 1.1）。
+   这两条必须写在 :root 之后：属性选择器与 :root 特异性相同，靠源码顺序覆盖。 */
+:root { --cover-s: 32%; --cover-l: 88%; }
+[data-theme="yehang"], [data-theme="moye"], [data-theme="shentan"] { --cover-s: 18%; --cover-l: 22%; }
+
+/* 书架比复习队列宽：720px 塞 4 列封面每本只有 160px 左右，书名两行就放不下 */
+.review-shelf { max-width: 1080px; }
+
+/* ---- 顶部「今日混合复习」通栏（现有「全部书籍」入口的视觉升级，行为不变） ---- */
+.review-shelf-top { display:flex; align-items:center; gap:14px; width:100%; text-align:left; font-family:inherit; cursor:pointer;
+  padding:14px 16px; margin-bottom:20px; border:1px solid var(--accent-line); border-radius:var(--r-lg);
+  background:var(--accent-soft); color:var(--text); }
+.review-shelf-top:hover { border-color:var(--accent); }
+.review-shelf-top:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.review-shelf-top-info { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+.review-shelf-top-t { font-size:14.5px; font-weight:500; color:var(--text); }
+.review-shelf-top-m { font-size:11.5px; color:var(--text-3); }
+.review-shelf-top-act { flex:0 0 auto; display:flex; align-items:center; gap:12px; }
+.review-shelf-due { font-size:11.5px; color:var(--text-2); white-space:nowrap; }
+/* 数字放大是这一条唯一需要抢眼的地方：用户扫一眼就知道今天有多少活 */
+.review-shelf-due b { font-size:22px; font-weight:500; color:var(--accent); margin:0 2px; line-height:1; }
+.review-shelf-go { display:inline-flex; align-items:center; justify-content:center; padding:7px 14px; border-radius:var(--r-sm);
+  background:var(--accent); color:var(--on-accent); font-size:12.5px; font-weight:500; white-space:nowrap; }
+.review-shelf-top:hover .review-shelf-go { background:var(--accent-hover); }
+
+/* ---- 书架标题行 ---- */
+.review-shelf-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.review-shelf-title { display:flex; align-items:baseline; gap:8px; font-size:13.5px; font-weight:500; color:var(--text); }
+.review-shelf-n { font-size:11.5px; font-weight:400; color:var(--text-3); }
+.review-shelf-note { font-size:11.5px; color:var(--text-3); }
+
+/* ---- 封面网格 + 层板线 ----
+   手机 2 列 / 平板 3 列 / 桌面 4 列（契约 2.3）。层板线做成 grid 的最后一个子项
+   （grid-column:1/-1）而不是绝对定位：它的宽度永远跟网格一致，行数变化时不用算位置。 */
+.review-shelf-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px 18px; }
+.review-shelf-grid::after { content:''; grid-column:1 / -1; height:5px; margin-top:2px; border-radius:3px;
+  background:var(--border-2); }
+@media (min-width:768px) { .review-shelf-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (min-width:1200px) { .review-shelf-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+
+.review-shelf-book { display:flex; flex-direction:column; gap:9px; min-width:0; }
+
+/* ---- 封面本体 ----
+   用 button 承载：点进书内列表是这一屏唯一的主动作，原生 button 才能键盘 Tab 到、
+   回车触发。颜色一律不写死——色相来自 data-cover，S/L 来自 --cover-s / --cover-l，
+   文字色直接用 --text（浅色主题是深字、深色主题自动变浅字），两边对比度都够。 */
+.review-cover { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  width:100%; aspect-ratio:3 / 4; padding:16px 12px 14px; font-family:inherit; text-align:center; cursor:pointer;
+  border:1px solid transparent; border-radius:var(--r-md); color:var(--text);
+  box-shadow:0 2px 6px var(--mask); transition:transform .14s, box-shadow .14s; }
+.review-cover:hover { transform:translateY(-3px); box-shadow:0 8px 20px var(--mask); }
+.review-cover:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.review-cover-t { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden;
+  font-size:13.5px; font-weight:600; line-height:1.5; letter-spacing:.3px; word-break:break-word; }
+
+/* 8 个预设色相（契约 1.3）：薄荷绿 / 浅蓝 / 暖米 / 浅紫 / 浅粉 / 米黄 / 青 / 灰蓝 */
+.review-cover[data-cover="0"] { background:hsl(160 var(--cover-s) var(--cover-l)); }
+.review-cover[data-cover="1"] { background:hsl(200 var(--cover-s) var(--cover-l)); }
+.review-cover[data-cover="2"] { background:hsl(30 var(--cover-s) var(--cover-l)); }
+.review-cover[data-cover="3"] { background:hsl(270 var(--cover-s) var(--cover-l)); }
+.review-cover[data-cover="4"] { background:hsl(350 var(--cover-s) var(--cover-l)); }
+.review-cover[data-cover="5"] { background:hsl(45 var(--cover-s) var(--cover-l)); }
+.review-cover[data-cover="6"] { background:hsl(185 var(--cover-s) var(--cover-l)); }
+.review-cover[data-cover="7"] { background:hsl(220 var(--cover-s) var(--cover-l)); }
+
+/* 待复习角标：只有 dueCount > 0 时才由 JS 输出这个节点，为 0 时整块不存在。
+   配色用 --text 底 + --surface 字，而不是 --accent/--on-accent：后者在 15 套主题里
+   有 5 套（藕荷/苔米/雾松/赭石/珊瑚）对比度只有 3.7–4.4，达不到小字的 4.5；
+   --text/--surface 是每套主题都自带的「正文色 ↔ 卡片底色」反色对，实测最差 11.33。
+   视觉上浅色主题是深底浅字、深色主题自动翻成浅底深字，两种下都像一枚清楚的徽章。 */
+.review-cover-badge { position:absolute; top:8px; right:8px; min-width:20px; padding:1px 6px; border-radius:20px;
+  background:var(--text); color:var(--surface); font-size:11.5px; font-weight:500; line-height:1.6; }
+/* 掌握度进度条：轨道与填充都用 currentColor 加透明度，不引入任何字面色值——
+   浅色封面下 currentColor 是深字、深色封面下是浅字，两种底都看得见 */
+.review-cover-bar { position:absolute; left:12px; right:12px; bottom:11px; height:4px; border-radius:2px; }
+.review-cover-bar::before { content:''; position:absolute; inset:0; border-radius:inherit; background:currentColor; opacity:.16; }
+.review-cover-bar > i { position:absolute; top:0; bottom:0; left:0; display:block; border-radius:inherit;
+  background:currentColor; opacity:.72; }
+
+/* 空书占位（契约 2.7 的边界情况）：虚线而不是画一个 0% 的假封面 */
+.review-cover-empty { display:flex; align-items:center; justify-content:center; width:100%; aspect-ratio:3 / 4;
+  padding:16px 12px; border:1px dashed var(--border-2); border-radius:var(--r-md); background:var(--surface-2);
+  color:var(--text-3); font-size:12.5px; text-align:center; cursor:pointer; }
+
+/* ---- 封面下方信息 ---- */
+.review-cover-meta { display:flex; flex-direction:column; gap:5px; min-width:0; }
+.review-cover-m { font-size:11.5px; line-height:1.6; color:var(--text-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.review-cover-foot { display:flex; align-items:center; gap:6px; }
+/* 状态标签只借主题语义色：学习中=琥珀、复习中=强调色、已掌握=绿 */
+.review-cover-tag { padding:1px 8px; border-radius:20px; border:1px solid var(--border-2); font-size:11px; color:var(--text-2); }
+.review-cover-tag[data-st="learning"] { border-color:var(--line-amber); color:var(--amber); }
+.review-cover-tag[data-st="review"] { border-color:var(--accent-line); color:var(--accent); }
+.review-cover-tag[data-st="mastered"] { border-color:var(--line-green); color:var(--green); }
+
+/* 手机竖屏：通栏改成上下两段，右边那组（数字 + 按钮）靠右对齐，不挤成一团 */
+@media (max-width:560px) {
+  .review-shelf-top { flex-wrap:wrap; gap:10px; }
+  .review-shelf-top-act { width:100%; justify-content:space-between; }
+  .review-shelf-grid { gap:18px 14px; }
+  .review-cover-t { font-size:12.5px; }
+}

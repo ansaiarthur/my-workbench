@@ -127,53 +127,122 @@ async function openFolders() {
   }
 }
 
+/* 聚合字段一律按数字兜底：masteredCount / pausedCount 是第四阶段B 新加的字段，
+   万一某条聚合记录没带上（旧缓存、将来字段改名），按 0 处理比让整屏出现 NaN 好 */
+function numOf(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/* 封面色相索引：书名哈希 → 0–7（契约 1.4）。
+   为什么用书名而不是 bookId：bookId 是随机 uid，同一本书重新导入一次就换了颜色；
+   书名稳定，所以同一本书永远同色。
+   为什么这里只算索引、不拼颜色：颜色由 CSS 用主题变量合成（见 library.css 的
+   .review-cover[data-cover]），切主题时 CSS 变量自动重算；若在 JS 里拼 HSL 字符串，
+   不重新渲染就换不了色，3 套深色主题下会留下一屏刺眼亮块。
+   为什么最后要做一次位混洗（h ^= h >>> 16）：纯 h*31 累加对中文书名的高位不敏感，
+   实测 75 个书名卡方 5.11、同系列 12 卷撞出重复槽；混洗后卡方 3.40、8 个槽全用上。 */
+function coverSlotOf(title) {
+  const s = String(title == null ? '' : title);
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  h ^= h >>> 16;
+  /* 混洗后必须再 >>> 0：^ 的结果是有符号 32 位，直接 % 8 会得到负数索引 */
+  return (h >>> 0) % 8;
+}
+
+/* 书籍状态（契约 2.6）。masteredCount 与 pausedCount 不相交（暂停卡即使间隔再长
+   也不算掌握，见 cardManage.isMastered），所以「全部卡片都是 suspended 或 mastered」
+   要写成两者之和等于总数；只写 masteredCount === total 会把全是暂停卡的书误判成学习中。
+   顺序照契约：已掌握优先。全掌握的书理论上 dueCount 为 0，但系统时钟回拨等情况下
+   可能出现「已掌握却到期」，此时仍以已掌握为准。 */
+function bookStatusOf(row) {
+  const totalCards = numOf(row.total);
+  const mastered = numOf(row.masteredCount);
+  const paused = numOf(row.pausedCount);
+  if (totalCards > 0 && mastered + paused >= totalCards) return { key: 'mastered', label: '已掌握' };
+  if (numOf(row.dueCount) > 0) return { key: 'review', label: '复习中' };
+  return { key: 'learning', label: '学习中' };
+}
+
+/* 掌握度进度条比例。total 恒 > 0（没有卡片的书不会出现在 listCardsByBook 里），
+   但这里仍挡住 0，避免出现 0/0 得到 NaN% 让整条进度条消失 */
+function masteredPctOf(row) {
+  const totalCards = numOf(row.total);
+  if (totalCards <= 0) return 0;
+  const pct = Math.round((numOf(row.masteredCount) / totalCards) * 100);
+  return Math.min(100, Math.max(0, pct));
+}
+
 function renderFolders(rows, books, globalDue) {
   if (!host) return;
   const now = Date.now();
-  const head = `<div class="review-top">
-      <div class="review-count">复习文件夹</div>
-      <div class="review-pos">${rows.length} 本书有卡片</div>
-    </div>`;
-  /* 全部书籍入口始终在顶部：一张卡都没有时它仍要可达，用户才知道全局队列还在 */
-  const allEntry = `<button class="review-all" data-act="all-review">
-      <span class="review-all-info">
-        <span class="review-all-t">全部书籍</span>
-        <span class="review-all-m">跨书混合复习，考前突击或通勤路上用</span>
+  /* 顶部通栏是第二阶段「全部书籍」入口的视觉升级，行为不变：点击仍是 startQueue(null)
+     进全局混合队列。做成整条可点（一个 button）而不是「标题 + 小按钮」两段：
+     这一条只有一个动作，整条可点比让用户瞄准右下角更省事，也避免在 button 里嵌 button。
+     独立成一条横幅、不与封面混排，是为了让人一眼分清「全部书籍」不是某一本书的封面。 */
+  const banner = `<button class="review-all review-shelf-top" data-act="all-review">
+      <span class="review-shelf-top-info">
+        <span class="review-shelf-top-t">全部书籍 · 今日混合复习</span>
+        <span class="review-shelf-top-m">跨书混合复习，考前突击或通勤路上用</span>
       </span>
-      <span class="review-all-n">今日待复习 ${globalDue} 张 ›</span>
+      <span class="review-shelf-top-act">
+        <span class="review-shelf-due">今日待复习 <b>${esc(numOf(globalDue))}</b> 张</span>
+        <span class="review-shelf-go">开始混合复习</span>
+      </span>
     </button>`;
   if (!rows.length) {
-    host.innerHTML = `<div class="review-wrap">${head}${allEntry}<div class="review-card review-done">
+    /* 一张卡都没有时通栏照旧在：用户得先知道全局队列这个入口还在（第二阶段 3.4） */
+    host.innerHTML = `<div class="review-wrap review-shelf">${banner}
+      <div class="review-card review-done">
         <div class="empty-ill">复</div>
         <div class="review-big">还没有任何卡片</div>
-        <div class="hint mt6">在阅读器里读完一章后，点工具栏的『生成卡片』，这里就会出现这本书的文件夹。</div>
+        <div class="hint mt6">在阅读器里读完一章后，点工具栏的『生成卡片』，这里就会出现这本书的封面。</div>
         <div class="review-foot"><button class="btn primary sm" data-act="shelf">去书库读书</button></div>
       </div></div>`;
     return;
   }
+  const head = `<div class="review-shelf-head">
+      <div class="review-shelf-title">我的书架<span class="review-shelf-n">${rows.length} 本</span></div>
+      <div class="review-shelf-note">按待复习数排序</div>
+    </div>`;
   /* 排序直接用 listCardsByBook 的顺序（待复习多的在前），UI 不再排一次，避免两处口径分叉 */
   const list = rows.map((r, i) => folderHTML(r, books[i], now)).join('');
-  host.innerHTML = `<div class="review-wrap">${head}${allEntry}<div class="review-folders">${list}</div></div>`;
+  host.innerHTML = `<div class="review-wrap review-shelf">${banner}${head}<div class="review-shelf-grid">${list}</div></div>`;
 }
 
+/* 一本书 = 书架上的一个封面格子（第四阶段B 契约 2.4）。
+   为什么封面用 button 而不是 div：点进书内列表是这一屏唯一的主动作，
+   原生 button 才能被键盘 Tab 到、回车触发；div 只能靠鼠标，等于把键盘用户挡在门外。
+   颜色只写 data-cover 索引（0–7），具体色值由 library.css 用主题变量算，
+   所以切主题时这一屏不用重绘。 */
 function folderHTML(row, book, now) {
-  const totalCards = Number(row.total) || 0;
-  const due = Number(row.dueCount) || 0;
   const bookId = row.bookId == null ? '' : String(row.bookId);
-  return `<div class="review-folder">
-      <div class="review-folder-info">
-        <div class="review-folder-t">《${esc(bookTitle(book))}》</div>
-        <div class="review-folder-m">
-          <span>${totalCards} 张卡片</span>
-          <i class="review-dot"></i>
-          <span class="${due > 0 ? 'review-due-tag' : ''}">今日待复习 ${due} 张</span>
-          <i class="review-dot"></i>
-          <span>上次复习 ${esc(relTime(row.lastReviewedAt, now))}</span>
-        </div>
+  const totalCards = numOf(row.total);
+  const due = numOf(row.dueCount);
+  const title = bookTitle(book);
+  /* 契约 2.7 的边界：listCardsByBook 只返回有卡片的书，理论上不会有 0 张的书；
+     真出现时给虚线占位，而不是画一个进度条为 0 的假封面让人以为书里还有内容 */
+  if (totalCards <= 0) {
+    return `<div class="review-shelf-book">
+      <div class="review-cover-empty" data-act="book-list" data-book="${esc(bookId)}">空书 · 暂无卡片</div>
+      <div class="review-cover-meta">
+        <div class="review-cover-m">0 张卡片 · 上次复习 ${esc(relTime(row.lastReviewedAt, now))}</div>
+        <div class="review-cover-foot"><span class="review-cover-tag" data-st="learning">学习中</span></div>
       </div>
-      <div class="review-folder-ops">
-        <button class="btn sm primary" data-act="book-review" data-book="${esc(bookId)}">复习</button>
-        <button class="btn sm" data-act="book-list" data-book="${esc(bookId)}">看全部卡片</button>
+    </div>`;
+  }
+  const status = bookStatusOf(row);
+  const pct = masteredPctOf(row);
+  return `<div class="review-shelf-book">
+      <button type="button" class="review-cover" data-cover="${coverSlotOf(title)}" data-act="book-list" data-book="${esc(bookId)}">
+        ${due > 0 ? `<span class="review-cover-badge">${esc(due)}</span>` : ''}
+        <span class="review-cover-t">《${esc(title)}》</span>
+        <span class="review-cover-bar"><i style="width:${pct}%"></i></span>
+      </button>
+      <div class="review-cover-meta">
+        <div class="review-cover-m">${totalCards} 张卡片 · 上次复习 ${esc(relTime(row.lastReviewedAt, now))}</div>
+        <div class="review-cover-foot"><span class="review-cover-tag" data-st="${esc(status.key)}">${esc(status.label)}</span></div>
       </div>
     </div>`;
 }

@@ -59,11 +59,19 @@ try {
   idxMod.mount(document.getElementById('app'));
   await wait(1000);
 
-  /* 进书内卡片列表 */
+  /* 进书内卡片列表。
+     第四阶段B 起书架层改成封面网格，入口从「看全部卡片」按钮改为「点击封面」
+     （契约 2.8：单击封面 → 进入书内卡片列表）。这里两种都兼容，
+     否则书架一改造这个探针就会假失败。 */
+  let entered = false;
   const listBtn = $$('#libBody button').find(b => /看全部卡片/.test(b.textContent));
-  check('文件夹列表有「看全部卡片」', !!listBtn);
-  if (!listBtn) throw new Error('找不到入口');
-  listBtn.click();
+  if (listBtn) { listBtn.click(); entered = true; }
+  if (!entered) {
+    const cover = $$('.review-cover').find(c => c.dataset.act === 'book-list');
+    if (cover) { cover.click(); entered = true; }
+  }
+  check('能从书架进入书内卡片列表', entered);
+  if (!entered) throw new Error('找不到入口');
   await wait(1200);
 
   const body = $('#libBody');
