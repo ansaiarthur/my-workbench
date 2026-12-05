@@ -6,6 +6,7 @@
  */
 import { llmClient, LLMError } from '../../../lib/llmClient.js';
 import { state } from '../state.js';
+import { looksNumericQuestion } from './quality.js';
 
 /* ---------- 会话状态（契约 2.2：UI 只读这里） ---------- */
 export const companionState = {
@@ -137,6 +138,11 @@ function buildQuestionMessages({ bookTitle, chapterTitle, headings, text, trunca
 - 出 2-3 个问题，围绕核心概念、因果逻辑与可迁移的例子，避免直接复述原文
 - 每个问题都要能用一两句话答完；不要问「这章讲了什么」这类笼统问题，也不要把原文的句子改几个词当问题
 - focus 写这个问题想考什么（一句短语）
+- 不要考需要背精确数字或专有名词的题。读者要掌握的是「为什么」和「怎么用」，不是记忆精度：
+  * 不要问「年复合收益率是多少」「分几份」「第几章」这类只能靠背诵回答的问题
+  * 原文出现具体数字时，问它背后的道理（例如「为什么要把钱分批投入，而不是一次投完」），
+    而不是问数字本身
+  * 如果某个数字是理解的关键，把它写进 focus 或答案里当背景，不要当成考点
 - excerpt 必须从【章节正文】里逐字复制一句完整的话，用来定位原文：
   * 一个字都不要改，不要换同义词，不要加省略号，不要把两句拼在一起
   * 长度控制在 15 到 60 个字之间（太短定位不准，太长容易跨段落）
@@ -225,7 +231,13 @@ function normalizeQuestions(data, want) {
     });
     if (out.length >= want) break;
   }
-  return out;
+  /* prompt 已禁止考具体数字，但模型遵循度不稳定。
+     陪读和卡片生成不同：直接丢会让题目不够，所以「非数字题优先，不够再拿数字题补位」。
+     这样正常情况下用户看到的都是好题，极端情况下也不会一题都没有。 */
+  const clean = out.filter(q => !looksNumericQuestion(q.question).numeric);
+  if (clean.length >= want) return clean.slice(0, want);
+  const numeric = out.filter(q => looksNumericQuestion(q.question).numeric);
+  return clean.concat(numeric).slice(0, want);
 }
 
 function normalizeFeedback(data) {

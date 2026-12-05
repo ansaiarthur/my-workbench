@@ -6,6 +6,7 @@
 import { llmClient, LLMError } from '../../../lib/llmClient.js';
 import { uid } from '../../../lib/ui.js';
 import { state } from '../state.js';
+import { splitNumericCards } from './quality.js';
 
 /* 与 ai.js 的 CHAPTER_LIMIT 保持一致。ai.js 里它是模块内常量、没有导出，
    契约又禁止改 ai.js，只能在这里另立一份；改一处要同步另一处。 */
@@ -45,6 +46,10 @@ function buildMessages({ bookTitle, chapterTitle, text, truncated, existingQuest
   const sys = `你是阅读辅导老师，负责把一章内容做成问答复习卡。
 出题要求：
 - 问题必须能用一两句话答完，问具体的知识点、因果、定义或作者的结论，不要问「这章讲了什么」这类笼统问题
+- 不要出需要背精确数字或专有名词的题。复习卡的价值是帮人记住「道理」和「怎么用」，不是记忆精度：
+  * 不要问「年复合收益率是多少」「分几份」「成立于哪一年」这类只能靠背诵回答的问题
+  * 原文出现具体数字时，考它背后的道理（例如「为什么分批投入比一次投完好」），而不是数字本身
+  * 如果某个数字是理解的关键，把它写进 answer 或 keyPoints 里当背景，不要当成考点
 - 答案要能独立看懂，不依赖原文；能用原文的表述就用原文
 - keyPoints 是判分要点，2-4 条短语，覆盖答案的关键信息
 - excerpt 从原文里摘一句能支撑答案的话，原样摘录，不要改写
@@ -148,13 +153,22 @@ export async function generateCardsForChapter({
   onProgress?.({ phase: 'parsing' });
   /* 模型可能把数组直接放在顶层，也可能包在 cards 里；两种都收 */
   const list = Array.isArray(data?.cards) ? data.cards : Array.isArray(data) ? data : [];
-  const cards = list
+  const normalized = list
     .map(c => normalizeCard(c, { bookId, chapterIndex: index, chapterTitle }))
     .filter(Boolean);
 
+  /* prompt 里已经禁止出「背数字」的题，但模型遵循度不稳定，这里再做一道程序化过滤。
+     过滤结果一起返回，让调用方能提示「有 N 张因涉及具体数字被跳过」，
+     静默丢弃会让人以为生成失败。 */
+  const { kept: cards, dropped } = splitNumericCards(normalized);
+
   if (!cards.length) {
     /* 抛错而不是返回空数组：调用方要据此提示用户，静默返回会让「生成了 0 张」看起来像成功 */
-    throw new LLMError('模型没有返回可用的卡片（问题或答案为空）', 'json', String(raw || '').slice(0, 500));
+    throw new LLMError(
+      dropped.length
+        ? `模型出的 ${dropped.length} 张卡都在考具体数字，已全部跳过。可以重试一次，或换个模型试试。`
+        : '模型没有返回可用的卡片（问题或答案为空）',
+      'json', String(raw || '').slice(0, 500));
   }
-  return { cards, raw: String(raw || '') };
+  return { cards, dropped, raw: String(raw || '') };
 }

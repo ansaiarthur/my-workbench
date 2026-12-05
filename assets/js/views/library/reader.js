@@ -771,7 +771,7 @@ async function generateCards() {
   const btn = $('[data-act="gen-cards"]');
   if (btn) { btn.disabled = true; btn.textContent = '生成中'; }
   try {
-    const { cards } = await generateCardsForChapter({
+    const { cards, dropped } = await generateCardsForChapter({
       bookId,
       chapterIndex,
       chapterTitle: state.chapter || '',
@@ -780,7 +780,9 @@ async function generateCards() {
     });
     for (const c of cards) await storage.putCard(c);
     window.dispatchEvent(new CustomEvent('wb:cards-changed'));
-    toast(`生成了 ${cards.length} 张卡片，去「复习」里可以按这本书看到`, 'ok');
+    /* 有卡片因「考具体数字」被过滤时要说出来：静默少几张会让人以为生成失败 */
+    const skip = dropped?.length ? `（另有 ${dropped.length} 张因在考具体数字被跳过）` : '';
+    toast(`生成了 ${cards.length} 张卡片${skip}，去「复习」里可以按这本书看到`, 'ok');
   } catch (e) {
     toast('生成卡片失败：' + friendlyError(e), 'warn');
   } finally {
