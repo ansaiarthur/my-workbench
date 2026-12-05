@@ -44,6 +44,46 @@ const CARD_TEXT = '好的，以下是这一章的复习卡片：\n\n```json\n' +
 const BAD_TEXT = '抱歉，我无法按 JSON 格式输出。这一章主要讲了几个关于理财的好习惯，' +
   '比如把开支分成四份、坚持记账、以及不要为了面子花钱等等。如果你需要，我可以再详细讲讲其中的任意一个。';
 
+/* 陪读提问 mock（契约 2.3 / 方案 A.1）：2-3 个问题，字段 question/focus/excerpt。
+   刻意写成「不复述原文」的问法：因果、可迁移的例子各一道，方便人工核对 Prompt 有没有被忽略 */
+const COMPANION_QUESTIONS = {
+  questions: [
+    {
+      question: '作者为什么主张把每月开支均分成四份，而不是一次性留足整月的钱？',
+      focus: '因果逻辑：支出节奏与收入节奏对齐',
+      excerpt: '我们可以当工资发到手之后，立即把这个月用来支付日常开支的钱分成4份，每周分配一份。'
+    },
+    {
+      question: '如果用这套方法管理时间，你会把「四份」对应成什么？为什么这么对应？',
+      focus: '可迁移的例子：从预算节奏迁移到时间节奏',
+      excerpt: '每周分配一份，强迫自己的支出节奏跟收入节奏对齐。'
+    },
+    {
+      question: '「人性是不耐的」这个判断，能解释文中哪一个具体做法？',
+      focus: '核心概念与现象的对应关系',
+      excerpt: '把糖放在桌子上，告诉一群小朋友，如果能不吃桌子上的糖，下午会再给一块。'
+    }
+  ]
+};
+/* 陪读评估 mock（契约 2.3 / 方案 A.2）：不替用户补写答案，feedback 控制在 120 字内 */
+const COMPANION_ASSESS = {
+  hitPoints: ['支出节奏与收入节奏对齐', '分成 4 份、每周用一份'],
+  missedPoints: ['人性不耐导致月初花光', '延迟满足的代价与收益'],
+  feedback: '你抓住了「按周分配」这个动作，但没说出它解决的问题：人倾向即时满足，一次拿到整月的钱就容易提前花完。补上这条因果，答案才完整。',
+  gradeSuggestion: 3
+};
+/* 不可解析文本：验证陪读在 chatJSON 抛 json 错时能退回 idle / awaiting，不卡在 asking / assessing */
+const COMPANION_BAD_TEXT = '这一章讲的是怎么管钱。我觉得作者的意思大概是别乱花，具体怎么分四份我也说不太清，' +
+  '总之先记账、再控制节奏，剩下的看个人情况吧。';
+/* 陪读请求的区分方式：评估请求里一定有「【用户的解释】」这段标记（companion.js 的 A.2 Prompt），
+   提问请求里是「【章节正文】」。为什么不靠 model 名：设置里只有一个对话模型，
+   真实使用中提问和评估打的是同一个模型，只有按内容判断才能让两种请求在同一个 mock 模型下各自返回对的结构。
+   companion-assess-mock 只是给探针「单独钉死评估分支」用的快捷方式。 */
+const isAssessRequest = msgs => (Array.isArray(msgs) ? msgs : [])
+  .some(m => typeof m?.content === 'string' && m.content.includes('【用户的解释】'));
+/* 回退路径用：模型不调工具时，正文里带一段 ```json 代码块 */
+const companionBlock = data => '好的，结果如下：\n\n```json\n' + JSON.stringify(data, null, 2) + '\n```\n';
+
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url.startsWith('/__log')) {
     /* 探针页在 8761，读日志跨端口，必须给 CORS */
@@ -80,6 +120,9 @@ const server = http.createServer((req, res) => {
         model: payload.model, stream: payload.stream !== false, hasTools: !!payload.tools,
         toolNames: (payload.tools || []).map(t => t.function?.name).join(','),
         roles: (payload.messages || []).map(m => m.role).join(','),
+        /* 陪读请求的类型判定也记进日志，探针能直接断言「这次打的是提问还是评估」，
+           不必去正则翻 messages 全文 */
+        kind: isAssessRequest(payload.messages) ? 'companion-assess' : 'companion-ask',
         messages: payload.messages || []
       });
       /* Agent 测试：第一次带 tools 且还没有 tool 结果时，返回一次 web_search 调用 */
@@ -146,12 +189,31 @@ const server = http.createServer((req, res) => {
       if (payload.model === 'card-gen-mock' && payload.tools) {
         return sendToolCall('submit_json', CARD_DATA);
       }
-      /* card-gen-bad 故意无视 tools：既不调工具，正文也不是 JSON。
+      /* 陪读回退路径：带 tools 直接 400，去掉 tools 后正文给 JSON 代码块（同 card-gen-fallback 的思路） */
+      if (payload.model === 'companion-fallback' && payload.tools) {
+        return json(400, { error: { message: 'This model does not support tools' } });
+      }
+      /* 陪读（契约 2.2 / 2.3）：提问与评估共用一个 mock 模型，靠请求内容区分——
+         评估请求的 Prompt 里有「【用户的解释】」，提问请求里是「【章节正文】」。
+         为什么不靠 model 名：真实设置里只有一个对话模型，两种请求打的是同一个模型；
+         只有按内容判断，探针才不用为了换阶段去改设置。
+         companion-assess-mock 是给「只想钉死评估分支」的探针用的快捷方式。 */
+      const isCompanionModel = payload.model === 'companion-mock' || payload.model === 'companion-assess-mock'
+        || payload.model === 'companion-fallback' || payload.model === 'companion-bad';
+      if (isCompanionModel && payload.tools && payload.model !== 'companion-bad') {
+        const assess = payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages);
+        return sendToolCall('submit_json', assess ? COMPANION_ASSESS : COMPANION_QUESTIONS);
+      }
+      /* card-gen-bad / companion-bad 故意无视 tools：既不调工具，正文也不是 JSON。
          这样工具路径与回退路径都会走到「提取失败 → 重试 → 抛错」，正是要验的场景。 */
       const answer = payload.model === 'slow-model' ? SLOW_ANSWER
         : payload.model === 'card-gen-mock' ? CARD_TEXT
         : payload.model === 'card-gen-fallback' ? CARD_TEXT
         : payload.model === 'card-gen-bad' ? BAD_TEXT
+        : payload.model === 'companion-bad' ? COMPANION_BAD_TEXT
+        : isCompanionModel
+          ? companionBlock(payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages)
+            ? COMPANION_ASSESS : COMPANION_QUESTIONS)
         : ANSWER;
       if (payload.stream === false) {
         return json(200, { id: 'mock', choices: [{ index: 0, message: { role: 'assistant', content: answer } }] });

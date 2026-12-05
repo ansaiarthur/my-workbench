@@ -9,9 +9,13 @@ import { llmClient, friendlyError } from '../../lib/llmClient.js';
 import { search, getChunks } from './search.js';
 import { startTimer, stopTimer } from './stats.js';
 import { generateCardsForChapter } from './study/cardGen.js';
+import { mountCompanion, resetCompanionPane, runCompanion } from './companionUI.js';
+import { onChapterRelocate } from './study/chapterEnd.js';
 import { aiPaneHTML, renderChat, refreshSessions, renderSkillQuick, ensureSkills, sendQuestion, saveCurrentSession, loadSession, newSession, saveAnswer, renderTemplate } from './ai.js';
 
 let saveTimer = null, searchTimer = null, searchPage = 0, currentCitations = [];
+/* 上一次 relocate 的时刻：用于算「在上一章停留了多久」，dwellTime 判据要用 */
+let lastRelocateAt = 0;
 const HL_KEYS = { y: '琥珀', g: '青绿', b: '湖蓝', r: '赭红' };
 
 /* ---------- 三栏布局状态 ---------- */
@@ -193,10 +197,33 @@ export function leaveReader() {
 /* ---------- foliate 事件 ---------- */
 function onRelocate(e) {
   const d = e.detail;
+  /* 章节结束判定要拿到「上一次」的章节与进度，所以必须在覆盖 state 之前先记下来 */
+  const prevIndex = state.sectionIndex;
+  const prevFraction = state.fraction;
+  const prevDwellMs = Date.now() - (lastRelocateAt || Date.now());
+  lastRelocateAt = Date.now();
+
   state.fraction = d.fraction || 0;
   state.sectionIndex = d.section?.current ?? 0;
   state.chapter = d.tocItem?.label || state.chapter;
   state.lastCfi = d.cfi || state.lastCfi;
+
+  /* 判定走独立策略模块，判据本身不写在这里（用户要求保留换判据的余地） */
+  const currIndex = state.sectionIndex;
+  if (prevIndex !== currIndex) {
+    const r = onChapterRelocate({
+      prevIndex, currIndex, prevFraction, currFraction: state.fraction,
+      prevDwellMs, flow: state.layout?.mode, settings: settings.get()
+    });
+    if (r?.ended) {
+      /* 提问针对刚读完的那一章（r.chapterIndex），不是刚翻到的新章 */
+      void triggerCompanion(r.chapterIndex);
+    } else {
+      /* 没有触发章节结束（往回翻 / 跳章 / 已问过）时，上一章的陪读会话已经失效，
+         必须清掉，否则新章节的面板里还挂着旧章节的问题（契约 2.2） */
+      resetCompanionPane();
+    }
+  }
   const p = $('#tbProgress'); if (p) p.textContent = Math.round(state.fraction * 100) + '%';
   const c = $('#tbChap'); if (c) c.textContent = state.chapter || '';
   const foot = $('#readerFoot');
@@ -339,7 +366,7 @@ export async function renderPanes() {
          </div>`
       : '');
   if (state.leftMode === 'open') await renderLeftBody();
-  right.innerHTML = paneHead([['ai', 'AI 对话'], ['notes', '笔记']], state.rightTab)
+  right.innerHTML = paneHead([['ai', 'AI 对话'], ['companion', '陪读'], ['notes', '笔记']], state.rightTab)
     + `<div class="pane-body" id="rightBody" style="padding:0;display:flex;flex-direction:column"></div>`;
   await renderRightBody();
 }
@@ -419,6 +446,8 @@ async function renderRightBody() {
   if (state.rightTab === 'ai') {
     el.innerHTML = `<div style="flex:1;min-height:0;display:flex;flex-direction:column;padding:10px" id="aiScroll">${aiPaneHTML()}</div>`;
     renderChat(); renderSkillQuick(); bindAIPane(el);
+  } else if (state.rightTab === 'companion') {
+    mountCompanion(el);
   } else {
     const list = await data.annotations(state.bookId);
     el.innerHTML = `<div style="flex:1;overflow-y:auto;padding:10px">${noteListHTML(list, '', '')}</div>`;
@@ -645,8 +674,30 @@ function appearancePop() {
   });
 }
 
-/* ---------- 生成复习卡片 ---------- */
-/* 手动触发而非章节结束自动调用：一本 200 章的书自动生成会产生上千张卡，token 成本不可控 */
+/* ---------- 陪读触发 ---------- */
+/* 章节结束触发：默认只在章节结束时介入，其余触发点由设置里的开关决定（契约 1.3）。
+   这里不做去重，去重已在 chapterEnd.js 内部按章记录。 */
+async function triggerCompanion(chapterIndex) {
+  const trig = settings.get().study?.trigger;
+  if (trig?.chapterEnd?.enabled === false) return;
+  if (!llmClient.isConfigured('chat')) return;   // 没配模型就静默跳过，不打扰阅读
+  /* 陪读要占用右侧面板，先把它打开到「陪读」Tab，否则用户看不到问题 */
+  if (!state.rightOpen) state.rightOpen = true;
+  state.rightTab = 'companion';
+  if (state.ui.reading === 'focus') { state.ui.reading = 'compare'; state.focus = false; document.body.classList.remove('focus-mode'); }
+  await renderPanes();
+  $('#readerToolbar').innerHTML = toolbarHTML();
+  saveUI();
+  await runCompanion({
+    bookId: state.bookId,
+    chapterIndex,
+    chapterTitle: '',
+    bookTitle: state.book?.title || '',
+    count: trig?.chapterEnd?.count || 3
+  });
+}
+
+/* ---------- 生成复习卡片 ---------- *//* 手动触发而非章节结束自动调用：一本 200 章的书自动生成会产生上千张卡，token 成本不可控 */
 async function generateCards() {
   const bookId = state.bookId;
   const chapterIndex = state.sectionIndex ?? 0;

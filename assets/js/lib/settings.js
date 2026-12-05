@@ -8,6 +8,16 @@ const DEFAULT = {
   /* 三栏布局的用户状态：左栏 open/icon/hidden、右栏宽度与开合、阅读模式 */
   ui: { left: 'open', rightOpen: true, rightWidth: 380, reading: 'compare' },
   webSearch: { enabled: true, tavilyKey: '', count: 5 },
+  /* 学习模块的触发配置。strategy 单独抽出来，是为了以后换章节结束判据只改数据不改代码：
+     chapterEnd.js 的策略表按这个名字取判据，取不到就降级为 nextChapter。 */
+  study: {
+    trigger: {
+      chapterEnd: { enabled: true, count: 3 },   // 章节末提问，一次出 2-3 题
+      everyNSections: { enabled: false, n: 8 },  // 每 N 段（第三阶段未实现）
+      dwellTime: { enabled: false, ms: 90000 },  // 停留超时（第三阶段未实现）
+      strategy: 'nextChapter'                    // 当前判据，见 study/chapterEnd.js 的 STRATEGIES
+    }
+  },
   privacyNoticeShown: false
 };
 function merge(base, patch) {
