@@ -30,13 +30,15 @@ export function resetCompanionPane() {
   if (host && host.isConnected) { seq++; host.innerHTML = companionHTML(); bind(); }
 }
 
-/* 手动开始一次陪读（面板上的「现在问我」按钮，以及将来章节结束自动触发都走这里） */
+/* 手动开始一次陪读（面板上的「现在问我」按钮，以及章节结束自动触发都走这里）。
+   每个参数都要能从 state 兜底：按钮只调 runCompanion({})，不传任何参数，
+   少一个默认值就会在 startCompanion 里抛「缺少书籍信息」。 */
 export async function runCompanion({ bookId, chapterIndex, chapterTitle, bookTitle, count } = {}) {
   const token = seq;
   const onPhase = () => { if (token === seq && host?.isConnected) paint(); };
   try {
     await startCompanion({
-      bookId,
+      bookId: bookId ?? state.bookId,
       chapterIndex: chapterIndex ?? state.sectionIndex ?? 0,
       chapterTitle: chapterTitle ?? state.chapter ?? '',
       bookTitle: bookTitle ?? state.book?.title ?? '',

@@ -730,13 +730,27 @@ async function triggerCompanion(chapterIndex) {
   await runCompanion({
     bookId: state.bookId,
     chapterIndex,
-    chapterTitle: '',
+    /* 传空串会让 prompt 里的章节标题变成「当前章节」，模型不知道问的是哪一章。
+       state.chapter 此刻已是被翻过去的新章，所以按 chapterIndex 从目录里取旧章标题。 */
+    chapterTitle: chapterTitleOf(chapterIndex),
     bookTitle: state.book?.title || '',
     count: trig?.chapterEnd?.count || 3
   });
 }
 
-/* ---------- 生成复习卡片 ---------- *//* 手动触发而非章节结束自动调用：一本 200 章的书自动生成会产生上千张卡，token 成本不可控 */
+/* 按章节 index 从目录里取标题；取不到就返回空串，让 companion.js 用它的兜底文案 */
+function chapterTitleOf(index) {
+  try {
+    const toc = state.view?.book?.toc || [];
+    const flat = [];
+    const walk = items => { for (const t of items || []) { flat.push(t); if (t.subitems) walk(t.subitems); } };
+    walk(toc);
+    return flat[index]?.label || '';
+  } catch { return ''; }
+}
+
+/* ---------- 生成复习卡片 ---------- */
+/* 手动触发而非章节结束自动调用：一本 200 章的书自动生成会产生上千张卡，token 成本不可控 */
 async function generateCards() {
   const bookId = state.bookId;
   const chapterIndex = state.sectionIndex ?? 0;
