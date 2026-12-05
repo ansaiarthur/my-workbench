@@ -86,6 +86,7 @@ TTS/朗读、在线书城、云同步、账号体系、PDF/MOBI/AZW3、整书自
 | 追加 | Markdown 渲染、role 修复、工具误判修复、封面/页宽/滚动修复 | ✅ 2026-12-04 |
 | 追加 | 书页滚动条改为自绘（细/无轨道/闲置淡出/靠近边缘唤醒） | ✅ 2026-12-04 |
 | 复习① | 存储 v2（cards/reviewLogs/studySessions）、SM-2 调度、复习 Tab 自评 | ✅ 2026-12-04 |
+| 复习② | 按书文件夹、章节末卡片生成、chatJSON 结构化输出 | ✅ 2026-12-05 |
 
 ### 2.2 关键模块现状
 
@@ -98,6 +99,16 @@ TTS/朗读、在线书城、云同步、账号体系、PDF/MOBI/AZW3、整书自
 - **每日上限是软提示**：30 张只用于文案，不 disabled 按钮、不截断队列。
 - **级联删除顺序**：`state.js` 的 `data.removeBook` 必须先取卡片 id 再删卡片，否则 reviewLogs 清不掉。
 - **备份**：`exportAll` 遍历 `STORES` 自动覆盖新表，本阶段无需改 `backupProvider`。但备份格式 `version: 1` 未动，做备份时需处理「旧备份不含新表」的提示。
+
+**AI 陪读与复习（第二阶段已完成，2026-12-05）**
+- 契约：`docs/STAGE2-CONTRACT.md`。方案文档 `AI陪读与复习功能技术方案.docx` 是**本地参考、未入库**。
+- **复习页是「按书文件夹」**：首屏列出有卡片的书（卡片总数 / 今日待复习 / 上次复习），点进去才是这本书的队列。「全部书籍」保留为跨书混合入口。三层状态：`view`（folders/cards）、`activeBookId`（null=全部）、`cardsMode`（list/queue）。
+- **按书查询在 storage 层**：`listCardsByBook`（两次全表读 + 内存聚合，禁止 N+1）、`listDueCardsByBook`（走 bookId 索引，**不要**走 due 索引）、`countDueCardsByBook`（复用前者长度）。`reviewLogs` 无 bookId，靠 `cardId→bookId` 映射反查；孤儿日志跳过不造幽灵分组。
+- **卡片生成入口**：阅读器工具栏「卡片」按钮，手动触发（不自动，避免 200 章的书产生上千张卡）。未配模型先引导去设置；同章已有卡先确认。
+- **`chatJSON` 的回退边界**：只有 `kind === 'tools_unsupported'` 才回退到提示词模式。网络/鉴权/模型名错误必须原样上抛，否则会被包成「JSON 解析失败」误导排查。回退时追加 **user** 消息（不是 system，MiniMax 这类要求 system 只能在开头）。
+- **JSON 提取三级**：整段 → ```json 块 → 首括号到末括号；第三级按「谁先出现」选 `{}` 或 `[]`，否则 `[{...}]` 会被截成内层对象丢数组外壳。
+- **cardGen 不写库**：`generateCardsForChapter` 只返回归一化数据，失败时整批不写，避免半批脏卡片。因 `ai.js` 的 `readChapterTool`/`CHAPTER_LIMIT` 未导出且禁止改 `ai.js`，cardGen 内另有一份只读正文的实现，**改一处要同步另一处**。
+- **mock 的 CORS**：`tools/mock-llm.js` 的流式响应、错误响应、OPTIONS 预检都必须带 `Access-Control-Allow-Origin`。少任何一个，浏览器直连一律显示 `Failed to fetch`，看不到真实状态码，排查会严重跑偏。
 
 **阅读器布局（步 14 + 后续修正）**
 - 栅格：左 240（图标条常驻 56 + 面板 184）、正文容器 720–900（默认 760）居中、右 380（可拖 320–560）。
@@ -358,6 +369,9 @@ CDP_WINDOW=1500,900 CDP_SHOT="$PWD/preview-x.png" node tools/cdp-run.js "http://
 | `_probe39a` | 仅存储层：迁移、三 store、due 范围查、备份覆盖（30 项） |
 | `_probe39b` | 级联删除：删书后 cards / reviewLogs / studySessions 不留孤儿（11 项） |
 | `_probe39c` | 为复习页截图造数据（配合 `tools/cdp-review-shot.js`） |
+| `_probe40` | 按书归总查询：聚合/排序/suspended/孤儿日志/缓存合并（22 项） |
+| `_probe40c` | 为「按书文件夹」截图造数据（配合 `tools/cdp-folder-shot.js`） |
+| `_probe41` | 卡片生成：chatJSON 工具路径 / 回退 / 解析失败重试（10 项，需 mock 在 8762） |
 
 ### 6.5 mock 场景（`tools/mock-llm.js`）
 `mock-chat`（普通流式）、`slow-model`（慢流测中断）、`no-tools`（400 不支持工具）、`agent-mock`（调 web_search）、`book-mock` / `book-mock-2`（调 read_chapter 第 0/2 章）、`fetch-mock`（调 web_fetch）、`strict-roles`（role 严格校验）、`toolword-error`（含 tool 枚举的 400）、`missing-model`（404）。

@@ -275,3 +275,52 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
   .review-stats { grid-template-columns:1fr; }
   .review-q { font-size:16px; }
 }
+
+/* ---------- 复习页 · 按书归总的文件夹（第二阶段；同样只取主题变量，15 套主题通吃） ---------- */
+.review-all { display:flex; align-items:center; gap:12px; width:100%; text-align:left; font-family:inherit; cursor:pointer;
+  padding:11px 13px; margin-bottom:10px; border:1px dashed var(--accent-line); border-radius:var(--r-md);
+  background:var(--accent-soft); color:var(--text); }
+.review-all:hover { border-style:solid; border-color:var(--accent); }
+.review-all-info { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.review-all-t { font-size:13.5px; font-weight:500; color:var(--accent); }
+.review-all-m { font-size:11.5px; color:var(--text-3); }
+.review-all-n { flex:0 0 auto; font-size:11.5px; color:var(--text-2); white-space:nowrap; }
+
+.review-folders { display:flex; flex-direction:column; gap:8px; }
+.review-folder { display:flex; align-items:center; gap:12px; padding:11px 13px;
+  border:1px solid var(--border); border-radius:var(--r-md); background:var(--surface); }
+.review-folder:hover { border-color:var(--accent-line); background:var(--surface-2); }
+.review-folder-info { flex:1; min-width:0; }
+.review-folder-t { font-size:13.5px; font-weight:500; color:var(--text); }
+.review-folder-m { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-top:4px; font-size:11.5px; color:var(--text-3); }
+.review-folder-ops { flex:0 0 auto; display:flex; gap:6px; }
+/* 有待复习的书用强调色标出来：首屏一眼能看出今天该动哪本 */
+.review-due-tag { color:var(--accent); font-weight:500; }
+
+.review-bar { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+.review-bar-info { flex:1; min-width:0; }
+.review-bar-t { font-size:13.5px; font-weight:500; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.review-bar-m { font-size:11.5px; color:var(--text-3); margin-top:2px; }
+
+.review-cardlist { display:flex; flex-direction:column; gap:8px; }
+.review-citem { padding:11px 13px; border:1px solid var(--border); border-radius:var(--r-md);
+  background:var(--surface); cursor:pointer; }
+.review-citem:hover { border-color:var(--accent-line); background:var(--surface-2); }
+.review-cq { font-size:13.5px; line-height:1.65; color:var(--text); }
+.review-cmeta { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-top:6px; font-size:11.5px; color:var(--text-3); }
+.review-hint { margin-left:auto; color:var(--accent); }
+.review-cbody { margin-top:10px; padding-top:10px; border-top:1px dashed var(--border); }
+.review-cbody .review-a { font-size:13px; line-height:1.8; }
+.review-cbody .review-points { font-size:12.5px; }
+/* 状态色只借用主题语义色：暂停用中性色，避免被误读成「有问题」 */
+.review-state { padding:1px 7px; border-radius:20px; border:1px solid var(--border-2); color:var(--text-2); }
+.review-state[data-s="new"] { border-color:var(--accent-line); color:var(--accent); }
+.review-state[data-s="learning"] { border-color:var(--line-amber); color:var(--amber); }
+.review-state[data-s="review"] { border-color:var(--line-green); color:var(--green); }
+.review-state[data-s="suspended"] { border-color:var(--border-2); color:var(--text-3); }
+
+@media (max-width:560px) {
+  .review-folder { flex-direction:column; align-items:stretch; }
+  .review-folder-ops { justify-content:flex-end; }
+  .review-all { flex-wrap:wrap; }
+}

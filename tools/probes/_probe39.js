@@ -146,6 +146,16 @@ try {
   const hasDue = /待复习|到期|今日/.test(body?.textContent || '');
   check('复习页显示待复习信息', hasDue, (body?.textContent || '').slice(0, 60));
 
+  /* 第二阶段起复习 Tab 首屏是「按书文件夹」，全局队列要点「全部书籍」才进得去。
+     这里先验文件夹视图，再进全局队列验第一阶段的评分流程。 */
+  const allBooksBtn = Array.from(document.querySelectorAll('#libBody button'))
+    .find(b => /全部书籍/.test(b.textContent));
+  check('首屏有「全部书籍」入口', !!allBooksBtn);
+  if (allBooksBtn) {
+    allBooksBtn.click();
+    await wait(700);
+  }
+
   /* 自评流程：点开答案 → 四档按钮存在 */
   const showBtn = Array.from(document.querySelectorAll('#libBody button')).find(b => /显示答案|查看答案/.test(b.textContent));
   if (showBtn) {

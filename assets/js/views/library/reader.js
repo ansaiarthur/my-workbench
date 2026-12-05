@@ -5,9 +5,10 @@ import { settings } from '../../lib/settings.js';
 import { fontProvider } from '../../lib/fontProvider.js';
 import { $, $$, esc, toast, modal, closeModal, setModalFoot, confirmBox, download, uid, fmtTime, today } from '../../lib/ui.js';
 import { state, bus, data, readerCSS, hlColor, applyAppearance, currentBookTitle, chapterCount } from './state.js';
-import { friendlyError } from '../../lib/llmClient.js';
+import { llmClient, friendlyError } from '../../lib/llmClient.js';
 import { search, getChunks } from './search.js';
 import { startTimer, stopTimer } from './stats.js';
+import { generateCardsForChapter } from './study/cardGen.js';
 import { aiPaneHTML, renderChat, refreshSessions, renderSkillQuick, ensureSkills, sendQuestion, saveCurrentSession, loadSession, newSession, saveAnswer, renderTemplate } from './ai.js';
 
 let saveTimer = null, searchTimer = null, searchPage = 0, currentCitations = [];
@@ -86,6 +87,7 @@ function toolbarHTML() {
     <span class="tb-title" id="tbTitle">${esc(currentBookTitle())}</span>
     <span class="tb-chap" id="tbChap"></span>
     <span style="flex:1"></span>
+    <button class="icon-btn" data-act="gen-cards" title="把这一章生成复习卡片">卡片</button>
     <button class="icon-btn ${state.rightOpen ? 'on' : ''}" data-act="toggle-right" title="AI 对话 / 笔记">AI</button>
     <details class="tb-menu" id="tbMenu">
       <summary class="icon-btn" title="更多：阅读模式 / 外观 / 布局">⋯</summary>
@@ -643,6 +645,45 @@ function appearancePop() {
   });
 }
 
+/* ---------- 生成复习卡片 ---------- */
+/* 手动触发而非章节结束自动调用：一本 200 章的书自动生成会产生上千张卡，token 成本不可控 */
+async function generateCards() {
+  const bookId = state.bookId;
+  const chapterIndex = state.sectionIndex ?? 0;
+  if (!bookId) return;
+  /* 没配模型就别走后面那一串读写，直接引导去设置 */
+  if (!llmClient.isConfigured('chat')) {
+    toast('还没有配置对话模型。到「设置」里填 Base URL 与模型名后就能生成卡片。', 'warn');
+    return;
+  }
+
+  /* 同一章已有卡片时先问一句，避免反复点生成把重复题塞满库 */
+  const existing = (await storage.listCards(bookId)).filter(c => String(c.chapterId) === String(chapterIndex));
+  if (existing.length) {
+    const ok = await confirmBox('这一章已经有卡片', `已有 ${existing.length} 张，继续生成会追加新卡片。要接着生成吗？`);
+    if (!ok) return;
+  }
+
+  const btn = $('[data-act="gen-cards"]');
+  if (btn) { btn.disabled = true; btn.textContent = '生成中'; }
+  try {
+    const { cards } = await generateCardsForChapter({
+      bookId,
+      chapterIndex,
+      chapterTitle: state.chapter || '',
+      bookTitle: currentBookTitle(),
+      existingQuestions: existing.map(c => c.question)
+    });
+    for (const c of cards) await storage.putCard(c);
+    window.dispatchEvent(new CustomEvent('wb:cards-changed'));
+    toast(`生成了 ${cards.length} 张卡片，去「复习」里可以按这本书看到`, 'ok');
+  } catch (e) {
+    toast('生成卡片失败：' + friendlyError(e), 'warn');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '卡片'; }
+  }
+}
+
 /* ---------- 事件绑定 ---------- */
 function bindEvents(root) {
   const onAct = async e => {
@@ -662,6 +703,7 @@ function bindEvents(root) {
       toast(mode === 'paginated' ? '已切换分页（按章滚动关闭）' : '已切换按章滚动', 'ok');
     }
     else if (act === 'appearance') appearancePop();
+    else if (act === 'gen-cards') { void generateCards(); }
     else if (act === 'toggle-right') {
       state.rightOpen = !state.rightOpen;
       if (state.ui.reading === 'focus') state.ui.reading = 'compare';

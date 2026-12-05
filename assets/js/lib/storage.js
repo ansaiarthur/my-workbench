@@ -210,6 +210,57 @@ async function countDue(now) {
   return typeof n === 'number' ? n : 0;
 }
 
+/* 文件夹列表必须「一次遍历聚合」：书的数量远小于卡片数，全表读一次在内存里分组，
+   比逐本查 bookId 索引（N+1 次事务）快一个量级，也不会随书变多线性变慢 */
+async function cardsByBook(now) {
+  const cards = await all('cards');
+  /* cardId → bookId 映射顺手建好：reviewLogs 只存 cardId，没有 bookId，
+     不先建这张表就只能逐本去查日志，又回到 N+1 */
+  const bookOfCard = new Map();
+  const agg = new Map();
+  for (const c of cards) {
+    /* 没有 bookId 的卡片归不到任何文件夹，只能不计入 */
+    if (!c.bookId) continue;
+    bookOfCard.set(c.id, c.bookId);
+    let row = agg.get(c.bookId);
+    if (!row) {
+      row = { bookId: c.bookId, total: 0, dueCount: 0, lastReviewedAt: null };
+      agg.set(c.bookId, row);
+    }
+    row.total++;
+    /* 与 listDueCards 同一套口径：suspended 不算待复习，否则文件夹数字和队列对不上 */
+    if (c.state !== 'suspended' && typeof c.due === 'number' && c.due <= now) row.dueCount++;
+  }
+  if (!agg.size) return [];
+  const logs = await all('reviewLogs');
+  for (const l of logs) {
+    const bookId = bookOfCard.get(l.cardId);
+    /* 卡片已被删掉的残留日志归不了书，跳过而不是伪造一个分组 */
+    if (!bookId) continue;
+    const row = agg.get(bookId);
+    if (!row || typeof l.ts !== 'number') continue;
+    if (row.lastReviewedAt === null || l.ts > row.lastReviewedAt) row.lastReviewedAt = l.ts;
+  }
+  /* 待复习多的书排前面，其次卡片多的：首屏先看到今天有活干的书 */
+  return Array.from(agg.values()).sort((a, b) => b.dueCount - a.dueCount || b.total - a.total);
+}
+/* 书内队列走 bookId 索引：全库卡片越多、书越多，扫 due 索引再筛 bookId 只会越来越慢 */
+async function dueCardsByBook(bookId, now, cap) {
+  /* 复用 all()：bookId 索引、缓存合并、超时重试、迁移错误上抛都在里面；
+     刚 put 还没落盘的卡片必须进队列，否则生成完卡片点进书里是空的 */
+  const rows = await all('cards', bookId);
+  const list = rows
+    .filter(r => r.state !== 'suspended' && typeof r.due === 'number' && r.due <= now)
+    .sort((a, b) => a.due - b.due);
+  return cap === Infinity ? list : list.slice(0, cap);
+}
+async function countDueByBook(bookId, now) {
+  /* 与书内队列共用同一份过滤逻辑：索引 count 数不了 suspended（第一阶段踩过），
+     单独写一条计数路径迟早会和队列长度对不上 */
+  const list = await dueCardsByBook(bookId, now, Infinity);
+  return list.length;
+}
+
 export const storage = {
   listBooks: () => all('books'),
   getBook: id => get('books', id),
@@ -251,6 +302,12 @@ export const storage = {
   /* 到期队列按 due 升序截断；limit 省略即不截断 */
   listDueCards: (now, limit) => dueCards(now, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity),
   countDueCards: now => countDue(now),
+  /* 文件夹列表：待复习多的书排前面，一次遍历聚合，不做 N+1 查询 */
+  listCardsByBook: () => cardsByBook(Date.now()),
+  /* 书内到期队列按 due 升序截断；limit 省略即不截断 */
+  listDueCardsByBook: (bookId, now, limit) => dueCardsByBook(
+    bookId, now, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity),
+  countDueCardsByBook: (bookId, now) => countDueByBook(bookId, now),
 
   /* 复习记录只有 cardId 维度，没有 bookId */
   listReviewLogs: cardId => allBy('reviewLogs', cardId, 'cardId'),
