@@ -3,6 +3,14 @@
 # 且跨平台协作时整个文件都会显示成改动，review 没法看
 * text=auto eol=lf
 
+# Windows 批处理必须保持 CRLF：cmd 对纯 LF 的 .bat 在多行括号/跳转标签上会出错。
+# 上面那条 eol=lf 会把它检出成 LF，所以这里显式改回 CRLF。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# PowerShell 脚本用 UTF-8 BOM（脚本本身已带），换行跟随平台即可
+*.ps1 text eol=crlf
+
 # 二进制文件不做换行转换
 *.epub binary
 *.png binary
