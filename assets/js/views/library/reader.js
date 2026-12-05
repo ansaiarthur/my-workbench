@@ -188,6 +188,8 @@ export async function enterReader(root, bookId) {
 }
 export function leaveReader() {
   stopTimer();
+  /* 离开阅读器时陪读会话与临时高亮都作废，否则下次进书会看到上一次的残留 */
+  state.companionMarks = [];
   if (state.view) { try { state.view.close(); } catch {} state.view.remove(); state.view = null; }
   $('#selBar').hidden = true;
   document.body.classList.remove('focus-mode', 'left-closed', 'right-closed', 'left-icon');
@@ -211,6 +213,9 @@ function onRelocate(e) {
   /* 判定走独立策略模块，判据本身不写在这里（用户要求保留换判据的余地） */
   const currIndex = state.sectionIndex;
   if (prevIndex !== currIndex) {
+    /* 换章就撤掉上一章的陪读高亮：高亮锚在旧章的 CFI 上，留在新章里既画不出来
+       也会让 state.companionMarks 越积越多。这一步与是否触发提问无关。 */
+    clearCompanionMarks();
     const r = onChapterRelocate({
       prevIndex, currIndex, prevFraction, currFraction: state.fraction,
       prevDwellMs, flow: state.layout?.mode, settings: settings.get()
@@ -280,6 +285,10 @@ async function onCreateOverlay() {
     if (a.kind === 'highlight' || a.kind === 'underline') {
       try { state.view.addAnnotation({ value: a.cfi, key: a.color, kind: a.kind }); } catch {}
     }
+  }
+  /* 文档重建后 overlay 是空的，陪读的临时高亮也要重画，否则跳转后一换章就消失 */
+  for (const cfi of (state.companionMarks || [])) {
+    try { state.view.addAnnotation({ value: cfi, key: 'b', kind: 'highlight' }); } catch {}
   }
 }
 async function onShowAnnotation(e) {
@@ -673,6 +682,36 @@ function appearancePop() {
     }
   });
 }
+
+/* ---------- 陪读原文定位 ---------- */
+/* 陪读高亮是临时的：不进 annotations store（那是用户自己的标注），
+   只存在内存里，切章或关闭时清掉，避免污染用户的标注列表。 */
+function clearCompanionMarks() {
+  const marks = state.companionMarks || [];
+  for (const cfi of marks) {
+    try { state.view?.deleteAnnotation?.({ value: cfi }); } catch {}
+  }
+  state.companionMarks = [];
+}
+
+async function gotoCompanionExcerpt(cfi) {
+  if (!cfi || !state.view) return;
+  try {
+    clearCompanionMarks();
+    await state.view.goTo(cfi);
+    /* 高亮要等目标章节渲染完才画得上；goTo 是异步的，延一帧再画 */
+    setTimeout(() => {
+      try {
+        state.view?.addAnnotation?.({ value: cfi, key: 'b', kind: 'highlight' });
+        state.companionMarks = [cfi];
+      } catch {}
+    }, 260);
+    toast('已跳到原文', 'ok');
+  } catch (e) {
+    toast('跳转失败：' + (e?.message || e), 'warn');
+  }
+}
+window.addEventListener('wb:companion-goto', e => { void gotoCompanionExcerpt(e.detail?.cfi); });
 
 /* ---------- 陪读触发 ---------- */
 /* 章节结束触发：默认只在章节结束时介入，其余触发点由设置里的开关决定（契约 1.3）。

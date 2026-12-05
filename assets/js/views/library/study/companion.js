@@ -127,13 +127,20 @@ function contextWindow(fullText, { anchor } = {}) {
 
 /* ---------- Prompt（契约 2.3 / 方案附录 A.1、A.2） ---------- */
 /* 方案 A.1 写的是 cfiHint，但契约 0 节明确本阶段不做 CFI、只显示原文摘录，
-   所以字段换成 excerpt。 */
+   所以字段换成 excerpt。
+   excerpt 的约束写得很死（逐字复制、15-60 字、拿不准就留空），因为第三阶段B
+   要用它在正文里反查位置生成 CFI。实测结论：模型编造的摘录定位率是 0，
+   而「宁可没有摘录也不要假摘录」能让 UI 明确显示「这段原文没找到」而不是高亮错位置。 */
 function buildQuestionMessages({ bookTitle, chapterTitle, headings, text, truncated, history }) {
   const sys = `你是一位陪读导师，根据给定章节片段提出理解检查问题。
 要求：
 - 出 2-3 个问题，围绕核心概念、因果逻辑与可迁移的例子，避免直接复述原文
 - 每个问题都要能用一两句话答完；不要问「这章讲了什么」这类笼统问题，也不要把原文的句子改几个词当问题
-- focus 写这个问题想考什么（一句短语），excerpt 从原文里原样摘一句能支撑答案的话，不要改写
+- focus 写这个问题想考什么（一句短语）
+- excerpt 必须从【章节正文】里逐字复制一句完整的话，用来定位原文：
+  * 一个字都不要改，不要换同义词，不要加省略号，不要把两句拼在一起
+  * 长度控制在 15 到 60 个字之间（太短定位不准，太长容易跨段落）
+  * 如果这一章里找不到合适的原句，excerpt 就留空字符串 ""，绝对不要自己编一句
 - 只输出 JSON，不要解释，不要 Markdown 代码块`;
   const secLine = headings.length ? `小节：${headings.join(' / ')}` : '';
   const user = `书名：《${bookTitle || '未命名'}》
@@ -144,7 +151,7 @@ ${history || ''}
 ${text}
 
 请严格按下面的结构输出 JSON：
-{"questions":[{"question":"一两句话可答的问题","focus":"这个题想考什么","excerpt":"原文摘录一句"}]}`;
+{"questions":[{"question":"一两句话可答的问题","focus":"这个题想考什么","excerpt":"从正文逐字复制的原句，找不到就留空"}]}`;
   return [{ role: 'system', content: sys }, { role: 'user', content: user }];
 }
 
@@ -176,7 +183,7 @@ ${answer}
 
 /* chatJSON 的期望结构：值写成「字段说明字符串」，它会转成带 description 的 JSON Schema */
 const QUESTION_SCHEMA = {
-  questions: [{ question: '一两句话可答的问题', focus: '这个题想考什么', excerpt: '原文摘录一句' }]
+  questions: [{ question: '一两句话可答的问题', focus: '这个题想考什么', excerpt: '从正文逐字复制的原句，找不到就留空字符串' }]
 };
 const ASSESS_SCHEMA = {
   hitPoints: ['用户讲到的要点'],
@@ -186,6 +193,16 @@ const ASSESS_SCHEMA = {
 };
 
 /* ---------- 归一化（模型输出不可信） ---------- */
+/* 摘录只做「去空白 + 去首尾引号」，绝不截断、绝不补省略号：
+   它要被拿去正文里逐字定位（第三阶段B），任何加工都会让匹配失败。
+   超过 200 字视为模型把整段抄了回来，也直接丢弃——太长的摘录容易跨段落。 */
+function excerptOf(v) {
+  const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length > 200) return '';
+  return s;
+}
+
 function normalizeQuestions(data, want) {
   /* 模型可能把数组直接放顶层，也可能包在 questions 里；两种都收 */
   const list = Array.isArray(data?.questions) ? data.questions : Array.isArray(data) ? data : [];
@@ -199,7 +216,9 @@ function normalizeQuestions(data, want) {
       id: 'q' + (out.length + 1),
       question,
       focus: clamp(src.focus, 120),
-      excerpt: clamp(src.excerpt, 400),
+      /* excerpt 不能走 clamp：它截断时会补省略号，而摘录要靠逐字匹配去正文里定位，
+         多一个省略号就永远匹配不上。超长就整段丢弃，比留个匹配不上的假摘录好。 */
+      excerpt: excerptOf(src.excerpt),
       /* 契约只要三个字段；模型偶尔多给 keyPoints，留着能让评估的要点清单更准 */
       keyPoints: Array.isArray(src.keyPoints)
         ? src.keyPoints.map(p => clamp(p, 120)).filter(Boolean).slice(0, 8) : []
@@ -317,7 +336,7 @@ export async function assessAnswer({ question, answer, keyPoints, signal, onPhas
     const { data } = await llmClient.chatJSON({
       messages: buildAssessMessages({
         question: q, answer: text, keyPoints: points,
-        focus: clamp(cur.focus, 120), excerpt: clamp(cur.excerpt, 400)
+        focus: clamp(cur.focus, 120), excerpt: excerptOf(cur.excerpt)
       }),
       schemaHint: ASSESS_SCHEMA,
       signal

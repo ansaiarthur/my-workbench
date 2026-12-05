@@ -87,6 +87,8 @@ TTS/朗读、在线书城、云同步、账号体系、PDF/MOBI/AZW3、整书自
 | 追加 | 书页滚动条改为自绘（细/无轨道/闲置淡出/靠近边缘唤醒） | ✅ 2026-12-04 |
 | 复习① | 存储 v2（cards/reviewLogs/studySessions）、SM-2 调度、复习 Tab 自评 | ✅ 2026-12-04 |
 | 复习② | 按书文件夹、章节末卡片生成、chatJSON 结构化输出 | ✅ 2026-12-05 |
+| 陪读A | 章节结束策略表、陪读会话状态机、右侧第三个 Tab | ✅ 2026-12-05 |
+| 陪读B | 摘录→CFI 定位、看原文跳转与高亮 | ✅ 2026-12-05 |
 
 ### 2.2 关键模块现状
 
@@ -109,6 +111,19 @@ TTS/朗读、在线书城、云同步、账号体系、PDF/MOBI/AZW3、整书自
 - **JSON 提取三级**：整段 → ```json 块 → 首括号到末括号；第三级按「谁先出现」选 `{}` 或 `[]`，否则 `[{...}]` 会被截成内层对象丢数组外壳。
 - **cardGen 不写库**：`generateCardsForChapter` 只返回归一化数据，失败时整批不写，避免半批脏卡片。因 `ai.js` 的 `readChapterTool`/`CHAPTER_LIMIT` 未导出且禁止改 `ai.js`，cardGen 内另有一份只读正文的实现，**改一处要同步另一处**。
 - **mock 的 CORS**：`tools/mock-llm.js` 的流式响应、错误响应、OPTIONS 预检都必须带 `Access-Control-Allow-Origin`。少任何一个，浏览器直连一律显示 `Failed to fetch`，看不到真实状态码，排查会严重跑偏。
+
+**AI 陪读（第三阶段 A/B 已完成，2026-12-05）**
+- 契约：`docs/STAGE3A-CONTRACT.md`、`docs/STAGE3B-CONTRACT.md`。
+- **章节结束判定是策略表**（`study/chapterEnd.js`）：用户要求保留换判据的余地，所以 `STRATEGIES` 里 `nextChapter` 已实现，另三个留空壳 + TODO。换判据只填函数体，`reader.js` 不动。去重键是 `chapterIndex`（刚读完那章），往回翻要清标记。
+- **陪读会话**（`study/companion.js`）：`runId` 单调递增作废在途请求，否则迟到的模型结果会把 `aborted` 推回 `awaiting`。出题失败退 `idle`、评估失败退 `awaiting`，不卡死中间态。
+- **CFI 定位**（`study/locate.js` + `study/anchor.js`）：三级降级 exact → prefix → fuzzy(LCS)。
+  - **模糊匹配绝不能用字符集合计数**：中文倒序字符串的字符完全相同，纯计数给 1.0 高分，会把不相关内容判成命中。必须用最长公共连续子串占比。
+  - 归一化偏移换 DOM offset 是两段式（TreeWalker 定位节点 → 节点内按码点跳过被丢弃字符）；start/end 分别独立定位才能跨 `<p>`。
+  - 定位失败**必须返回 null 并让 UI 显示「没找到」**，不能给假位置。
+- **陪读高亮不写库**：只存 `state.companionMarks`，不进 `annotations` store。换章、离开阅读器、`onCreateOverlay` 都要相应清理或重画。
+- **`excerpt` 不能用 `clamp`**：截断会补省略号，导致逐字定位必然失败。用 `excerptOf`，超长直接丢弃。prompt 里明确「宁可留空也不要编造」（编造摘录定位率实测为 0）。
+- **踩坑：foliate 没有 `nextSection()`**。只有 `next`/`prev`/`goTo`。用 `state.view?.nextSection?.()` 这种可选链会**静默什么都不做**，表现为「切章后高亮没清」的假故障。测切章要用 `goTo(toc[1].href)`，并且用多章的书（`_long-book.epub` 只有 1 章，切不动）。
+- **踩坑：mock 的 `pickExcerpts` 只能取 user 消息**。system prompt 里也有「【章节正文】」字样，拼在一起会切到 prompt 说明文字上；还要切掉末尾「请严格按下面的结构输出」及其 JSON 示例。
 
 **阅读器布局（步 14 + 后续修正）**
 - 栅格：左 240（图标条常驻 56 + 面板 184）、正文容器 720–900（默认 760）居中、右 380（可拖 320–560）。
@@ -372,6 +387,12 @@ CDP_WINDOW=1500,900 CDP_SHOT="$PWD/preview-x.png" node tools/cdp-run.js "http://
 | `_probe40` | 按书归总查询：聚合/排序/suspended/孤儿日志/缓存合并（22 项） |
 | `_probe40c` | 为「按书文件夹」截图造数据（配合 `tools/cdp-folder-shot.js`） |
 | `_probe41` | 卡片生成：chatJSON 工具路径 / 回退 / 解析失败重试（10 项，需 mock 在 8762） |
+| `_probe43` | 陪读端到端：三 Tab / 出题 / 作答 / 评估 / 中断 / 重置（27 项，需 mock） |
+| `_probe43c` | 为陪读面板截图造数据（配合 `tools/cdp-companion-shot.js`） |
+| `_probe44` | 摘录→正文匹配率实验（96 用例，验证 LCS 必要性） |
+| `_probe45` | 定位链路：locate + anchor + CFI 回解（280 断言） |
+| `_probe46` | 陪读原文定位端到端：看原文按钮 / 跳转 / 高亮 / 切章清理（14 项） |
+| `_probe46c` | 为「看原文」截图造数据（配合 `tools/cdp-goto-shot.js`） |
 
 ### 6.5 mock 场景（`tools/mock-llm.js`）
 `mock-chat`（普通流式）、`slow-model`（慢流测中断）、`no-tools`（400 不支持工具）、`agent-mock`（调 web_search）、`book-mock` / `book-mock-2`（调 read_chapter 第 0/2 章）、`fetch-mock`（调 web_fetch）、`strict-roles`（role 严格校验）、`toolword-error`（含 tool 枚举的 400）、`missing-model`（404）。

@@ -45,7 +45,9 @@ const BAD_TEXT = '抱歉，我无法按 JSON 格式输出。这一章主要讲�
   '比如把开支分成四份、坚持记账、以及不要为了面子花钱等等。如果你需要，我可以再详细讲讲其中的任意一个。';
 
 /* 陪读提问 mock（契约 2.3 / 方案 A.1）：2-3 个问题，字段 question/focus/excerpt。
-   刻意写成「不复述原文」的问法：因果、可迁移的例子各一道，方便人工核对 Prompt 有没有被忽略 */
+   刻意写成「不复述原文」的问法：因果、可迁移的例子各一道，方便人工核对 Prompt 有没有被忽略。
+   excerpt 不写死：第三阶段B 要拿它去正文里逐字定位，写死的句子在任何测试书上都会匹配失败。
+   改为从请求的【章节正文】里现摘真实句子，模拟真模型的正常行为（见下方 buildCompanionQuestions）。 */
 const COMPANION_QUESTIONS = {
   questions: [
     {
@@ -65,6 +67,44 @@ const COMPANION_QUESTIONS = {
     }
   ]
 };
+/* 从请求正文里现摘真实句子填进 excerpt。
+   为什么必须这样：第三阶段B 要用 excerpt 去正文里逐字定位生成 CFI，
+   写死的句子在任何测试书上都会匹配失败，端到端就验不出真实成功率。 */
+function pickExcerpts(userText, n = 3) {
+  /* 正文后面还跟着「请严格按下面的结构输出 JSON」和示例 JSON，必须切到那里为止。
+     另外只取 user 消息：system prompt 里也有「【章节正文】」这几个字
+     （「excerpt 必须从【章节正文】里逐字复制」），拼在一起会切到 prompt 说明文字上
+     ——实测踩过，excerpt 变成了「】里逐字复制一句完整的话，用来定位原文：」。 */
+  const after = String(userText || '').split('【章节正文')[1] || '';
+  const body = after.split('请严格按下面的结构输出')[0] || after;
+  /* 按句号/问号/换行切句，取长度 15-60 的完整句：太短定位不准，太长容易跨段 */
+  const parts = body.split(/[。！？\n]/).map(s => s.trim()).filter(s => s.length >= 15 && s.length <= 60);
+  const out = [];
+  for (const p of parts) {
+    if (out.length >= n) break;
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+function buildCompanionQuestions(userText) {
+  const base = COMPANION_QUESTIONS.questions;
+  const ex = pickExcerpts(userText, base.length);
+  return {
+    questions: base.map((q, i) => ({
+      ...q,
+      /* 正文里摘不到就留空串——契约 4 节要求「宁可没有摘录也不要假摘录」 */
+      excerpt: ex[i] || ''
+    }))
+  };
+}
+/* 只拼 user 消息：system prompt 里也有「【章节正文】」这几个字，
+   把 system 一起拼进来会让 pickExcerpts 切到 prompt 说明文字上。 */
+function userTextOf(messages) {
+  return (messages || [])
+    .filter(m => m?.role === 'user')
+    .map(m => String(m?.content || ''))
+    .join('\n');
+}
 /* 陪读评估 mock（契约 2.3 / 方案 A.2）：不替用户补写答案，feedback 控制在 120 字内 */
 const COMPANION_ASSESS = {
   hitPoints: ['支出节奏与收入节奏对齐', '分成 4 份、每周用一份'],
@@ -202,7 +242,7 @@ const server = http.createServer((req, res) => {
         || payload.model === 'companion-fallback' || payload.model === 'companion-bad';
       if (isCompanionModel && payload.tools && payload.model !== 'companion-bad') {
         const assess = payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages);
-        return sendToolCall('submit_json', assess ? COMPANION_ASSESS : COMPANION_QUESTIONS);
+        return sendToolCall('submit_json', assess ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)));
       }
       /* card-gen-bad / companion-bad 故意无视 tools：既不调工具，正文也不是 JSON。
          这样工具路径与回退路径都会走到「提取失败 → 重试 → 抛错」，正是要验的场景。 */
@@ -213,7 +253,7 @@ const server = http.createServer((req, res) => {
         : payload.model === 'companion-bad' ? COMPANION_BAD_TEXT
         : isCompanionModel
           ? companionBlock(payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages)
-            ? COMPANION_ASSESS : COMPANION_QUESTIONS)
+            ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)))
         : ANSWER;
       if (payload.stream === false) {
         return json(200, { id: 'mock', choices: [{ index: 0, message: { role: 'assistant', content: answer } }] });

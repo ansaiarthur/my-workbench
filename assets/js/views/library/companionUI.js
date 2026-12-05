@@ -7,6 +7,7 @@ import {
   companionState, startCompanion, assessAnswer, endCompanion, resetCompanion,
   nextQuestion, finishCompanion
 } from './study/companion.js';
+import { cfiFromExcerpt } from './study/anchor.js';
 
 let host = null;
 /* 与 review.js 同款：异步回调只认最新一次挂载，切走 Tab 后旧回调不能回写新界面 */
@@ -42,11 +43,34 @@ export async function runCompanion({ bookId, chapterIndex, chapterTitle, bookTit
       count: count || 3,
       onPhase
     });
-    if (token === seq) paint();
+    if (token === seq) {
+      await attachLocations();
+      paint();
+    }
   } catch (e) {
     if (token !== seq) return;
     toast('陪读出题失败：' + (e?.message || e), 'warn');
     paint();
+  }
+}
+
+/* 给每道题的摘录反查 CFI，供「看原文」用。
+   定位失败就留空——契约要求宁可没有入口，也不要跳到错误位置。 */
+async function attachLocations() {
+  const idx = companionState.chapterIndex;
+  const c = (state.view?.renderer?.getContents?.() || []).find(x => x.index === idx);
+  const doc = c?.doc;
+  const plain = doc?.body?.textContent || '';
+  if (!doc || !plain) return;
+  for (const q of companionState.questions) {
+    if (!q.excerpt) { q.cfi = null; continue; }
+    try {
+      const r = cfiFromExcerpt(state.view, idx, doc, plain, q.excerpt);
+      q.cfi = r?.cfi || null;
+      q.cfiMethod = r?.method || null;
+    } catch {
+      q.cfi = null;
+    }
   }
 }
 
@@ -91,6 +115,9 @@ function questionHTML() {
   if (!q) return idleHTML();
   const total = companionState.questions.length;
   const idx = companionState.current + 1;
+  /* 摘录能否定位决定「看原文」按钮出不出现。定位失败时不显示按钮，
+     而不是给一个跳到错误位置的假入口（契约 3.2）。 */
+  const canLocate = !!q.cfi;
   return `<div class="companion-wrap">
     <div class="companion-top">
       <span>第 ${idx} / ${total} 题</span>
@@ -98,6 +125,9 @@ function questionHTML() {
     </div>
     <div class="companion-q">${esc(q.question || '')}</div>
     ${q.focus ? `<div class="companion-focus">考点：${esc(q.focus)}</div>` : ''}
+    ${canLocate
+      ? `<button class="companion-goto" data-act="companion-goto">看原文</button>`
+      : (q.excerpt ? `<div class="companion-noloc">这段原文没找到，无法定位</div>` : '')}
     <textarea id="companionAnswer" class="inp companion-input" rows="4" placeholder="用自己的话回答，不必照抄原文">${esc(pendingAnswer)}</textarea>
     <div class="companion-foot">
       <button class="btn primary sm" data-act="companion-submit">提交</button>
@@ -164,6 +194,11 @@ function bind() {
       if (!text) { toast('先写一句你的理解，再提交', 'warn'); return; }
       pendingAnswer = text;
       await submitAnswer(text);
+    } else if (act === 'companion-goto') {
+      const q = companionState.questions[companionState.current];
+      if (!q?.cfi) { toast('这段原文没找到，无法定位', 'warn'); return; }
+      /* 跳转 + 高亮交给 reader：它管着 foliate 的 view 与 overlayer */
+      window.dispatchEvent(new CustomEvent('wb:companion-goto', { detail: { cfi: q.cfi } }));
     } else if (act === 'companion-next') {
       /* 状态转换交给 companion.js：它内部做了「已是最后一题就不动」的守卫，
          在 UI 里手写 current++ 会绕过这层保护 */
