@@ -623,6 +623,18 @@ export function mountSettings(root) {
     </div>
 
     <div class="card">
+      <div class="card-head"><div><div class="card-title">AI 陪读</div><div class="hint mt6">读完一章后，AI 会在右侧「陪读」面板问你几个问题，检查有没有读懂。每次提问都会调用一次模型。</div></div></div>
+      <div class="row2 mt12">
+        <label class="field"><span><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''} style="width:auto"> 章节结束时自动开始陪读</span></label>
+        <label class="field"><span>每次提问数量</span>
+          <select id="compCount" class="inp">
+            ${[2, 3].map(n => `<option value="${n}" ${(s.study?.trigger?.chapterEnd?.count || 3) === n ? 'selected' : ''}>${n} 个问题</option>`).join('')}
+          </select></label>
+      </div>
+      <div class="hint mt12">关掉后不会自动弹出；随时可以在「陪读」面板点「现在问我」手动开始。</div>
+    </div>
+
+    <div class="card">
       <div class="card-head"><div><div class="card-title">索引与隐私</div><div class="hint mt6">导入时建立关键词索引，仅用于本书库内的全文搜索；AI 提问不再检索书籍，问题会直接发送给你配置的模型。</div></div></div>
       <div class="hint mt12">首次提问前，AI 面板会明确提示「本次将把书籍片段 N 段 + 你的问题发送到你所配置的模型端点」。API Key 只存在本机浏览器，不写入服务端日志。</div>
     </div>`;
@@ -653,8 +665,23 @@ export function mountSettings(root) {
 function collectSettings() {
   const g = id => document.getElementById(id);
   if (!g('chatUrl')) return;
+  const cur = settings.get();
   settings.save({
     chat: { baseUrl: g('chatUrl').value.trim(), model: g('chatModel').value.trim(), apiKey: g('chatKey').value, temperature: +g('chatTemp').value || 0.3, maxTokens: +g('chatMax').value || 2048 },
-    webSearch: { enabled: g('webEnabled').checked, tavilyKey: g('webTavily').value.trim() }
+    webSearch: { enabled: g('webEnabled').checked, tavilyKey: g('webTavily').value.trim() },
+    /* 陪读开关：只在控件存在时覆盖，避免没渲染这段的页面把已有配置冲成 undefined */
+    ...(g('compEnabled') ? {
+      study: {
+        ...(cur.study || {}),
+        trigger: {
+          ...(cur.study?.trigger || {}),
+          chapterEnd: {
+            ...(cur.study?.trigger?.chapterEnd || {}),
+            enabled: g('compEnabled').checked,
+            count: +g('compCount')?.value || 3
+          }
+        }
+      }
+    } : {})
   });
 }
