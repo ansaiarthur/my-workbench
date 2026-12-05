@@ -352,3 +352,53 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
 .companion-goto { align-self:flex-start; border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--accent); font-size:12px; padding:4px 10px; border-radius:var(--r-sm); cursor:pointer; font-family:inherit; }
 .companion-goto:hover { background:var(--accent); color:var(--surface); }
 .companion-noloc { font-size:11.5px; color:var(--text-3); font-style:italic; }
+
+/* ---------- 卡片管理（第四阶段A）---------- */
+/* 只用主题变量；与 review- 段分开命名（card- 前缀），便于将来整体调整卡片管理的视觉 */
+.card-toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 12px; margin-bottom:10px; background:var(--accent-soft); border:1px solid var(--accent-line); border-radius:var(--r-md); }
+.card-toolbar-n { font-size:12.5px; color:var(--text); font-weight:500; }
+.card-toolbar-sp { flex:1; }
+.card-toolbar .btn.sm { padding:4px 10px; font-size:12px; }
+
+/* 章节分组：标题吸顶，滚动长列表时始终知道在哪一章 */
+.card-chap { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:8px; padding:8px 12px; margin:14px 0 8px; background:var(--surface); border-bottom:1px solid var(--border); font-size:12.5px; color:var(--text-2); }
+.card-chap:first-child { margin-top:0; }
+.card-chap-t { font-weight:500; color:var(--text); }
+.card-chap-n { color:var(--text-3); }
+.card-chap-sp { flex:1; }
+.card-chap .btn.sm { padding:3px 9px; font-size:11.5px; }
+
+/* 卡片行：复选框 + 内容 + 操作 */
+.card-row { display:flex; gap:10px; padding:12px 14px; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-md); margin-bottom:8px; transition:border-color .15s; }
+.card-row:hover { border-color:var(--border-2); }
+.card-row.is-paused { opacity:.62; }
+.card-row.is-mastered { border-left:3px solid var(--green); }
+.card-check { flex:0 0 auto; display:flex; align-items:flex-start; padding-top:2px; }
+.card-check input { width:15px; height:15px; cursor:pointer; accent-color:var(--accent); }
+.card-main { flex:1; min-width:0; }
+.card-q { font-size:13.5px; line-height:1.65; color:var(--text); }
+.card-meta { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:6px; font-size:11.5px; color:var(--text-3); }
+.card-ops { flex:0 0 auto; display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+.card-ops-main { display:flex; gap:6px; }
+.card-op { border:none; background:transparent; color:var(--text-3); font-size:11.5px; cursor:pointer; font-family:inherit; padding:2px 5px; border-radius:var(--r-sm); }
+.card-op:hover { color:var(--accent); background:var(--surface-2); }
+.card-op.is-danger:hover { color:var(--red); }
+.card-answer { margin-top:8px; padding-top:8px; border-top:1px dashed var(--border); }
+
+/* 表单 */
+.card-form { display:flex; flex-direction:column; gap:12px; }
+.card-form label { display:flex; flex-direction:column; gap:5px; font-size:12.5px; color:var(--text-2); }
+.card-form textarea, .card-form input, .card-form select { width:100%; font-family:inherit; font-size:13px; line-height:1.7; }
+.card-form textarea { resize:vertical; }
+.card-form .req { color:var(--red); margin-left:2px; }
+.card-form-err { font-size:11.5px; color:var(--red); min-height:0; }
+.card-form-hint { font-size:11.5px; color:var(--text-3); }
+
+/* 已暂停开关 */
+.card-paused-toggle { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-3); margin-bottom:10px; cursor:pointer; }
+.card-paused-toggle input { width:14px; height:14px; accent-color:var(--accent); }
+
+/* 章节折叠箭头：▾/▸ 在 11.5px 下几乎看不见，单独放大并给固定宽度，
+   避免折叠与展开两种状态之间标题左右跳动 */
+.card-chap [data-act="chap-toggle"] { flex:0 0 auto; width:16px; font-size:13px; line-height:1; color:var(--text-3); padding:2px 0; text-align:center; }
+.card-chap [data-act="chap-toggle"]:hover { color:var(--text); background:transparent; }

@@ -261,6 +261,92 @@ async function countDueByBook(bookId, now) {
   return list.length;
 }
 
+/* 批量改状态：一次事务内「先读后写」。put() 是「缓存立即生效 + 后台各自落盘」，
+   批量走它就会变成 N 个事务排队，几十张卡时能明显感觉到卡顿；这里必须用一个
+   readwrite 事务把所有写攒起来，由 IndexedDB 一次性提交或一次性回滚。 */
+async function setCardsStateBulk(ids, state) {
+  /* 同一批里重复的 id 只写一次：否则 updated 会把同一张卡数两遍，调用方的
+     「已暂停 N 张」提示就会比实际多 */
+  const list = Array.isArray(ids) ? Array.from(new Set(ids.filter(id => id != null))) : [];
+  if (!list.length) return { updated: 0 };
+  try {
+    const out = await tx('cards', 'readwrite', os => {
+      /* 统计对象要等到 t.oncomplete 才被取走，所以在请求回调里累加是安全的；
+         事务一旦 abort 就走 catch 分支，这些数字不会被当成成功返回 */
+      const stat = { updated: 0, written: [] };
+      for (const id of list) {
+        const rq = os.get(id);
+        rq.onsuccess = () => {
+          const rec = rq.result;
+          /* 别的标签页可能刚把这张卡删了：跳过而不是抛错，否则一张脏 id 会让整批失败。
+             同时也不清缓存——缓存里可能正躺着一张「已 put 但还没落盘」的新卡 */
+          if (!rec) return;
+          /* 展开原记录再改 state：due/interval/ease/reps/lapses 是 SM-2 的调度状态，
+             改状态不能顺手把它们洗掉，否则复习进度全丢 */
+          const next = { ...rec, state };
+          os.put(next);
+          stat.written.push(next);
+          stat.updated++;
+        };
+      }
+      return stat;
+    });
+    /* 事务提交后才回填缓存：先写缓存再落盘的话，写失败时界面会显示一个并不存在的结果 */
+    for (const rec of out.written) cache.set('cards:' + rec.id, rec);
+    return { updated: out.updated };
+  } catch (e) {
+    /* 迁移失败不是「没改成」，降级成 { updated: 0 } 会让 UI 以为只是没选中卡片，
+       必须往上抛给「只读，可重建」的提示；普通读写失败才按现有设计降级 */
+    if (isUpgradeError(e)) throw e;
+    return { updated: 0 };
+  }
+}
+
+/* 批量取：一次只读事务里发 N 个 get，而不是 N 次 getCard（每次都要新开事务）。
+   不用 getAll 全表再筛：卡片上万时那会把整表读进内存。 */
+function readCardsByIds(ids) {
+  return new Promise((ok, no) => {
+    openDB().then(d => {
+      const t = d.transaction('cards', 'readonly');
+      const os = t.objectStore('cards');
+      const out = [];
+      let left = ids.length;
+      for (const id of ids) {
+        const rq = os.get(id);
+        rq.onsuccess = () => {
+          /* 别的标签页删掉的卡在这里取不到，直接跳过：返回数组比输入短是正常的 */
+          if (rq.result) out.push(rq.result);
+          /* 全部请求回调完再 ok；先到先 push，所以顺序与 ids 不一致，调用方按 id 自己认 */
+          if (--left === 0) ok(out);
+        };
+        rq.onerror = () => no(rq.error);
+      }
+      t.onabort = () => no(t.error);
+    }).catch(no);
+  });
+}
+
+async function getCardsBulk(ids) {
+  const list = Array.isArray(ids) ? Array.from(new Set(ids.filter(id => id != null))) : [];
+  if (!list.length) return [];
+  /* 与 allBy 同款重试：受限环境里首次读事务可能不回调，别把「没读到」当成「卡片没了」 */
+  let rows = null;
+  try { rows = await withTimeout(readCardsByIds(list), 1200, null); }
+  catch (e) { if (isUpgradeError(e)) throw e; rows = null; }
+  if (rows === null) {
+    try { rows = await withTimeout(readCardsByIds(list), 2500, null); }
+    catch (e) { if (isUpgradeError(e)) throw e; rows = null; }
+  }
+  if (rows === null) rows = [];
+  /* 刚 put 还没落盘的卡只存在于缓存里，必须合并进来，否则编辑完刷新看到的还是旧内容 */
+  const merged = new Map(rows.map(r => [r.id, r]));
+  for (const id of list) {
+    const k = 'cards:' + id;
+    if (cache.has(k)) merged.set(id, cache.get(k));
+  }
+  return Array.from(merged.values());
+}
+
 export const storage = {
   listBooks: () => all('books'),
   getBook: id => get('books', id),
@@ -308,6 +394,10 @@ export const storage = {
   listDueCardsByBook: (bookId, now, limit) => dueCardsByBook(
     bookId, now, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity),
   countDueCardsByBook: (bookId, now) => countDueByBook(bookId, now),
+  /* 批量暂停 / 恢复：一次事务，缺 id 跳过，返回实际写入条数 */
+  setCardsState: (ids, state) => setCardsStateBulk(ids, state),
+  /* 批量取：用于批量编辑后刷新单张，返回顺序与入参无关 */
+  getCards: ids => getCardsBulk(ids),
 
   /* 复习记录只有 cardId 维度，没有 bookId */
   listReviewLogs: cardId => allBy('reviewLogs', cardId, 'cardId'),
