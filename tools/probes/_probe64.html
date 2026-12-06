@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- 探针 64：复现拖拽时的抖动（高频 dragover 下的 FLIP 反馈循环） -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/library.css">
+<link rel="stylesheet" href="/assets/css/notes.css">
+<style>
+  html, body { margin: 0; height: 100%; }
+  .app { display: flex; height: 100vh; }
+  .main { flex: 1; min-width: 0; overflow: hidden; }
+  #app { height: 100%; }
+</style>
+</head>
+<body>
+<div class="app"><main class="main"><div class="view" id="app"></div></main></div>
+<input type="file" id="fileInput" accept=".epub" multiple hidden>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="selBar" class="sel-bar" hidden></div>
+<div id="out">start</div>
+<script type="module" src="_probe64.js"></script>
+</body>
+</html>

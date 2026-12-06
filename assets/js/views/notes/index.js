@@ -497,6 +497,10 @@ function bindDragHandlers() {
     el.addEventListener('dragover', e => {
       if (!dragSrcId || el.dataset.id === dragSrcId) return;
       e.preventDefault();
+      /* 必须阻止冒泡：否则事件继续传到便签墙的 dragover，
+         墙处理器会把占位块搬到列末，与这里的落点互相推翻。
+         两个处理器每帧互相搬一次 → 目标卡在两个位置间反复补间 = 抖动。 */
+      e.stopPropagation();
       e.dataTransfer.dropEffect = 'move';
       /* 从回收站悬停区移回来时要把占位块高度还原 */
       showPlaceholder();
@@ -526,6 +530,10 @@ function bindDragHandlers() {
   if (wall) {
     wall.addEventListener('dragover', e => {
       if (!dragSrcId || !dragPh) return;
+      /* 落在某张卡上时，落点由那张卡的处理器决定（它已 stopPropagation，
+         正常不会走到这里）。这里再挡一次：事件目标是卡片就跳过，
+         避免任何情况下两个处理器同时搬占位块。 */
+      if (e.target.closest?.('.note-card')) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
       showPlaceholder();
