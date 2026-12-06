@@ -73,26 +73,57 @@ try {
   log('ORDER-INIT=[' + cardOrder().join(',') + ']');
   check('order-initial', cardOrder().join(',') === ids.join(','), cardOrder().join(','));
 
-  /* 把第 0 条拖到第 3 条上 → 应插到第 3 条后面 */
+  /* 把第 0 条拖到第 3 条上 → 指针在目标下半部，应插到第 3 条后面。
+     clientY 必须传真实值：落点语义由「指针在目标卡的上半/下半部」决定，
+     合成事件默认 clientY=0 会被判成上半部，测到的就不是用户实际操作的路径。 */
   const src = cardOf(ids[0]), tgt = cardOf(ids[3]);
   check('cards-draggable', src?.draggable === true, src?.draggable);
   if (src && tgt) {
+    const tr = tgt.getBoundingClientRect();
     src.dispatchEvent(dragEvent('dragstart'));
     await wait(80);
-    tgt.dispatchEvent(dragEvent('dragover'));
+    tgt.dispatchEvent(dragEvent('dragover', { clientY: tr.top + tr.height * 0.75 }));
     await wait(80);
     check('drop-target-marked', tgt.classList.contains('drop-target'), tgt.className);
+    check('placeholder-exists', !!$('.note-placeholder'), $('.note-placeholder') ? 'yes' : 'no');
     tgt.dispatchEvent(dragEvent('drop'));
     await wait(600);
     const after = cardOrder();
     log('ORDER-AFTER-DRAG=[' + after.join(',') + ']');
-    /* 期望：1,2,3,0,4 */
+    /* 期望：1,2,3,0,4（插到目标后面） */
     check('drag-reorders', after.join(',') === [ids[1], ids[2], ids[3], ids[0], ids[4]].join(','), after.join(','));
     /* 落盘验证：重新读库，order 应持久 */
     const persisted = (await noteStore.listNotes()).map(n => n.id);
     log('PERSISTED=[' + persisted.join(',') + ']');
     check('drag-persisted', persisted.join(',') === after.join(','), persisted.join(','));
     src.dispatchEvent(dragEvent('dragend'));
+  }
+
+  /* 落点语义：指针在目标卡**上半部** → 应插到它前面。
+     这是本轮新增的方向性语义，与「下半部插后面」成对验证。 */
+  {
+    const order = cardOrder();
+    const srcId = order[3], tgtId = order[1];
+    const s = cardOf(srcId), t = cardOf(tgtId);
+    if (s && t) {
+      const r = t.getBoundingClientRect();
+      s.dispatchEvent(dragEvent('dragstart'));
+      await wait(60);
+      t.dispatchEvent(dragEvent('dragover', { clientY: r.top + r.height * 0.2 }));
+      await wait(60);
+      t.dispatchEvent(dragEvent('drop'));
+      await wait(600);
+      const afterUp = cardOrder();
+      log('ORDER-AFTER-UPPER=[' + afterUp.join(',') + ']');
+      check('drop-upper-inserts-before',
+        afterUp.indexOf(srcId) === afterUp.indexOf(tgtId) - 1,
+        'src@' + afterUp.indexOf(srcId) + ' tgt@' + afterUp.indexOf(tgtId));
+      s.dispatchEvent(dragEvent('dragend'));
+      /* 复原成 1,2,3,0,4 供后续断言使用 */
+      await noteStore.reorder([ids[1], ids[2], ids[3], ids[0], ids[4]]);
+      mount(root);
+      await wait(500);
+    }
   }
 
   /* 关键：手动顺序优先于时间。

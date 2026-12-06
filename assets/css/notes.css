@@ -34,20 +34,28 @@
 /* ── 主体滚动区 ── */
 .notes-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 2px 28px; }
 
-/* ── 便签墙：CSS 多列 masonry ──
-   为什么用 column-count 而不是 grid：便签高度随内容变化，
-   grid 会把同一行的高度拉齐，出现大片空白，失去「随手贴」的观感。
-   多列布局天然瀑布流，且不需要 JS 计算位置。
+/* ── 便签墙：JS 分列 masonry（列优先 + 最优断点） ──
+   为什么不用 CSS column-count 了：多列的「列高平衡」算法在插入一个元素时
+   会重排整面墙 —— 实测把一张卡插到中间，卡片跨列位移达 269px，7 列下更乱。
+   那样做不出「拖着便签移动时，周围便签平滑向外让位」的推开感，只会乱飞。
 
-   列数由 JS 通过内联变量 --note-cols 传入（4–7），不再用媒体查询写死：
-   用户要求列数可手动设置，媒体查询会覆盖用户选择。 */
-.notes-wall { column-count: var(--note-cols, 4); column-gap: 14px; }
-.notes-wall > * { break-inside: avoid; margin-bottom: 14px; }
-/* 小屏兜底：窗口太窄时 7 列会把卡片压成一条，用媒体查询封顶。
-   这是「物理上放不下」的降级，不是覆盖用户偏好。 */
-@media (max-width: 1279px) { .notes-wall { column-count: min(var(--note-cols, 4), 3); } }
-@media (max-width: 899px)  { .notes-wall { column-count: min(var(--note-cols, 4), 2); } }
-@media (max-width: 639px)  { .notes-wall { column-count: 1; } }
+   改成 JS 分列后，每列是一个独立 flex 容器，插入占位只影响本列，
+   推开动画才成立（探针 62：所有场景 crossed=0）。
+
+   代价：列数与断点要自己算（flex 不认 column-count 变量）。
+   断点用「列优先 + 动态规划最优断点」，实测参差与阅读顺序跟 column-count
+   完全一致（spread 0/0、110/110、727/727，列优先顺序全 true），
+   所以观感没有退化，只是多了可动画的自由度。 */
+.notes-wall { display: flex; align-items: flex-start; gap: 14px; }
+.notes-wall-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+
+/* 拖拽占位：被拖便签离开原位后留下的空档，以及「即将插到这里」的预览。
+   高度等于被拖卡片，所以占位出现/移动时推开的距离与卡片实际高度一致。 */
+.note-placeholder {
+  flex: 0 0 auto; border-radius: var(--r-md);
+  background: var(--accent-soft);
+  border: 1px dashed var(--accent-line);
+}
 
 /* ── 便签卡片 ── */
 .note-card {
@@ -114,9 +122,16 @@
    「点击」与「拖拽」，拖 3px 就变成拖拽会让便签点不开。
    代价是触屏不支持 —— 移动端本来也不适合拖便签墙，用 @media 降级。 */
 .note-card[draggable="true"], .note-row[draggable="true"] { cursor: grab; }
-.note-card.dragging, .note-row.dragging { opacity: .4; cursor: grabbing; }
-/* 落点提示：被拖到的目标左侧亮一条竖线，表示「会插在它后面」 */
-.note-card.drop-target { box-shadow: 0 0 0 2px var(--accent), 0 4px 16px rgba(0,0,0,.10); }
+/* 被拖的卡片：半透明并「抬起来」，表示它正跟着鼠标走。
+   不用 display:none —— 拖影要跟着指针，原件留着半透明才看得见来源。 */
+.note-card.dragging, .note-row.dragging {
+  opacity: .45; cursor: grabbing;
+  box-shadow: 0 10px 28px rgba(0,0,0,.16);
+  transform: scale(.98);
+}
+/* 落点提示：便签墙主要靠占位块表达落点，这里只给目标卡一圈淡描边做辅助；
+   列表没有占位块，靠左侧竖线表示「会插到它后面」。 */
+.note-card.drop-target { box-shadow: 0 0 0 1px var(--accent-line); }
 .note-row.drop-target { box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft); }
 /* 拖拽进行中：禁用卡片内文字选择，否则拖动时会误选中正文 */
 body.notes-dragging { user-select: none; }

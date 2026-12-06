@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- 探针 61：JS 分列 flex 布局能否稳定做出「推开感」 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/notes.css">
+<style>
+/* 候选实现：JS 分列的纵向 flex 列。每列独立堆叠，
+   插入占位只影响本列 —— 这是推开感成立的结构前提。 */
+.wall-flex { display: flex; gap: 14px; align-items: flex-start; }
+.wall-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.wall-ph { border-radius: var(--r-md); background: var(--accent-soft); }
+</style>
+</head>
+<body>
+<div id="host" style="padding:20px"></div>
+<pre id="out">start</pre>
+<script type="module" src="_probe61.js"></script>
+</body>
+</html>
