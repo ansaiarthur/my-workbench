@@ -6,9 +6,14 @@ import { fontProvider } from './lib/fontProvider.js';
 import { backupProvider } from './lib/backupProvider.js';
 import * as home from './views/home.js';
 import * as library from './views/library/index.js';
+import * as notes from './views/notes/index.js';
 
-const views = { home, library };
-const NAV = { home: ['首页', '暂未规划'], library: ['图书馆', '本地书库 · AI 可对话'] };
+const views = { home, library, notes };
+const NAV = {
+  home: ['首页', '暂未规划'],
+  library: ['图书馆', '本地书库 · AI 可对话'],
+  notes: ['随手记', '本地灵感便签 · 离线保存']
+};
 
 function route() {
   const key = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];

@@ -1,10 +1,13 @@
-# my-workbench · 我的工作台（图书馆模块）
+# my-workbench · 我的工作台
 
-个人自用的本地优先阅读工作台：左侧只有「首页（占位）」和「图书馆」，图书、标注、笔记、统计全部存在本机浏览器，AI 只在提问时联网。
+个人自用的本地优先工作台，两个**完全独立**的一级模块：
+
+- **图书馆**：EPUB 阅读 + 标注 + AI 对话 + 复习卡片 + AI 陪读。图书、标注、笔记、统计全部存在本机浏览器，AI 只在提问时联网。
+- **随手记**：本地灵感便签本，打开就写，不强制分类。数据与图书馆**完全隔离**（独立数据库、独立备份、独立搜索）。
 
 - 零依赖：原生 JS ESM + Node 静态服务，没有构建步骤，改完刷新即生效
 - EPUB 引擎：[foliate-js](https://github.com/johnfactotum/foliate-js)（MIT，已裁剪 TTS）
-- 当前阶段：书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计已点测；备份恢复与性能大文件指标见 `SELF-TEST.md`
+- 当前阶段：书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计 / 复习 / 陪读 / 随手记已点测；备份恢复与性能大文件指标见 `SELF-TEST.md`
 
 ## 快速开始
 
@@ -13,7 +16,10 @@ cd "E:/Own projects/个人工作台/my-workbench"
 node server.js            # 默认 http://127.0.0.1:8761
 ```
 
-浏览器打开 `http://127.0.0.1:8761/#/library`。
+浏览器打开：
+
+- `http://127.0.0.1:8761/#/library` — 图书馆
+- `http://127.0.0.1:8761/#/notes` — 随手记
 
 - **不能双击 `index.html` 用 `file://` 打开**：ES module、`fetch`、EPUB 解析都要求 http。
 - 默认 hash 是 `#/home`（占位页），直接开 `http://127.0.0.1:8761/` 会看到空首页。
@@ -27,24 +33,31 @@ my-workbench/
 ├── server.js                零依赖 Node：静态资源 + 本机令牌 + 唯一联网出口
 ├── index.html               外壳：侧栏 / 顶栏 / #view / 主题下拉 / 备份按钮 / token meta
 ├── assets/css/
-│   ├── main.css             15 套主题变量与工作台基础样式（勿手改）
-│   └── library.css          图书馆与阅读器样式
+│   ├── main.css             16 套主题变量与工作台基础样式（勿手改）
+│   ├── library.css          图书馆与阅读器样式
+│   └── notes.css            随手记样式（含主题感知的便签底色）
 ├── assets/js/
-│   ├── app.js               hash 路由（home/library）、主题、备份按钮、Ctrl K
-│   ├── lib/                 抽象层：storage / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
+│   ├── app.js               hash 路由（home/library/notes）、主题、备份按钮、Ctrl K
+│   ├── lib/                 抽象层：storage / noteStore / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
 │   ├── foliate/             上游 MIT 库（已删 tts.js、裁掉 view.js 的 initTTS）
-│   └── views/library/
-│       ├── index.js         模块入口：5 个 Tab + 全库搜索弹窗 + bus 事件
-│       ├── state.js         共享 state / bus / data 门面 / 主题同步 readerCSS / 标注缓存
-│       ├── shelf.js         书库：导入、去重、元数据、视图与筛选
-│       ├── reader.js        三栏阅读器：排版、标注、书签、搜索、快捷键、AI 面板交互
-│       ├── search.js        关键词索引与站内搜索（书内 / 全库）
-│       ├── ai.js            对话、技能、设置页
-│       └── stats.js         计时与统计图表
+│   ├── views/library/
+│   │   ├── index.js         模块入口：5 个 Tab + 全库搜索弹窗 + bus 事件
+│   │   ├── state.js         共享 state / bus / data 门面 / 主题同步 readerCSS / 标注缓存
+│   │   ├── shelf.js         书库：导入、去重、元数据、视图与筛选
+│   │   ├── reader.js        三栏阅读器：排版、标注、书签、搜索、快捷键、AI 面板交互
+│   │   ├── search.js        关键词索引与站内搜索（书内 / 全库）
+│   │   ├── ai.js            对话、技能、设置页
+│   │   ├── stats.js         计时与统计图表
+│   │   ├── review.js        复习页（书架 / 卡片列表 / 复习队列）
+│   │   ├── companionUI.js   陪读面板
+│   │   └── study/           纯函数层：scheduler / cardGen / cardManage / companion / chapterEnd / locate / anchor / quality
+│   └── views/notes/
+│       └── index.js         随手记：便签墙 / 列表 / 表单 / 设置（单文件，无子模块）
 ├── tools/
 │   ├── mock-llm.js          本地 mock 模型服务（测试连接 / SSE 流式 / 请求日志）
 │   ├── cdp-run.js           用 CDP 在真实时间下跑探针页
-│   ├── cdp-sb-shot.js       滚动条两态截图（滚动中 / 闲置后）
+│   ├── cdp-*-shot.js        各模块截图脚本（sb / review / folder / companion / goto / settings / shelf / cardlist / toc / width / panel / notes）
+│   ├── _gen-typeset-book.mjs 重建排版测试书
 │   └── probes/              开发期验证探针（_probe*.html/js，见 SELF-TEST.md）
 ├── assets/_long-book.epub   长章测试书（40 段单章）
 ├── assets/_test-book.epub   两章测试书

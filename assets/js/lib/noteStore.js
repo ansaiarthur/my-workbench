@@ -1,0 +1,242 @@
+/* 抽象层 ⑥：noteStore —— 随手记的存储门面
+   ────────────────────────────────────────────────────────────────
+   为什么单独一个文件而不是塞进 storage.js：
+   ① 规格要求随手记与图书馆「数据、界面、搜索互不打通」。放进同一个 DB，
+      storage.exportAll() 遍历 STORES 时会把便签一起导出，隔离就破了。
+      独立 DB 让「备份不含便签」成为结构保证，而不是靠每个调用点记得过滤。
+   ② 规格 5.1 要求 StorageAdapter 抽象层，将来打包桌面应用要换成原生文件系统。
+      独立 DB 正好就是「浏览器实现」的全部，替换时整个换掉，不碰图书馆。
+
+   业务代码只 import 这个文件，不出现 indexedDB 字样（沿用项目五层抽象约定）。
+   当前只有 IndexedDBAdapter 一种实现；FileSystemNativeAdapter 等打包时再补。 */
+
+const DB_NAME = 'my-workbench-notes';
+/* 独立 DB 从 1 开始，不受图书馆 v2 迁移历史影响 */
+const DB_VERSION = 1;
+const STORE = 'notes';
+
+let dbPromise = null;
+/* 与 storage.js 同款写缓存：写入立即可见，异步落盘。
+   为什么需要：自动保存是防抖触发的，用户在表单里连续输入后立刻关弹窗，
+   此时落盘可能还没回调；没有缓存的话列表会短暂显示旧内容。 */
+const cache = new Map();
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((ok, no) => {
+    const rq = indexedDB.open(DB_NAME, DB_VERSION);
+    rq.onupgradeneeded = () => {
+      const d = rq.result;
+      if (!d.objectStoreNames.contains(STORE)) {
+        const os = d.createObjectStore(STORE, { keyPath: 'id' });
+        /* updatedAt 索引用于「置顶在前、其余按更新时间倒序」；
+           pinned 单独建索引没有必要（条数少，内存排序更简单） */
+        os.createIndex('updatedAt', 'updatedAt');
+      }
+    };
+    rq.onsuccess = () => ok(rq.result);
+    rq.onerror = () => no(rq.error || new Error('note store open failed'));
+  });
+  return dbPromise;
+}
+
+/* 通用事务封装。注意：事务在同步代码返回后即自动提交，
+   所以 fn 内部绝不能有 await（项目踩过的坑，见交接文档 5.6）。 */
+function tx(mode, fn) {
+  return openDB().then(d => new Promise((ok, no) => {
+    const t = d.transaction(STORE, mode);
+    const os = t.objectStore(STORE);
+    let result;
+    try { result = fn(os); } catch (e) { no(e); return; }
+    t.oncomplete = () => ok(result && result.__rq ? result.__rq.result : result);
+    t.onerror = () => no(t.error);
+    t.onabort = () => no(t.error);
+  }));
+}
+
+/* 读超时：与 storage.js 同款。受限环境里 IDB 可能不回调，
+   超时后返回 null 让调用方决定重试，而不是把「没读到」当成「没有便签」。 */
+function withTimeout(promise, ms, fallback) {
+  return Promise.race([promise, new Promise(ok => setTimeout(() => ok(fallback), ms))]);
+}
+
+async function readAll() {
+  const run = () => tx('readonly', os => ({ __rq: os.getAll() }));
+  let rows = null;
+  try { rows = await withTimeout(run(), 1200, null); } catch { rows = null; }
+  if (rows === null) { try { rows = await withTimeout(run(), 2500, null); } catch { rows = null; } }
+  if (rows === null) rows = [];
+  /* 缓存覆盖磁盘：刚 saveNote 还没落盘的记录必须出现在列表里 */
+  const merged = new Map(rows.map(r => [r.id, r]));
+  for (const [id, v] of cache) merged.set(id, v);
+  return Array.from(merged.values());
+}
+
+/* ── 排序：置顶在前，其余按 updatedAt 倒序 ──
+   为什么放这里而不是让每个视图自己排：便签墙、列表、搜索结果是同一套顺序规则，
+   三处各写一遍迟早会出现「搜索里的顺序和墙上不一样」。 */
+function sortNotes(list) {
+  return list.slice().sort((a, b) => {
+    if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+}
+
+/* ── 数据规范化 ──
+   便签来自用户输入与 JSON 导入，字段可能缺失或类型不对。
+   在写入前统一收口，避免脏数据散落到渲染层（渲染层再兜底就晚了）。 */
+const COLORS = ['moss', 'sand', 'slate', 'plum', 'teal'];
+function normalizeNote(raw) {
+  const n = raw && typeof raw === 'object' ? raw : {};
+  const now = new Date().toISOString();
+  const tags = Array.isArray(n.tags)
+    ? Array.from(new Set(n.tags.map(t => String(t || '').trim()).filter(Boolean))).slice(0, 20)
+    : [];
+  return {
+    id: String(n.id || ''),
+    title: String(n.title || '').slice(0, 200),
+    content: String(n.content || ''),
+    color: COLORS.includes(n.color) ? n.color : COLORS[0],
+    tags,
+    pinned: n.pinned === true,
+    createdAt: typeof n.createdAt === 'string' && n.createdAt ? n.createdAt : now,
+    updatedAt: typeof n.updatedAt === 'string' && n.updatedAt ? n.updatedAt : now,
+    /* fileName 只在文件目录模式有意义；IndexedDB 模式留空字符串，保持模型形状一致 */
+    fileName: String(n.fileName || '')
+  };
+}
+
+/* ── 适配器：IndexedDB 实现 ──
+   接口形状按规格 5.1 设计，将来 FileSystemNativeAdapter 照这个签名实现即可，
+   上层 noteStore 与所有视图代码一行都不用改。 */
+const IndexedDBAdapter = {
+  name: 'idb',
+  label: '浏览器本地库',
+
+  async init() { await openDB(); return true; },
+
+  async listNotes() { return sortNotes(await readAll()); },
+
+  async getNote(id) {
+    if (cache.has(id)) return cache.get(id);
+    const run = () => tx('readonly', os => ({ __rq: os.get(id) }));
+    let r = null;
+    try { r = await withTimeout(run(), 1200, null); } catch { r = null; }
+    if (r === null) { try { r = await withTimeout(run(), 2500, null); } catch { r = null; } }
+    if (r) cache.set(r.id, r);
+    return r || null;
+  },
+
+  async saveNote(note) {
+    const rec = normalizeNote(note);
+    if (!rec.id) throw new Error('便签缺少 id');
+    cache.set(rec.id, rec);
+    await tx('readwrite', os => os.put(rec));
+    return rec;
+  },
+
+  async deleteNote(id) {
+    cache.delete(id);
+    await tx('readwrite', os => os.delete(id));
+    return true;
+  },
+
+  /* 存储概况：条数与占用。占用用 JSON 字节数估算而不是 navigator.storage.estimate()，
+     因为后者返回的是整个 origin 的总量，把图书馆的几十 MB 书籍也算进去，数字没有意义。 */
+  async info() {
+    const rows = await readAll();
+    let bytes = 0;
+    for (const r of rows) {
+      try { bytes += new TextEncoder().encode(JSON.stringify(r)).length; } catch {}
+    }
+    return {
+      adapter: 'idb',
+      label: this.label,
+      count: rows.length,
+      bytes,
+      /* IndexedDB 模式下位置不可选，设置页据此显示「不可更改」并说明原因 */
+      locationEditable: false,
+      location: '浏览器本地数据库（IndexedDB）'
+    };
+  },
+
+  /* 更换存储位置：IndexedDB 模式没有「位置」概念，明确拒绝而不是假装成功。
+     调用方（设置页）据此提示用户「当前模式不支持，打包桌面版后可用」。 */
+  async changeLocation() {
+    throw new Error('当前使用浏览器本地库，不支持更换存储位置');
+  }
+};
+
+/* 适配器注册表。将来加文件系统实现时往这里 push，并按环境能力选一个。
+   现在只有一个，选择逻辑就一行；保持这个形状是为了以后不用改上层。 */
+const ADAPTERS = [IndexedDBAdapter];
+let active = IndexedDBAdapter;
+
+/* ── 对外门面 ──
+   视图层只认这个对象，方法名与规格 5.1 的 StorageAdapter 接口一一对应。 */
+export const noteStore = {
+  COLORS,
+
+  async init() { await active.init(); return active.name; },
+
+  async listNotes() { return active.listNotes(); },
+
+  async getNote(id) { return active.getNote(id); },
+
+  async saveNote(note) { return active.saveNote(note); },
+
+  async deleteNote(id) { return active.deleteNote(id); },
+
+  async info() { return active.info(); },
+
+  async changeLocation(dirHandle) { return active.changeLocation(dirHandle); },
+
+  /* 导出：按规格 4.2-4 支持 Markdown 与 JSON 两种。
+     纯本地动作，只生成字符串交给调用方下载，不发起任何网络请求。 */
+  async exportAll(format = 'md') {
+    const rows = await active.listNotes();
+    if (format === 'json') {
+      return {
+        fileName: `随手记备份-${new Date().toISOString().slice(0, 10)}.json`,
+        mime: 'application/json;charset=utf-8',
+        content: JSON.stringify({ __app: 'my-workbench-notes', version: 1, exportedAt: new Date().toISOString(), notes: rows }, null, 2)
+      };
+    }
+    /* Markdown 导出：一条便签一个二级标题段，便于丢进任何笔记软件 */
+    const parts = rows.map(n => {
+      const head = n.title ? `## ${n.title}` : '## （无标题）';
+      const meta = [
+        `创建：${n.createdAt}`,
+        `更新：${n.updatedAt}`,
+        n.tags.length ? `标签：${n.tags.map(t => '#' + t).join(' ')}` : '',
+        n.pinned ? '置顶：是' : ''
+      ].filter(Boolean).join('　·　');
+      return `${head}\n\n> ${meta}\n\n${n.content}\n`;
+    });
+    return {
+      fileName: `随手记备份-${new Date().toISOString().slice(0, 10)}.md`,
+      mime: 'text/markdown;charset=utf-8',
+      content: parts.join('\n---\n\n') || '（还没有便签）\n'
+    };
+  },
+
+  /* 导入 JSON 备份：给「换机器」留的入口。
+     逐条 saveNote 而不是批量写，是为了复用 normalizeNote 的字段收口；
+     条数在千级以内，逐条写不会有性能问题。 */
+  async importJSON(text) {
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('不是有效的 JSON 文件'); }
+    if (!data || data.__app !== 'my-workbench-notes' || !Array.isArray(data.notes)) {
+      throw new Error('不是随手记的备份文件');
+    }
+    let n = 0;
+    for (const raw of data.notes) {
+      const rec = normalizeNote(raw);
+      /* 没有 id 的脏记录跳过：给它编一个 id 只会制造无法追溯的幽灵便签 */
+      if (!rec.id) continue;
+      await active.saveNote(rec);
+      n++;
+    }
+    return n;
+  }
+};
