@@ -39,10 +39,19 @@ export function hlColor(key) {
   return withAlpha(cssVar(v), isDark(currentTheme()) ? 0.30 : 0.42);
 }
 /* 书页样式：默认「尊重原书」，本项目的排版只作兜底。
-   实现原理是 CSS 层叠而不是 JS 判断——书里几乎总用类选择器（.calibre2 { text-indent:2em }），
+   实现原理是 CSS 层叠而不是 JS 判断——书里几乎都用类选择器（.calibre2 { text-indent:2em }），
    特异性高于本文件的元素选择器（p { ... }），所以只要我们不写 !important，书自然赢；
    书没声明该属性时，我们的普通声明才生效，正好就是「兜底」语义。
    用户打开「强制我的排版」后才加 !important 反向压过书。
+
+   【字体是唯一的例外，始终强制】
+   字号/行距/缩进/段距可以「书优先」，因为它们属于书的版式设计；
+   但字体是用户在设置面板里主动挑的——选了没反应，那不是「尊重原书」，那是功能坏了。
+   实测：书里只要写了 .calibre2 { font-family: 某字体 }，我们的 body 规则就被类选择器压过，
+   切「等宽」正文纹丝不动。所以 font-family 一律 !important，并且要覆盖到正文常见容器上，
+   只写在 body 上不够（书的类规则会盖住继承值）。SageRead 的默认值也是这个取舍：
+   overrideLayout:false 但 overrideFont:true。
+   代码块保留等宽——那是语义，不是排版偏好。
 
    为什么背景/文字色始终 !important：项目有 15 套主题，书普遍硬编码白底黑字，
    不强制的话深色主题下会闪出一整页白纸。这属于主题契约，不是排版偏好。 */
@@ -50,6 +59,7 @@ export function readerCSS() {
   const L = state.layout;
   /* 强制档：用户显式要求「我的排版优先」时才加 important */
   const F = L.overrideLayout ? ' !important' : '';
+  const font = fontProvider.css(L.font);
   return `
     @namespace epub "http://www.idpf.org/2007/ops";
     html { color-scheme: ${isDark(currentTheme()) ? 'dark' : 'light'}; }
@@ -58,7 +68,11 @@ export function readerCSS() {
        em 相对父级计算，基准放 body 会被书的 body 规则顶掉，滑块就失灵了。
        放 html 后书里的相对字号链仍按原比例缩放，只是整体随滑块变化。 */
     html { font-size: ${L.fs}px${F}; }
-    body { font-family: ${fontProvider.css(L.font)}${F}; font-size: ${L.fs}px${F}; line-height: ${L.lh}${F}; }
+    body { font-size: ${L.fs}px${F}; line-height: ${L.lh}${F}; }
+    /* 字体强制：正文常见容器全覆盖，否则书的类规则会盖住继承来的字体 */
+    body, p, li, dd, dt, blockquote, td, th, figcaption, section, article,
+    div:not(:has(pre)) { font-family: ${font} !important; }
+    pre, code, kbd, samp, tt { font-family: ${fontProvider.css('mono')} !important; }
     /* 段落：书没写才用这里的行距/缩进/段距。缩进按中文排版惯例默认 2 字，
        但书自己声明了 text-indent 时（含 0）一律以书为准。 */
     p, li, dd, blockquote {

@@ -59,14 +59,17 @@ for (let i = 1; i <= 6; i++) {
 
 /* 关键：三级嵌套，且子项挂在父项内部 —— 真实书的 NCX 就是这种形状。
    如果渲染时把「先列所有父项、再列所有子项」，顺序就会错成
-   前言 → 第一部分 → 第二部分 → 第1章 → 1.1 → 1.2 */
+   前言 → 第一部分 → 第二部分 → 第1章 → 1.1 → 1.2
+   1.2 故意用超长标题：《漫步华尔街》里「技术分析与基本面分析的本质区别」这类
+   子标题在 240px 左栏里必然被截断，用它验证悬停能否看到全文。 */
+const LONG_LABEL = '1.2 技术分析与基本面分析的本质区别以及图表能告诉我们什么';
 add('toc.ncx', '<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
   + '<head><meta name="dtb:depth" content="3"/></head><docTitle><text>排版测试书</text></docTitle><navMap>'
   + '<navPoint id="n1" playOrder="1"><navLabel><text>前言</text></navLabel><content src="text/part001.html"/></navPoint>'
   + '<navPoint id="n2" playOrder="2"><navLabel><text>第一部分 基础</text></navLabel><content src="text/part002.html"/>'
   + '<navPoint id="n3" playOrder="3"><navLabel><text>第1章 入门</text></navLabel><content src="text/part003.html"/>'
   + '<navPoint id="n4" playOrder="4"><navLabel><text>1.1 小节甲</text></navLabel><content src="text/part004.html"/></navPoint>'
-  + '<navPoint id="n5" playOrder="5"><navLabel><text>1.2 小节乙</text></navLabel><content src="text/part005.html"/></navPoint>'
+  + `<navPoint id="n5" playOrder="5"><navLabel><text>${LONG_LABEL}</text></navLabel><content src="text/part005.html"/></navPoint>`
   + '</navPoint></navPoint>'
   + '<navPoint id="n6" playOrder="6"><navLabel><text>第二部分 进阶</text></navLabel><content src="text/part006.html"/></navPoint>'
   + '</navMap></ncx>');

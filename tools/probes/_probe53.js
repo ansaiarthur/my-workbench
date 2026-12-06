@@ -78,7 +78,9 @@ try {
   check('toc-order-2', flat[1]?.label === '第一部分 基础', flat[1]?.label);
   check('toc-order-3', flat[2]?.label === '第1章 入门', flat[2]?.label);
   check('toc-order-4', flat[3]?.label === '1.1 小节甲', flat[3]?.label);
-  check('toc-order-5', flat[4]?.label === '1.2 小节乙', flat[4]?.label);
+  /* 测试书里 1.2 用的是超长标题（仿真实书的长小节名），断言按前缀匹配即可 —— 
+     标题全文由 probe55 专门验证（截断 + title 完整） */
+  check('toc-order-5', /^1\.2 /.test(flat[4]?.label || ''), flat[4]?.label);
   check('toc-order-6', flat[5]?.label === '第二部分 进阶', flat[5]?.label);
   check('toc-depth-1', flat[2]?.depth === 1, flat[2]?.depth);
   check('toc-depth-2', flat[3]?.depth === 2, flat[3]?.depth);
@@ -94,7 +96,7 @@ try {
   check('render-order-2', rendered[1] === '第一部分 基础', rendered[1]);
   check('render-order-3', rendered[2] === '第1章 入门', rendered[2]);
   check('render-order-4', rendered[3] === '1.1 小节甲', rendered[3]);
-  check('render-order-5', rendered[4] === '1.2 小节乙', rendered[4]);
+  check('render-order-5', /^1\.2 /.test(rendered[4] || ''), rendered[4]);
   check('render-order-6', rendered[5] === '第二部分 进阶', rendered[5]);
 
   /* 缩进层级：depth 越大 padding-left 越大 */

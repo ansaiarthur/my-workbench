@@ -439,14 +439,28 @@ function expandTocAncestors(items, targetKey, depth = 0, path = []) {
   return false;
 }
 
+/* 自动展开只在「当前章节变了」时做一次。
+   为什么必须记住上一次：renderLeftBody 会被折叠点击、窗口变化、relocate 反复调用，
+   如果每次都按当前章展开祖先，用户手动收起的父章节会被立刻顶回来——
+   表现为「正在读这个子章节时，它的父章节收不起来」。
+   用户明确反馈过这个问题，所以折叠权必须高于自动定位，只在换章时让路一次。 */
+let lastAutoExpandKey = null;
+
 async function renderLeftBody() {
   const el = $('#leftBody'); if (!el) return;
   if (state.leftTab === 'toc') {
     const toc = state.view?.book?.toc || [];
     /* 换书时清掉折叠状态：上一本的 id 在新书里没有意义，留着会让新书莫名少几行 */
-    if (tocBookId !== state.bookId) { tocCollapsed.clear(); tocBookId = state.bookId; }
+    if (tocBookId !== state.bookId) {
+      tocCollapsed.clear(); tocBookId = state.bookId; lastAutoExpandKey = null;
+    }
     const activeKey = activeTocKey();
-    if (activeKey) expandTocAncestors(toc, activeKey);
+    /* 只在当前章变化时自动展开祖先 + 滚动定位；重复渲染不打扰用户的折叠状态 */
+    const shouldAutoReveal = !!activeKey && activeKey !== lastAutoExpandKey;
+    if (shouldAutoReveal) {
+      expandTocAncestors(toc, activeKey);
+      lastAutoExpandKey = activeKey;
+    }
     const rows = flattenToc(toc);
     let n = 0;
     el.innerHTML = rows.length ? rows.map(({ item, depth, key, hasKids, collapsed }) => {
@@ -456,12 +470,17 @@ async function renderLeftBody() {
       const caret = hasKids
         ? `<span class="toc-caret${collapsed ? '' : ' open'}" data-act="toc-fold" data-key="${esc(key)}">▶</span>`
         : '<span class="toc-caret ghost"></span>';
+      const label = item.label || '未命名章节';
+      /* title 用原生提示而不是自绘浮层：左栏是 overflow:auto 的滚动容器，
+         自绘浮层会被裁掉；原生提示不受裁剪影响，也不需要额外 JS。 */
       return `<div class="toc-item${isActive ? ' on' : ''}" data-act="chapter" data-href="${esc(item.href || '')}"
-        data-label="${esc(item.label || '')}" data-key="${esc(key)}" style="padding-left:${6 + depth * 14}px">
-        ${caret}<span class="toc-n">${n}</span><span class="toc-label">${esc(item.label || '未命名章节')}</span></div>`;
+        data-label="${esc(item.label || '')}" data-key="${esc(key)}" title="${esc(label)}"
+        style="padding-left:${6 + depth * 14}px">
+        ${caret}<span class="toc-n">${n}</span><span class="toc-label">${esc(label)}</span></div>`;
     }).join('') : '<div class="empty">这本书没有目录</div>';
-    /* 当前章滚到可视区中部：长目录里进书时能立刻看到自己在哪 */
-    if (activeKey) {
+    /* 当前章滚到可视区中部：长目录里进书时能立刻看到自己在哪。
+       同样只在换章时滚，否则每次折叠重绘都会把列表跳回去。 */
+    if (shouldAutoReveal) {
       const cur = el.querySelector('.toc-item.on');
       if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'center' });
     }
