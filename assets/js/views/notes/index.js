@@ -277,7 +277,10 @@ function layoutWall() {
   const gap = 14;
   const cols = effectiveColumns(view.columns, wall.clientWidth);
   const heights = cards.map(c => c.getBoundingClientRect().height);
-  const segs = columnBreaks(heights, Math.min(cols, cards.length), gap);
+  /* 列数用 cols 而不是 min(cols, cards.length)：
+     卡片比列少时也要建满列，否则 flex 会把每张卡拉宽
+     （1 条便签占满整行，而 column-count 下它只占 1/4 宽）。 */
+  const segs = columnBreaks(heights, cols, gap);
 
   /* 建列容器并搬卡片。先清空再插：卡片节点已存在，appendChild 是移动不是复制，
      所以不会丢事件监听（监听是委托在 root 上的，本来也不受影响）。 */

@@ -18,8 +18,8 @@
    即第 k 列装 [start, end) 区间，因此阅读顺序天然保持。 */
 export function columnBreaks(heights, columns, gap = 14) {
   const n = heights.length;
-  const C = Math.max(1, Math.min(Math.round(columns) || 1, n || 1));
-  if (!n) return [];
+  const C = Math.max(1, Math.round(columns) || 1);
+  if (!n) return Array.from({ length: C }, () => ({ start: 0, end: 0 }));
 
   /* 前缀和：区间 [j,i) 的列高 = 高度和 + 间隔和，O(1) 求得 */
   const pre = new Array(n + 1).fill(0);
@@ -27,11 +27,16 @@ export function columnBreaks(heights, columns, gap = 14) {
   const spanH = (j, i) => (pre[i] - pre[j]) + gap * Math.max(0, i - j - 1);
 
   /* f[i] = 用当前列数装下前 i 张时，最高的那列的最小高度
-     逐列推进，同时记下每列从哪开始（back[c][i]），最后回溯出断点。 */
+     逐列推进，同时记下每列从哪开始（back[c][i]），最后回溯出断点。
+
+     层数取 min(C, n)：列比卡片多时，多出来的层永远只能装 0 张，
+     推进它们不会改善任何东西，反而会让回溯从空层开始、直接 break
+     导致一张卡都分配不出去（真实踩过）。空列在最后补。 */
+  const L = Math.max(1, Math.min(C, n));
   let f = new Array(n + 1).fill(Infinity);
   f[0] = 0;
   const back = [];
-  for (let c = 1; c <= C; c++) {
+  for (let c = 1; c <= L; c++) {
     const nf = new Array(n + 1).fill(Infinity);
     const bk = new Array(n + 1).fill(-1);
     for (let i = 1; i <= n; i++) {
@@ -46,19 +51,20 @@ export function columnBreaks(heights, columns, gap = 14) {
     back.push(bk);
   }
 
-  /* 回溯。某些列可能装 0 张（卡片比列数少），此时区间为空，渲染层跳过即可。 */
+  /* 回溯：从最后一层（装完全部卡片）往回走 */
   const out = [];
   let i = n;
-  for (let c = C; c >= 1; c--) {
+  for (let c = L; c >= 1; c--) {
     const j = back[c - 1][i];
-    if (j < 0) { i = 0; break; }
+    if (j < 0) break;
     out.push({ start: j, end: i });
     i = j;
   }
   out.reverse();
 
-  /* 回溯可能没覆盖全部列（提前到 0），补齐空列保持列宽稳定 */
-  while (out.length < C) out.unshift({ start: 0, end: 0 });
+  /* 补齐到 C 列，且空列补在**右侧**（push 不是 unshift）：
+     column-count 的行为是内容靠左、空列留白在右。补到左边会把卡片挤到右半边。 */
+  while (out.length < C) out.push({ start: n, end: n });
   return out;
 }
 

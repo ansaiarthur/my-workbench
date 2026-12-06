@@ -14,7 +14,11 @@ const ok = (name, cond, extra) => {
 };
 
 /* ── 基本形状 ── */
-eq('empty', columnBreaks([], 4), []);
+/* 没有卡片时仍返回请求的列数（全空）：渲染层靠它维持列宽，
+   否则空墙上 flex 会塌成 1 列。 */
+eq('empty', columnBreaks([], 4), [
+  { start: 0, end: 0 }, { start: 0, end: 0 }, { start: 0, end: 0 }, { start: 0, end: 0 }
+]);
 eq('single', columnBreaks([100], 4).filter(b => b.end > b.start).length, 1);
 ok('single-covers', columnBreaks([100], 4).some(b => b.start === 0 && b.end === 1));
 
@@ -31,8 +35,9 @@ for (const n of [1, 2, 3, 5, 7, 12, 30]) {
     const h = Array.from({ length: n }, (_, i) => 40 + (i * 37) % 120);
     const b = columnBreaks(h, c);
     ok(`coverage n=${n} c=${c}`, coverage(b, n), JSON.stringify(b));
-    /* 列数是上限：卡片不够时少建列，与 column-count 的行为一致 */
-    ok(`colcount n=${n} c=${c}`, b.length === Math.min(c, n), b.length);
+    /* 列数始终等于请求值：卡片不够时也保留空列，
+       否则 flex 列变少会把每张卡拉宽（column-count 不会） */
+    ok(`colcount n=${n} c=${c}`, b.length === c, b.length);
   }
 }
 
@@ -92,6 +97,22 @@ for (const n of [12, 24, 60]) {
   /* 真正的检查：区间本身连续，且按列顺序首尾相接 —— 等价于列优先阅读 */
   ok('column-major', coverage(b, 24) && b.every(s => s.end >= s.start), JSON.stringify(b));
 }
+
+/* ── 空列必须在右侧（内容靠左） ──
+   column-count 的行为是卡片从左往右排、空列留白在右。
+   补到左边会把唯一的卡片挤到右半边（真实踩过）。 */
+{
+  const b = columnBreaks([100], 4);
+  eq('single-card-col-count', b.length, 4);
+  eq('single-card-first-col', { start: b[0].start, end: b[0].end }, { start: 0, end: 1 });
+  ok('single-card-rest-empty', b.slice(1).every(s => s.end === s.start), JSON.stringify(b));
+}
+{
+  const b = columnBreaks([80, 90], 5);
+  ok('two-cards-fill-left', b[0].end === 1 && b[1].end === 2, JSON.stringify(b));
+  ok('two-cards-right-empty', b.slice(2).every(s => s.end === s.start), JSON.stringify(b));
+}
+eq('empty-heights-keeps-cols', columnBreaks([], 4).length, 4);
 
 /* ── distribute ── */
 {

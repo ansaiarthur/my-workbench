@@ -237,7 +237,34 @@ try {
     return live[0].start === 0 && live[live.length - 1].end === 5;
   })());
 
-  /* ── ⑨ 列表视图不受影响（仍用行布局） ── */
+  /* ── ⑨ 卡片少于列数时仍要建满列 ──
+     这条是从真实浏览器实测发现的：只有 1 条便签时，若按 min(列数, 卡片数)
+     建列，flex 会把这一张拉满整行，而 column-count 下它只占 1/4 宽。
+     探针里造 12 条便签永远测不到这个边界，必须单独清空再验。 */
+  {
+    for (const n of await noteStore.listNotes()) await noteStore.deleteNote(n.id);
+    await noteStore.saveNote({
+      id: 'p63-solo', title: '唯一一条', content: '只有一条便签时不该占满整行。',
+      color: 'moss', tags: [], pinned: false, order: 0,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), fileName: ''
+    });
+    mount(root);
+    await wait(700);
+    const soloCols = colEls().length;
+    /* 期望值取自当前设置（前面测过改列数，这里要跟随而不是写死 4） */
+    const wantCols = settings.get().notes.wallColumns;
+    const soloCard = $('.note-card');
+    const wallW = wall().clientWidth;
+    const cardW = soloCard ? Math.round(soloCard.getBoundingClientRect().width) : 0;
+    log('SOLO cols=' + soloCols + ' want=' + wantCols + ' cardW=' + cardW + ' wallW=' + Math.round(wallW));
+    check('solo-keeps-all-columns', soloCols === wantCols, soloCols + ' vs ' + wantCols);
+    /* 卡片宽度应约为墙宽的 1/4（允许间隔与取整误差），绝不能接近整行 */
+    check('solo-card-not-full-width', cardW > 0 && cardW < wallW * 0.45,
+      'cardW=' + cardW + ' wallW=' + Math.round(wallW));
+    check('solo-card-visible', !!soloCard && getComputedStyle(soloCard).display !== 'none');
+  }
+
+  /* ── ⑩ 列表视图不受影响（仍用行布局） ── */
   $$('[data-act="notes-mode"]').find(b => b.dataset.v === 'list')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   await wait(400);
   check('list-view-works', $$('.note-row').length > 0, $$('.note-row').length);
