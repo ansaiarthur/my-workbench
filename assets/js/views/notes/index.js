@@ -11,6 +11,7 @@
    —— 沿用项目既有约定「模块内切换不用 hash」。 */
 import { $, $$, esc, toast, modal, closeModal, download, confirmBox, uid } from '../../lib/ui.js';
 import { noteStore } from '../../lib/noteStore.js';
+import { settings } from '../../lib/settings.js';
 
 export const meta = { key: 'notes', title: '随手记', sub: '本地灵感便签 · 离线保存' };
 
@@ -21,10 +22,18 @@ const view = {
   mode: 'wall',        // wall | list
   keyword: '',
   tag: '',             // 空 = 全部
-  notes: [],
+  notes: [],           // 主列表（已排除回收站）
+  trash: [],           // 回收站
   ready: false,
-  loading: false
+  loading: false,
+  columns: 4,          // 便签墙列数 4–7，来自 settings.notes.wallColumns
+  /* 拖拽状态：从哪张卡开始拖。放模块内而不是 DOM dataset，
+     因为 pointermove 期间需要跨元素读它。 */
+  dragId: null,
+  dragging: false
 };
+/* 列数面板是否展开（墙按钮二次点击） */
+let colPanelOpen = false;
 let root = null;
 let bound = false;
 /* 搜索防抖：每敲一个字都全量过滤在千条内没问题，但重绘 DOM 会卡输入 */
@@ -33,7 +42,11 @@ let searchTimer = null;
 let saveTimer = null;
 /* 当前编辑中的便签草稿；null 表示表单未打开 */
 let draft = null;
-/* 草稿对应的原始记录，用于「取消」时判断是否新建（新建取消要删掉半成品） */
+/* 本次表单是「新建」还是「编辑已有」。
+   必须在打开表单时定下、整个会话内不再变——它描述的是「这次编辑的性质」，
+   而不是「有没有落盘过」。自动保存会落盘，但取消时仍然要把新建的那条删掉
+   （用户要求「取消 = 丢弃本次编辑」保持不变）。
+   早先的写法是在 persistDraft 里把它置 false，导致自动保存后取消删不掉半成品。 */
 let draftIsNew = false;
 
 /* ── 颜色板 ──
@@ -121,7 +134,10 @@ export function mount(el) {
 async function loadNotes() {
   view.loading = true;
   try {
-    view.notes = await noteStore.listNotes();
+    const all = await noteStore.listNotes();
+    /* 主列表与回收站分开：回收站的便签不参与主列表排序与计数 */
+    view.notes = noteStore.filterRecycled(all);
+    view.trash = noteStore.filterTrash(all);
     view.ready = true;
   } catch (e) {
     view.ready = true;
@@ -138,6 +154,10 @@ async function loadNotes() {
 /* 外壳只在首次挂载时建一次，后续只重绘 body —— 否则每次输入搜索词都重建搜索框，焦点会丢 */
 function render() {
   if (!root) return;
+  /* 列数从设置读：用户改过要记住，切走再回来还是那个列数 */
+  view.columns = clampColumns(settings.get().notes?.wallColumns);
+  view.mode = settings.get().notes?.viewMode === 'list' ? 'list' : 'wall';
+
   root.innerHTML = `
     <div class="notes-page">
       <div class="notes-head">
@@ -149,7 +169,7 @@ function render() {
           <input id="notesSearch" class="inp notes-search" placeholder="搜索便签…" value="${esc(view.keyword)}">
           <button class="btn primary" data-act="notes-new">＋ 写便签</button>
           <div class="seg notes-viewseg">
-            <button data-act="notes-mode" data-v="wall" class="${view.mode === 'wall' ? 'on' : ''}" title="便签墙">▦</button>
+            <button data-act="notes-mode" data-v="wall" class="${view.mode === 'wall' ? 'on' : ''}" title="便签墙（再点一次调整列数）">▦</button>
             <button data-act="notes-mode" data-v="list" class="${view.mode === 'list' ? 'on' : ''}" title="列表">☰</button>
           </div>
         </div>
@@ -175,6 +195,7 @@ function renderFilter() {
     <div class="notes-chips">
       <button class="chip ${!view.tag ? 'on' : ''}" data-act="notes-tag" data-v="">全部 ${total}</button>
       ${tags.map(t => `<button class="chip ${view.tag === t ? 'on' : ''}" data-act="notes-tag" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}
+      ${view.trash.length ? `<button class="chip chip-trash ${view.tag === noteStore.RECYCLE_TAG ? 'on' : ''}" data-act="notes-tag" data-v="${esc(noteStore.RECYCLE_TAG)}" title="查看回收站">🗑 ${esc(noteStore.RECYCLE_TAG)} ${view.trash.length}</button>` : ''}
     </div>
     <button class="notes-loc" data-act="notes-settings" id="notesLoc">存储位置：<b>浏览器本地库</b> ›</button>`;
   /* 存储位置异步补真实值，不阻塞首屏 */
@@ -188,15 +209,37 @@ function renderBody() {
   const el = $('#notesBody');
   if (!el) return;
   if (view.loading && !view.ready) { el.innerHTML = '<div class="notes-empty">正在读取便签…</div>'; return; }
-  const list = visibleNotes();
-  if (!view.notes.length) { el.innerHTML = emptyState(); return; }
+  /* 回收站视图：点 #已回收 胶囊时展示回收站，不显示回收站投放区（避免自己拖自己） */
+  const inTrashView = view.tag === noteStore.RECYCLE_TAG;
+  const list = inTrashView ? view.trash : visibleNotes();
+
+  if (!inTrashView && !view.notes.length) { el.innerHTML = emptyState() + trashZoneHTML(); bindDragHandlers(); return; }
   if (!list.length) {
-    el.innerHTML = `<div class="notes-empty">没有匹配的便签${view.keyword ? `（关键词「${esc(view.keyword)}」）` : ''}</div>`;
+    const msg = inTrashView ? '回收站是空的' : `没有匹配的便签${view.keyword ? `（关键词「${esc(view.keyword)}」）` : ''}`;
+    el.innerHTML = `<div class="notes-empty">${msg}</div>` + (inTrashView ? '' : trashZoneHTML());
+    bindDragHandlers();
     return;
   }
-  el.innerHTML = view.mode === 'wall'
-    ? `<div class="notes-wall">${list.map(cardHTML).join('')}</div>`
-    : `<div class="notes-list">${list.map(listRowHTML).join('')}</div>`;
+
+  /* 列数用内联 CSS 变量传给样式，避免为 4/5/6/7 各写一套 class */
+  const wallStyle = `--note-cols:${view.columns}`;
+  const bodyHTML = inTrashView
+    ? `<div class="notes-list">${list.map(listRowHTML).join('')}</div>
+       <div class="trash-actions"><button class="btn sm danger" data-act="notes-purge-all">清空回收站（${view.trash.length}）</button></div>`
+    : view.mode === 'wall'
+      ? `<div class="notes-wall" id="notesWall" style="${wallStyle}">${list.map(cardHTML).join('')}</div>`
+      : `<div class="notes-list" id="notesList">${list.map(listRowHTML).join('')}</div>`;
+
+  el.innerHTML = bodyHTML + (inTrashView ? '' : trashZoneHTML());
+  bindDragHandlers();
+}
+
+/* 回收站投放区：墙/列表最下边。拖到上面即回收（用户要求 4）。 */
+function trashZoneHTML() {
+  return `<div class="trash-zone" id="trashZone" data-drop="trash">
+    <span class="trash-zone-icon">🗑</span>
+    <span class="trash-zone-text">拖便签到此处回收${view.trash.length ? `（已有 ${view.trash.length} 条）` : ''}</span>
+  </div>`;
 }
 
 function emptyState() {
@@ -231,18 +274,23 @@ function cardHTML(n) {
 }
 
 function listRowHTML(n) {
-  return `<div class="note-row" data-id="${esc(n.id)}" data-color="${esc(n.color)}">
-    <div class="note-row-main" data-act="notes-open">
+  /* 回收站里的行给「恢复 / 彻底删除」而不是「置顶 / 编辑 / 删除」：
+     在回收站里还能编辑、还能置顶是没意义的，只会让人误以为它还在主列表。 */
+  const inTrash = noteStore.isRecycled(n);
+  const ops = inTrash
+    ? `<button class="note-op" data-act="notes-restore" title="恢复到便签墙">恢复</button>
+       <button class="note-op danger" data-act="notes-purge" title="彻底删除">彻底删除</button>`
+    : `<button class="note-op" data-act="notes-pin">${n.pinned ? '取消置顶' : '置顶'}</button>
+       <button class="note-op" data-act="notes-edit">编辑</button>
+       <button class="note-op danger" data-act="notes-del">删除</button>`;
+  return `<div class="note-row${inTrash ? ' in-trash' : ''}" data-id="${esc(n.id)}" data-color="${esc(n.color)}">
+    <div class="note-row-main" data-act="${inTrash ? '' : 'notes-open'}">
       <div class="note-row-title">${n.pinned ? '📌 ' : ''}${esc(n.title || '（无标题）')}</div>
       <div class="note-row-preview">${esc((n.content || '').replace(/\s+/g, ' ').slice(0, 120))}</div>
     </div>
     <div class="note-row-side">
-      <span class="note-time" title="${esc(absTime(n.updatedAt))}">${esc(relTime(n.updatedAt))}</span>
-      <div class="note-row-ops">
-        <button class="note-op" data-act="notes-pin">${n.pinned ? '取消置顶' : '置顶'}</button>
-        <button class="note-op" data-act="notes-edit">编辑</button>
-        <button class="note-op danger" data-act="notes-del">删除</button>
-      </div>
+      <span class="note-time" title="${esc(absTime(n.updatedAt))}">${inTrash ? '回收于 ' + esc(relTime(n.recycledAt)) : esc(relTime(n.updatedAt))}</span>
+      <div class="note-row-ops">${ops}</div>
     </div>
   </div>`;
 }
@@ -256,13 +304,239 @@ function onClick(e) {
   const id = card?.dataset.id;
 
   if (act === 'notes-new') { openForm(null); return; }
-  if (act === 'notes-mode') { view.mode = t.dataset.v; render(); return; }
+  if (act === 'notes-mode') {
+    const want = t.dataset.v;
+    /* 用户要求 1：已在便签墙时再点一次墙按钮 → 弹列数设置；否则切视图。
+       注意「当前是列表时点墙按钮」只切换，不弹面板 —— 用户明确说了这个顺序。 */
+    if (want === 'wall' && view.mode === 'wall') { toggleColumnPanel(t); return; }
+    view.mode = want;
+    settings.save({ notes: { ...(settings.get().notes || {}), viewMode: want } });
+    colPanelOpen = false;
+    render();
+    return;
+  }
+  if (act === 'notes-cols') { setColumns(+t.dataset.v); return; }
   if (act === 'notes-tag') { view.tag = t.dataset.v || ''; renderFilter(); renderBody(); return; }
   if (act === 'notes-settings') { openSettings(); return; }
   if (act === 'notes-open') { if (id) openForm(id); return; }
   if (act === 'notes-edit') { e.stopPropagation(); if (id) openForm(id); return; }
   if (act === 'notes-pin') { e.stopPropagation(); if (id) void togglePin(id); return; }
   if (act === 'notes-del') { e.stopPropagation(); if (id) void delNote(id); return; }
+  /* 回收站里的操作 */
+  if (act === 'notes-restore') { e.stopPropagation(); if (id) void restoreNote(id); return; }
+  if (act === 'notes-purge') { e.stopPropagation(); if (id) void purgeNote(id); return; }
+  if (act === 'notes-purge-all') { void purgeAll(); return; }
+}
+
+/* ── 列数设置面板（用户要求 1） ──
+   定位：挂在墙按钮下方。不用 modal，因为要求「在按钮下方弹出一个小窗口」，
+   而且要能边点边看效果。点别处关闭。 */
+function toggleColumnPanel(anchor) {
+  if (colPanelOpen) { closeColumnPanel(); return; }
+  colPanelOpen = true;
+  const r = anchor.getBoundingClientRect();
+  const wrap = document.createElement('div');
+  wrap.className = 'col-panel';
+  wrap.id = 'colPanel';
+  wrap.innerHTML = `
+    <div class="col-panel-title">便签墙列数</div>
+    <div class="col-panel-grid">
+      ${[4, 5, 6, 7].map(n => `<button class="col-opt ${view.columns === n ? 'on' : ''}" data-act="notes-cols" data-v="${n}">
+        <span class="col-opt-preview" style="--p:${n}">${'<i></i>'.repeat(n)}</span>
+        <span class="col-opt-num">${n} 列</span>
+      </button>`).join('')}
+    </div>`;
+  document.body.appendChild(wrap);
+  /* 面板挂在 body 上（要贴按钮下方、不能被 .notes-page 的 overflow 裁掉），
+     所以它的点击不会冒泡到 root 上的 onClick —— 必须单独绑。
+     这是本轮踩到的真 bug：面板显示正常但点列数完全没反应。 */
+  wrap.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-act="notes-cols"]');
+    if (b) setColumns(+b.dataset.v);
+  });
+  /* 贴按钮下方右对齐；靠近右边缘时向左展开，避免溢出屏幕 */
+  const w = 210;
+  const left = Math.min(window.innerWidth - w - 12, Math.max(12, r.right - w));
+  wrap.style.left = left + 'px';
+  wrap.style.top = (r.bottom + 6) + 'px';
+
+  /* 点别处关闭。用 setTimeout 避开当前这次点击 */
+  setTimeout(() => {
+    const off = ev => {
+      if (!wrap.contains(ev.target) && !anchor.contains(ev.target)) {
+        closeColumnPanel();
+        document.removeEventListener('click', off, true);
+      }
+    };
+    document.addEventListener('click', off, true);
+    wrap.__off = off;
+  }, 0);
+}
+function closeColumnPanel() {
+  const w = $('#colPanel');
+  if (w) { if (w.__off) document.removeEventListener('click', w.__off, true); w.remove(); }
+  colPanelOpen = false;
+}
+function clampColumns(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 4;
+  return Math.min(7, Math.max(4, Math.round(v)));
+}
+function setColumns(n) {
+  view.columns = clampColumns(n);
+  settings.save({ notes: { ...(settings.get().notes || {}), wallColumns: view.columns } });
+  /* 只重绘 body 与面板，不 render() 整个外壳 —— 否则面板自己会被销毁，
+     用户点第二列时面板闪一下就没了，体验很差。 */
+  renderBody();
+  $$('#colPanel .col-opt').forEach(b => b.classList.toggle('on', +b.dataset.v === view.columns));
+}
+
+/* ── 拖拽排序（用户要求 3） ──
+   用 HTML5 draggable 而不是 pointer 事件：
+   ① 便签里有可点击的正文与按钮，pointer 方案要自己区分「点击」与「拖拽」，
+      很容易误触发（拖 3px 就变成拖拽，点不开便签）；
+   ② HTML5 拖拽自带拖影、自动滚动、跨容器语义，浏览器已经处理好了。
+   代价是触屏不支持 —— 用 @media (hover:none) 时降级为不启用拖拽（见 CSS），
+   移动端本来也不适合拖便签墙。
+
+   排序只以手动顺序为主（用户要求）：拖完写回 order，updatedAt 不参与排序。 */
+let dragSrcId = null;
+
+function bindDragHandlers() {
+  const body = $('#notesBody');
+  if (!body) return;
+
+  /* 可拖元素：墙里的卡片、列表里的行 */
+  const items = $$('#notesWall > .note-card, #notesList > .note-row');
+  for (const el of items) {
+    el.draggable = true;
+    el.addEventListener('dragstart', e => {
+      dragSrcId = el.dataset.id;
+      view.dragging = true;
+      el.classList.add('dragging');
+      /* setData 是必需的：Firefox 不设 dataTransfer 就不会触发 drop */
+      try { e.dataTransfer.setData('text/plain', dragSrcId); } catch {}
+      e.dataTransfer.effectAllowed = 'move';
+      document.body.classList.add('notes-dragging');
+    });
+    el.addEventListener('dragend', () => {
+      el.classList.remove('dragging');
+      dragSrcId = null;
+      view.dragging = false;
+      document.body.classList.remove('notes-dragging');
+      $$('.drop-target').forEach(n => n.classList.remove('drop-target'));
+      $('#trashZone')?.classList.remove('hot');
+    });
+    /* 拖到另一张便签上：显示落点提示（实际插入在 drop 时算） */
+    el.addEventListener('dragover', e => {
+      if (!dragSrcId || el.dataset.id === dragSrcId) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      $$('.drop-target').forEach(n => { if (n !== el) n.classList.remove('drop-target'); });
+      el.classList.add('drop-target');
+    });
+    el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
+    el.addEventListener('drop', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetId = el.dataset.id;
+      el.classList.remove('drop-target');
+      if (!dragSrcId || !targetId || dragSrcId === targetId) return;
+      void dropOnNote(dragSrcId, targetId);
+    });
+  }
+
+  /* 回收站投放区 */
+  const zone = $('#trashZone');
+  if (zone) {
+    zone.addEventListener('dragover', e => {
+      if (!dragSrcId) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      zone.classList.add('hot');
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('hot'));
+    zone.addEventListener('drop', e => {
+      e.preventDefault();
+      zone.classList.remove('hot');
+      if (dragSrcId) void recycleNote(dragSrcId);
+    });
+  }
+}
+
+/* 把 srcId 插到 targetId 的位置（前面或后面由鼠标相对位置决定）。
+   为什么用相对位置而不是简单「交换」：拖到卡片下半部时用户期望是插到它后面，
+   交换语义在长列表里会让人迷惑。 */
+async function dropOnNote(srcId, targetId) {
+  /* 首次拖拽先把老数据的 order 补齐，否则新位置永远排在它们前面 */
+  await noteStore.ensureOrder();
+  const list = await noteStore.listNotes();
+  const live = noteStore.filterRecycled(list);
+  const ids = live.map(n => n.id);
+  const from = ids.indexOf(srcId);
+  const to = ids.indexOf(targetId);
+  if (from < 0 || to < 0) return;
+  ids.splice(from, 1);
+  /* 移除后目标下标可能前移一位，重新取 */
+  const insertAt = ids.indexOf(targetId) + 1;
+  ids.splice(insertAt, 0, srcId);
+  try {
+    await noteStore.reorder(ids);
+    await refreshLists();
+    toast('顺序已更新');
+  } catch (e) { toast('排序失败：' + (e && e.message ? e.message : e), 'warn'); }
+}
+
+/* 拖到回收站：打 #已回收 标签 + 记 recycledAt（用户要求 4） */
+async function recycleNote(id) {
+  const n = view.notes.find(x => x.id === id);
+  if (!n) return;
+  try {
+    await noteStore.recycle(id);
+    await refreshLists();
+    toast(`已移到回收站（标记 #${noteStore.RECYCLE_TAG}）`, 'ok');
+  } catch (e) { toast('回收失败：' + (e && e.message ? e.message : e), 'warn'); }
+}
+
+async function restoreNote(id) {
+  try {
+    await noteStore.restore(id);
+    /* 恢复后必须退出回收站视图：留在回收站里看一条空列表，用户会以为恢复失败了 */
+    view.tag = '';
+    await refreshLists();
+    toast('已从回收站恢复', 'ok');
+  } catch (e) { toast('恢复失败：' + (e && e.message ? e.message : e), 'warn'); }
+}
+
+async function purgeNote(id) {
+  const n = view.trash.find(x => x.id === id);
+  const ok = await confirmBox('彻底删除这条便签？', (n?.title || n?.content || '').slice(0, 60) + '\n\n从回收站删除后无法恢复。');
+  if (!ok) return;
+  try {
+    await noteStore.purge(id);
+    await refreshLists();
+    toast('已彻底删除');
+  } catch (e) { toast('删除失败：' + (e && e.message ? e.message : e), 'warn'); }
+}
+
+async function purgeAll() {
+  if (!view.trash.length) return;
+  const ok = await confirmBox(`清空回收站？`, `将彻底删除 ${view.trash.length} 条便签，无法恢复。`);
+  if (!ok) return;
+  try {
+    const n = await noteStore.purgeAll();
+    await refreshLists();
+    toast(`已清空 ${n} 条`);
+  } catch (e) { toast('清空失败：' + (e && e.message ? e.message : e), 'warn'); }
+}
+
+/* 统一刷新：主列表 + 回收站 + 筛选行 + body */
+async function refreshLists() {
+  const all = await noteStore.listNotes();
+  view.notes = noteStore.filterRecycled(all);
+  view.trash = noteStore.filterTrash(all);
+  renderFilter();
+  renderBody();
 }
 
 function onInput(e) {
@@ -280,8 +554,7 @@ async function togglePin(id) {
   try {
     const next = { ...n, pinned: !n.pinned, updatedAt: new Date().toISOString() };
     await noteStore.saveNote(next);
-    view.notes = await noteStore.listNotes();
-    renderBody();
+    await refreshLists();
     toast(next.pinned ? '已置顶' : '已取消置顶');
   } catch (e) { toast('置顶失败：' + (e && e.message ? e.message : e), 'warn'); }
 }
@@ -293,9 +566,7 @@ async function delNote(id) {
   if (!ok) return;
   try {
     await noteStore.deleteNote(id);
-    view.notes = await noteStore.listNotes();
-    renderFilter();
-    renderBody();
+    await refreshLists();
     /* 规格 8-8 提到删除 Toast 可带撤销。这里做成「删掉后 5 秒内可点撤销」，
        比回收站轻，也不会让「删除」变成假动作。 */
     showUndo(n);
@@ -405,7 +676,8 @@ async function persistDraft() {
   try {
     draft.updatedAt = new Date().toISOString();
     await noteStore.saveNote(draft);
-    draftIsNew = false;   // 已落盘，后续取消不该再删
+    /* 这里不能改 draftIsNew：它记的是「本次编辑是不是新建」，
+       取消时还要靠它决定删不删。改成 false 会让自动保存过的半成品删不掉。 */
     if (h) h.textContent = '已自动保存';
   } catch (e) {
     if (h) h.textContent = '保存失败：' + (e && e.message ? e.message : e);
@@ -447,7 +719,7 @@ async function openSettings() {
     <div class="notes-set">
       <div class="kv"><span class="k">存储方式</span><span>${esc(info.label)}</span></div>
       <div class="kv"><span class="k">存储位置</span><span>${esc(info.location)}</span></div>
-      <div class="kv"><span class="k">便签条数</span><span>${info.count} 条</span></div>
+      <div class="kv"><span class="k">便签条数</span><span>${info.count} 条${info.recycledCount ? `（回收站 ${info.recycledCount} 条）` : ''}</span></div>
       <div class="kv"><span class="k">占用空间</span><span>${kb}</span></div>
     </div>
     <div class="hint mt12">

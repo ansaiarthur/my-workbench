@@ -72,20 +72,37 @@ async function readAll() {
   return Array.from(merged.values());
 }
 
-/* ── 排序：置顶在前，其余按 updatedAt 倒序 ──
+/* ── 排序：置顶在前 → 手动 order 升序 → 时间兜底 ──
+   用户明确要求「便签的排列仅以手动拖拽为主，不按时间线分布」，
+   所以 order 是主排序键，updatedAt 只在 order 相同时兜底
+   （没排过序的老数据 order 全是 MAX_SAFE_INTEGER，此时按时间倒序看着才不怪）。
+
    为什么放这里而不是让每个视图自己排：便签墙、列表、搜索结果是同一套顺序规则，
-   三处各写一遍迟早会出现「搜索里的顺序和墙上不一样」。 */
+   三处各写一遍迟早会出现「搜索里的顺序和墙上不一样」。
+
+   回收站的便签不参与主列表排序，由调用方先过滤（filterRecycled）。 */
 function sortNotes(list) {
   return list.slice().sort((a, b) => {
     if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+    const oa = Number.isFinite(a.order) ? a.order : Number.MAX_SAFE_INTEGER;
+    const ob = Number.isFinite(b.order) ? b.order : Number.MAX_SAFE_INTEGER;
+    if (oa !== ob) return oa - ob;
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
 }
+
+/* 回收站过滤：recycledAt 非空 = 已回收 */
+const isRecycled = n => !!n.recycledAt;
+const filterRecycled = list => list.filter(n => !isRecycled(n));
+const filterTrash = list => list.filter(isRecycled);
 
 /* ── 数据规范化 ──
    便签来自用户输入与 JSON 导入，字段可能缺失或类型不对。
    在写入前统一收口，避免脏数据散落到渲染层（渲染层再兜底就晚了）。 */
 const COLORS = ['moss', 'sand', 'slate', 'plum', 'teal'];
+/* 回收标签：拖进回收站时自动打上（用户明确要求「同时打上 #已回收 的标签」）。
+   用常量而不是散落各处的字面量，避免出现「#已回收」「# 已回收」「已回收」三种写法。 */
+const RECYCLE_TAG = '已回收';
 function normalizeNote(raw) {
   const n = raw && typeof raw === 'object' ? raw : {};
   const now = new Date().toISOString();
@@ -99,6 +116,14 @@ function normalizeNote(raw) {
     color: COLORS.includes(n.color) ? n.color : COLORS[0],
     tags,
     pinned: n.pinned === true,
+    /* order：手动拖拽排序的位置。用户要求「排列仅以手动拖拽为主，不按时间线分布」，
+       所以它是主排序键。用数字而不是数组下标快照，重排时只需改受影响的两条。
+       缺失时给 Number.MAX_SAFE_INTEGER，让老数据（没有 order）排在手动排过的后面，
+       首次拖拽时再统一补齐（见 ensureOrder）。 */
+    order: Number.isFinite(n.order) ? n.order : Number.MAX_SAFE_INTEGER,
+    /* recycledAt：非空表示在回收站。用时间戳而不是布尔，
+       这样以后要做「回收站保留 30 天自动清理」不用再改模型。 */
+    recycledAt: typeof n.recycledAt === 'string' && n.recycledAt ? n.recycledAt : '',
     createdAt: typeof n.createdAt === 'string' && n.createdAt ? n.createdAt : now,
     updatedAt: typeof n.updatedAt === 'string' && n.updatedAt ? n.updatedAt : now,
     /* fileName 只在文件目录模式有意义；IndexedDB 模式留空字符串，保持模型形状一致 */
@@ -149,10 +174,13 @@ const IndexedDBAdapter = {
     for (const r of rows) {
       try { bytes += new TextEncoder().encode(JSON.stringify(r)).length; } catch {}
     }
+    const live = filterRecycled(rows).length;
     return {
       adapter: 'idb',
       label: this.label,
-      count: rows.length,
+      count: live,
+      /* 回收站条数单独报，设置页据此显示「主列表 N 条 · 回收站 M 条」 */
+      recycledCount: rows.length - live,
       bytes,
       /* IndexedDB 模式下位置不可选，设置页据此显示「不可更改」并说明原因 */
       locationEditable: false,
@@ -176,6 +204,10 @@ let active = IndexedDBAdapter;
    视图层只认这个对象，方法名与规格 5.1 的 StorageAdapter 接口一一对应。 */
 export const noteStore = {
   COLORS,
+  RECYCLE_TAG,
+  isRecycled,
+  filterRecycled,
+  filterTrash,
 
   async init() { await active.init(); return active.name; },
 
@@ -190,6 +222,70 @@ export const noteStore = {
   async info() { return active.info(); },
 
   async changeLocation(dirHandle) { return active.changeLocation(dirHandle); },
+
+  /* ── 手动排序 ──
+     reorder(orderedIds) 接收「拖完之后的完整 id 顺序」，按数组下标重写 order。
+     为什么传全量顺序而不是「把 A 移到 B 前面」：拖拽落点可能跨列跨行，
+     调用方已经知道最终顺序，再让存储层去推断插入位置只会多一层易错逻辑。
+     逐条写但只写 order 变了的那些（常见情况只动 1–2 条）。 */
+  async reorder(orderedIds) {
+    const all = await active.listNotes();
+    const byId = new Map(all.map(n => [n.id, n]));
+    const writes = [];
+    orderedIds.forEach((id, i) => {
+      const n = byId.get(id);
+      if (n && n.order !== i) writes.push({ ...n, order: i });
+    });
+    for (const n of writes) await active.saveNote(n);
+    return writes.length;
+  },
+
+  /* 首次拖拽时把没有 order 的老数据补齐：
+     否则它们全是 MAX_SAFE_INTEGER，新拖的位置永远排在它们前面，看起来像没生效。 */
+  async ensureOrder() {
+    const all = filterRecycled(await active.listNotes());
+    const missing = all.filter(n => !Number.isFinite(n.order) || n.order === Number.MAX_SAFE_INTEGER);
+    if (!missing.length) return 0;
+    /* 按当前显示顺序编号，保证补齐后视觉顺序不变 */
+    let i = 0;
+    for (const n of all) {
+      if (!Number.isFinite(n.order) || n.order === Number.MAX_SAFE_INTEGER) {
+        await active.saveNote({ ...n, order: i });
+      }
+      i++;
+    }
+    return missing.length;
+  },
+
+  /* ── 回收站 ──
+     回收 = 打上 #已回收 标签 + 记 recycledAt（用户要求「同时打上 #已回收 的标签」）。
+     为什么用 recycledAt 而不是真删：用户拖进去可能后悔，恢复要能一键。
+     标签是显式的用户可见标记，recycledAt 是内部状态，两者都要有。 */
+  async recycle(id) {
+    const n = await active.getNote(id);
+    if (!n) return null;
+    const tags = n.tags.includes(RECYCLE_TAG) ? n.tags : [...n.tags, RECYCLE_TAG];
+    return active.saveNote({ ...n, tags, recycledAt: new Date().toISOString() });
+  },
+
+  /* 恢复：清掉 recycledAt 与 #已回收 标签。
+     注意只移除这一个标签，用户自己打的其它标签要保留。 */
+  async restore(id) {
+    const n = await active.getNote(id);
+    if (!n) return null;
+    const tags = n.tags.filter(t => t !== RECYCLE_TAG);
+    return active.saveNote({ ...n, tags, recycledAt: '' });
+  },
+
+  /* 彻底删除（回收站里再删） */
+  async purge(id) { return active.deleteNote(id); },
+
+  /* 清空回收站 */
+  async purgeAll() {
+    const rows = filterTrash(await active.listNotes());
+    for (const n of rows) await active.deleteNote(n.id);
+    return rows.length;
+  },
 
   /* 导出：按规格 4.2-4 支持 Markdown 与 JSON 两种。
      纯本地动作，只生成字符串交给调用方下载，不发起任何网络请求。 */

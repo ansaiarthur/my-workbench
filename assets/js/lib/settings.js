@@ -22,6 +22,12 @@ const DEFAULT = {
      leftWidth 只对 open 态生效（icon 是固定 56px 的图标条，hidden 是 0）。 */
   ui: { left: 'open', leftWidth: 240, rightOpen: true, rightWidth: 380, reading: 'compare' },
   webSearch: { enabled: true, tavilyKey: '', count: 5 },
+  /* 随手记自己的偏好。放在 settings 而不是 noteStore：
+     这是界面偏好不是便签数据，换机器/导入备份时不该跟着走。 */
+  notes: {
+    wallColumns: 4,      // 便签墙列数，4–7（用户要求最少 4 最多 7）
+    viewMode: 'wall'     // wall | list，记住上次用的视图
+  },
   /* 学习模块的触发配置。strategy 单独抽出来，是为了以后换章节结束判据只改数据不改代码：
      chapterEnd.js 的策略表按这个名字取判据，取不到就降级为 nextChapter。 */
   study: {

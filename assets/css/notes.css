@@ -37,12 +37,17 @@
 /* ── 便签墙：CSS 多列 masonry ──
    为什么用 column-count 而不是 grid：便签高度随内容变化，
    grid 会把同一行的高度拉齐，出现大片空白，失去「随手贴」的观感。
-   多列布局天然瀑布流，且不需要 JS 计算位置。 */
-.notes-wall { column-count: 4; column-gap: 14px; }
+   多列布局天然瀑布流，且不需要 JS 计算位置。
+
+   列数由 JS 通过内联变量 --note-cols 传入（4–7），不再用媒体查询写死：
+   用户要求列数可手动设置，媒体查询会覆盖用户选择。 */
+.notes-wall { column-count: var(--note-cols, 4); column-gap: 14px; }
 .notes-wall > * { break-inside: avoid; margin-bottom: 14px; }
-@media (max-width: 1599px) { .notes-wall { column-count: 3; } }
-@media (max-width: 1199px) { .notes-wall { column-count: 2; } }
-@media (max-width: 767px) { .notes-wall { column-count: 1; } }
+/* 小屏兜底：窗口太窄时 7 列会把卡片压成一条，用媒体查询封顶。
+   这是「物理上放不下」的降级，不是覆盖用户偏好。 */
+@media (max-width: 1279px) { .notes-wall { column-count: min(var(--note-cols, 4), 3); } }
+@media (max-width: 899px)  { .notes-wall { column-count: min(var(--note-cols, 4), 2); } }
+@media (max-width: 639px)  { .notes-wall { column-count: 1; } }
 
 /* ── 便签卡片 ── */
 .note-card {
@@ -103,6 +108,70 @@
 .note-card[data-color="slate"] { background: hsl(210 var(--note-s) var(--note-l)); }
 .note-card[data-color="plum"]  { background: hsl(280 var(--note-s) var(--note-l)); }
 .note-card[data-color="teal"]  { background: hsl(175 var(--note-s) var(--note-l)); }
+
+/* ── 拖拽排序 ──
+   用 HTML5 draggable：便签里有可点击正文与按钮，pointer 方案要自己区分
+   「点击」与「拖拽」，拖 3px 就变成拖拽会让便签点不开。
+   代价是触屏不支持 —— 移动端本来也不适合拖便签墙，用 @media 降级。 */
+.note-card[draggable="true"], .note-row[draggable="true"] { cursor: grab; }
+.note-card.dragging, .note-row.dragging { opacity: .4; cursor: grabbing; }
+/* 落点提示：被拖到的目标左侧亮一条竖线，表示「会插在它后面」 */
+.note-card.drop-target { box-shadow: 0 0 0 2px var(--accent), 0 4px 16px rgba(0,0,0,.10); }
+.note-row.drop-target { box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft); }
+/* 拖拽进行中：禁用卡片内文字选择，否则拖动时会误选中正文 */
+body.notes-dragging { user-select: none; }
+/* 触屏设备不启用拖拽（HTML5 拖拽在触屏上本就不触发），
+   但保留 cursor 与操作按钮可达性 */
+@media (hover: none) {
+  .note-card[draggable="true"], .note-row[draggable="true"] { cursor: default; }
+}
+
+/* ── 回收站投放区（用户要求 4：便签墙最下边） ── */
+.trash-zone {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin: 20px 0 8px; padding: 16px;
+  border: 2px dashed var(--border-2); border-radius: var(--r-md);
+  color: var(--text-3); font-size: 12.5px;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.trash-zone-icon { font-size: 16px; opacity: .6; }
+/* 拖拽悬停时高亮：告诉用户「松手就删」 */
+.trash-zone.hot {
+  border-color: var(--red); background: var(--red-soft); color: var(--red);
+}
+.trash-zone.hot .trash-zone-icon { opacity: 1; }
+/* 回收站里的行：整体压暗，明确表示它不在主列表。
+   操作按钮**常显**而不是悬停才出：回收站是低频页面，用户进来就是要做「恢复/彻底删」，
+   藏起来会让人找不到操作入口。 */
+.note-row.in-trash { opacity: .72; }
+.note-row.in-trash:hover { opacity: 1; }
+.note-row.in-trash .note-row-ops { opacity: 1; }
+.trash-actions { display: flex; justify-content: flex-end; padding: 14px 2px 4px; }
+.chip-trash.on { background: var(--red-soft); border-color: var(--line-red); color: var(--red); }
+
+/* ── 列数设置面板（用户要求 1：墙按钮二次点击，按钮下方弹出） ── */
+.col-panel {
+  position: fixed; z-index: 60; width: 210px;
+  background: var(--surface); border: 1px solid var(--border-2);
+  border-radius: var(--r-md); box-shadow: 0 6px 24px rgba(0,0,0,.14);
+  padding: 10px;
+}
+.col-panel-title { font-size: 12px; color: var(--text-3); margin-bottom: 8px; padding-left: 2px; }
+.col-panel-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.col-opt {
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  padding: 8px 4px; border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface); cursor: pointer; font-family: inherit;
+  transition: border-color .12s, background .12s;
+}
+.col-opt:hover { border-color: var(--accent-line); background: var(--surface-2); }
+.col-opt.on { border-color: var(--accent); background: var(--accent-soft); }
+/* 列数预览：用 flex 画出 N 个等宽竖条，直观表达「几列」 */
+.col-opt-preview { display: flex; gap: 2px; width: 100%; height: 14px; }
+.col-opt-preview i { flex: 1; background: var(--border-2); border-radius: 2px; }
+.col-opt.on .col-opt-preview i { background: var(--accent-line); }
+.col-opt-num { font-size: 11px; color: var(--text-3); }
+.col-opt.on .col-opt-num { color: var(--accent); font-weight: 500; }
 
 /* ── 列表视图 ── */
 .notes-list { display: flex; flex-direction: column; gap: 2px; }
