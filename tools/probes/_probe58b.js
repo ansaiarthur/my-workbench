@@ -36,8 +36,13 @@ try {
 
   log('HASH=' + location.hash);
   check('hash-changed', location.hash === '#/notes', location.hash);
-  check('page-title', $('#pageTitle')?.textContent === '随手记', $('#pageTitle')?.textContent);
-  check('page-sub', /本地灵感便签/.test($('#pageSub')?.textContent || ''), $('#pageSub')?.textContent);
+  /* 第四轮改造：随手记顶栏不再重复标题（内容区已有大标题），
+     所以 pageTitle/pageSub 为空，标题只出现在 .notes-title 一处。 */
+  check('page-title-empty', ($('#pageTitle')?.textContent || '') === '', $('#pageTitle')?.textContent);
+  check('page-sub-empty', ($('#pageSub')?.textContent || '') === '', $('#pageSub')?.textContent);
+  check('content-title-once', $('.notes-title')?.textContent === '随手记', $('.notes-title')?.textContent);
+  check('global-search-hidden', getComputedStyle($('#searchTrigger')).display === 'none',
+    getComputedStyle($('#searchTrigger')).display);
   check('notes-view-mounted', !!$('.notes-page'), $('.view')?.className);
   check('nav-active', notesNav.classList.contains('active'), notesNav.className);
 
@@ -49,6 +54,10 @@ try {
   log('AFTER-LIB hash=' + location.hash);
   check('library-mounted', !!$('#libTabs'), $('.view')?.className);
   check('notes-unmounted', !$('.notes-page'));
+  /* 图书馆保留顶栏标题与全局搜索（全局搜索只在这个模块出现） */
+  check('library-title-back', $('#pageTitle')?.textContent === '图书馆', $('#pageTitle')?.textContent);
+  check('library-search-visible', getComputedStyle($('#searchTrigger')).display !== 'none',
+    getComputedStyle($('#searchTrigger')).display);
 
   /* 再切回随手记：数据仍在（独立 DB 持久化） */
   location.hash = '#/notes';

@@ -82,7 +82,7 @@ try {
     const tr = tgt.getBoundingClientRect();
     src.dispatchEvent(dragEvent('dragstart'));
     await wait(80);
-    tgt.dispatchEvent(dragEvent('dragover', { clientY: tr.top + tr.height * 0.75 }));
+    tgt.dispatchEvent(dragEvent('dragover', { clientX: tr.left + tr.width / 2, clientY: tr.top + tr.height * 0.75 }));
     await wait(80);
     check('drop-target-marked', tgt.classList.contains('drop-target'), tgt.className);
     check('placeholder-exists', !!$('.note-placeholder'), $('.note-placeholder') ? 'yes' : 'no');
@@ -109,7 +109,7 @@ try {
       const r = t.getBoundingClientRect();
       s.dispatchEvent(dragEvent('dragstart'));
       await wait(60);
-      t.dispatchEvent(dragEvent('dragover', { clientY: r.top + r.height * 0.2 }));
+      t.dispatchEvent(dragEvent('dragover', { clientX: r.left + r.width / 2, clientY: r.top + r.height * 0.2 }));
       await wait(60);
       t.dispatchEvent(dragEvent('drop'));
       await wait(600);
@@ -126,17 +126,17 @@ try {
     }
   }
 
-  /* 关键：手动顺序优先于时间。
-     把 updatedAt 最新的一条放到最后，刷新后仍应在最后 —— 若按时间排会被顶到前面。 */
-  const newest = (await noteStore.listNotes()).find(n => n.id === ids[1]);
+  /* 第四轮改了排序规则：置顶 → 更新时间倒序。
+     把某条便签的 updatedAt 刷新为现在，它应当浮到非置顶组的最前面。 */
+  const newest = (await noteStore.listNotes()).find(n => n.id === ids[2]);
   await noteStore.saveNote({ ...newest, updatedAt: new Date().toISOString() });
   await wait(300);
   mount(root);
   await wait(500);
   const afterTouch = cardOrder();
   log('ORDER-AFTER-TOUCH=[' + afterTouch.join(',') + ']');
-  check('manual-order-beats-time', afterTouch.indexOf(ids[1]) === 0,
-    'idx=' + afterTouch.indexOf(ids[1]) + ' order=' + afterTouch.join(','));
+  check('updatedAt-sort-puts-newest-first', afterTouch.indexOf(ids[2]) === 0,
+    'idx=' + afterTouch.indexOf(ids[2]) + ' order=' + afterTouch.join(','));
 
   /* 列表视图也要能拖 */
   $$('[data-act="notes-mode"]').find(b => b.dataset.v === 'list')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -149,12 +149,14 @@ try {
     const idA = a.dataset.id, idB = b.dataset.id;
     a.dispatchEvent(dragEvent('dragstart'));
     await wait(60);
-    b.dispatchEvent(dragEvent('dragover'));
-    b.dispatchEvent(dragEvent('drop'));
+    const br = b.getBoundingClientRect();
+    const bx = br.left + br.width / 2, by = br.top + br.height * 0.75;
+    b.dispatchEvent(dragEvent('dragover', { clientX: bx, clientY: by }));
+    b.dispatchEvent(dragEvent('drop', { clientX: bx, clientY: by }));
     await wait(600);
     const rowOrder = $$('.note-row').map(r => r.dataset.id);
     log('LIST-ORDER=[' + rowOrder.join(',') + '] idA=' + idA + ' idB=' + idB);
-    /* 期望：idA 被移到 idB 的**后面**（dropOnNote 的插入语义） */
+    /* 期望：idA 被移到 idB 的**后面** */
     check('list-drag-works', rowOrder.indexOf(idA) === rowOrder.indexOf(idB) + 1,
       'idA@' + rowOrder.indexOf(idA) + ' idB@' + rowOrder.indexOf(idB) + ' [' + rowOrder.join(',') + ']');
     a.dispatchEvent(dragEvent('dragend'));
@@ -226,23 +228,30 @@ try {
   await wait(500);
   check('cols-clamped-min', colsOf() === '4', colsOf());
 
-  /* ================= ④ 回收站 ================= */
-  const zone = $('#trashZone');
-  check('trash-zone-exists', !!zone);
-  check('trash-zone-in-wall', !!zone && !!wallEl());
+  /* ================= ④ 回收弧（第四轮改造） =================
+     原来常驻在便签墙下方的虚线投放框已删除，改为页面底部居中的弧形区域，
+     宽度为页面一半、平时隐藏、拖拽接近才高亮显现。 */
+  const page = $('.notes-page');
+  const arc = $('#trashArc');
+  check('trash-arc-exists', !!arc);
+  check('trash-arc-hidden-by-default', !!arc && !arc.classList.contains('show'), arc?.className);
   const beforeCount = (await noteStore.listNotes()).filter(n => !n.recycledAt).length;
   log('LIVE-BEFORE=' + beforeCount);
 
-  /* 拖第一张卡到回收站 */
+  /* 拖第一张卡到回收弧 */
   const firstCard = $('.note-card');
-  const dragId = firstCard.dataset.id;
-  if (zone && firstCard) {
+  const dragId = firstCard?.dataset.id;
+  if (arc && firstCard && page) {
     firstCard.dispatchEvent(dragEvent('dragstart'));
     await wait(60);
-    zone.dispatchEvent(dragEvent('dragover'));
-    await wait(60);
-    check('trash-zone-highlights', zone.classList.contains('hot'), zone.className);
-    zone.dispatchEvent(dragEvent('drop'));
+    const ar = arc.getBoundingClientRect();
+    const cx = Math.round(ar.left + ar.width / 2);
+    const cy = Math.round(ar.top + ar.height / 2);
+    page.dispatchEvent(dragEvent('dragover', { clientX: cx, clientY: cy }));
+    await wait(90);
+    check('trash-arc-shows-on-approach', arc.classList.contains('show'), arc.className);
+    check('trash-arc-hot', arc.classList.contains('hot'), arc.className);
+    page.dispatchEvent(dragEvent('drop', { clientX: cx, clientY: cy }));
     await wait(700);
     const all = await noteStore.listNotes();
     const rec = all.find(n => n.id === dragId);
@@ -264,8 +273,8 @@ try {
   const trashRows = $$('.note-row.in-trash');
   log('TRASH-ROWS=' + trashRows.length);
   check('trash-view-shows-item', trashRows.length === 1, trashRows.length);
-  /* 回收站视图里不该显示投放区（避免自己拖自己） */
-  check('no-dropzone-in-trash-view', !$('#trashZone'));
+  /* 回收弧是页面级元素，不随视图切换消失，但回收站视图里绝不该高亮 */
+  check('arc-hidden-in-trash-view', !$('#trashArc')?.classList.contains('show'));
   /* 回收站行给的是「恢复 / 彻底删除」 */
   check('trash-has-restore', !!$('[data-act="notes-restore"]'));
   check('trash-has-purge', !!$('[data-act="notes-purge"]'));

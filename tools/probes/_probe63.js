@@ -1,4 +1,4 @@
-/* 探针 63：便签墙「JS 分列 + 推开感」
+﻿/* 探针 63：便签墙「JS 分列 + 推开感」
 
    为什么需要这一支：_probe59 只验证了「拖完顺序对不对」，
    验证不了「拖的过程中周围便签有没有平滑让位」。本探针补上过程性断言：
@@ -129,7 +129,7 @@ try {
   }
 
   const tr = tgt.getBoundingClientRect();
-  tgt.dispatchEvent(dragEvent('dragover', { clientY: tr.top + tr.height * 0.75 }));
+  tgt.dispatchEvent(dragEvent('dragover', { clientX: tr.left + tr.width / 2, clientY: tr.top + tr.height * 0.75 }));
   await raf2();
   await wait(60);
   check('placeholder-moved-to-target-column', $('.note-placeholder')?.parentElement === tgtCol,
@@ -176,7 +176,7 @@ try {
     /* 把指针放到列末那张卡的下半部：占位块被搬到它后面，
        pushed 这张卡因此向上滑。 */
     const lr = tailCard.getBoundingClientRect();
-    tailCard.dispatchEvent(dragEvent('dragover', { clientY: lr.top + lr.height * 0.9 }));
+    tailCard.dispatchEvent(dragEvent('dragover', { clientX: lr.left + lr.width / 2, clientY: lr.top + lr.height * 0.9 }));
     for (let i = 0; i < 12; i++) { await wait(16); seen.push(read()); }
     await wait(220);
     seen.push(read());
@@ -187,18 +187,18 @@ try {
     check('push-settles', Math.abs(settled - seen[0]) > 4, 'from=' + seen[0] + ' to=' + settled);
     /* 收尾：把占位块放回目标卡后面，供后面的落点语义断言使用 */
     const tr3 = tgt.getBoundingClientRect();
-    tgt.dispatchEvent(dragEvent('dragover', { clientY: tr3.top + tr3.height * 0.8 }));
+    tgt.dispatchEvent(dragEvent('dragover', { clientX: tr3.left + tr3.width / 2, clientY: tr3.top + tr3.height * 0.8 }));
     await wait(240);
   }
 
   /* ── ⑤ 落点语义：下半区插后 ── */
   const phNow = $('.note-placeholder');
   const tr2 = tgt.getBoundingClientRect();
-  tgt.dispatchEvent(dragEvent('dragover', { clientY: tr2.top + tr2.height * 0.8 }));
+  tgt.dispatchEvent(dragEvent('dragover', { clientX: tr2.left + tr2.width / 2, clientY: tr2.top + tr2.height * 0.8 }));
   await wait(60);
   check('lower-half-before-false', $('.note-placeholder')?.dataset.before === 'false',
     $('.note-placeholder')?.dataset.before);
-  tgt.dispatchEvent(dragEvent('drop'));
+  tgt.dispatchEvent(dragEvent('drop', { clientX: tr2.left + tr2.width / 2, clientY: tr2.top + tr2.height * 0.8 }));
   await wait(600);
   const orderAfterLower = readOrder();
   log('ORDER-LOWER=' + orderAfterLower.join(','));

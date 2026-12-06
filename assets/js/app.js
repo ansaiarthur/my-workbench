@@ -15,12 +15,29 @@ const NAV = {
   notes: ['随手记', '本地灵感便签 · 离线保存']
 };
 
+/* 顶栏按模块收敛。
+   随手记是独立模块，内容区已经有完整的大标题，顶栏再写一遍就是重复；
+   但它有主题选择器，所以顶栏不能整条去掉，只清空文字（保留右侧控件）。
+   全局搜索只属于图书馆：随手记有自己的模块内搜索框，再挂一个全局搜索
+   等于同一页面两个搜索入口（用户明确要求只留模块内的）。 */
+function syncChrome(key) {
+  const bare = key === 'notes';
+  $('#pageTitle').textContent = bare ? '' : (NAV[key]?.[0] || '首页');
+  $('#pageSub').textContent = bare ? '' : (NAV[key]?.[1] || '');
+  $('.topbar')?.classList.toggle('topbar-bare', bare);
+  const st = $('#searchTrigger');
+  if (st) st.style.display = key === 'library' ? '' : 'none';
+  /* 离线文案按模块给：图书馆的 AI 提问确实会联网，随手记全程不联网。
+     写死一句话必然在其中一边撒谎。 */
+  const badge = $('#safeBadge');
+  if (badge) badge.textContent = key === 'library' ? '本机存储 · 按需联网' : '本机存储 · 离线';
+}
+
 function route() {
   const key = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
   const view = views[key] || home;
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.key === key));
-  $('#pageTitle').textContent = NAV[key]?.[0] || '首页';
-  $('#pageSub').textContent = NAV[key]?.[1] || '';
+  syncChrome(key);
   const root = $('#view');
   root.className = 'view';
   try { view.mount(root); }
@@ -74,6 +91,10 @@ function initGlobalKeys() {
   $('#searchTrigger').addEventListener('click', () => window.dispatchEvent(new CustomEvent('wb:global-search')));
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      /* 全局搜索只服务图书馆。随手记有自己的搜索框，
+         在这里再弹一个「全库搜索」会搜不到便签（两库隔离），等于骗人。 */
+      const key = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
+      if (key !== 'library') return;
       e.preventDefault(); window.dispatchEvent(new CustomEvent('wb:global-search'));
     }
   });

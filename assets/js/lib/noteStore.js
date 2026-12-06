@@ -72,22 +72,25 @@ async function readAll() {
   return Array.from(merged.values());
 }
 
-/* ── 排序：置顶在前 → 手动 order 升序 → 时间兜底 ──
-   用户明确要求「便签的排列仅以手动拖拽为主，不按时间线分布」，
-   所以 order 是主排序键，updatedAt 只在 order 相同时兜底
-   （没排过序的老数据 order 全是 MAX_SAFE_INTEGER，此时按时间倒序看着才不怪）。
+/* ── 排序：置顶在前 → 更新时间倒序 ──
+   2026-12-06 第四轮用户明确改为「置顶便签固定排在最前；非置顶按更新时间倒序」，
+   取代了之前「手动 order 为主」的规则。
 
-   为什么放这里而不是让每个视图自己排：便签墙、列表、搜索结果是同一套顺序规则，
-   三处各写一遍迟早会出现「搜索里的顺序和墙上不一样」。
+   拖拽的语义因此变成「把该便签更新了一遍」：落点时在目标位置前后两张便签的
+   updatedAt 之间取一个中间时间戳，排序键仍然只有 updatedAt。
+   这样「按更新时间倒序」是唯一规则，拖拽又真的能落到指定位置——
+   如果改成「拖拽后把 updatedAt 设成 now」，那拖到中间也会弹回最前，拖拽就没意义了。
 
+   order 字段保留但不再参与排序：老数据不用迁移，随时可以回退。
    回收站的便签不参与主列表排序，由调用方先过滤（filterRecycled）。 */
 function sortNotes(list) {
   return list.slice().sort((a, b) => {
     if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-    const oa = Number.isFinite(a.order) ? a.order : Number.MAX_SAFE_INTEGER;
-    const ob = Number.isFinite(b.order) ? b.order : Number.MAX_SAFE_INTEGER;
-    if (oa !== ob) return oa - ob;
-    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    const ta = Date.parse(a.updatedAt) || 0;
+    const tb = Date.parse(b.updatedAt) || 0;
+    if (ta !== tb) return tb - ta;
+    /* 时间戳相同时用 id 兜底，保证排序稳定（否则同一毫秒写入的便签顺序会漂） */
+    return String(a.id || '').localeCompare(String(b.id || ''));
   });
 }
 

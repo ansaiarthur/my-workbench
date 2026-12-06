@@ -111,21 +111,23 @@ rm -rf _p
 | `_probe57` | **左栏可拖**（范围夹取、落盘、图标态隐藏把手）、**页宽三模式**折算、拖动侧栏后 pct 跟随、**四个滑块数值实时更新** |
 | `_probe58` | **随手记**：存储 CRUD / 数据规范化 / 排序 / **模块隔离** / 墙⇄列表 / 搜索 / 标签筛选 / 自动保存 / 空便签不落盘 / 删除撤销 / 导出 md+json / 导入回环 |
 | `_probe58b` | **随手记真实路由链路**：侧边栏三入口 / 点导航 → hash → 模块挂载 / 切走卸载 / 切回重挂 / **主题跟随**（深浅底色亮度 236→53） |
-| `_probe59` | **随手记增强**：列数面板（二次点击 / 4–7 / 预览 / 持久化 / 范围夹取）、**拖拽排序**（墙+列表 / 持久化 / 手动顺序胜过时间 / **上下半区落点**）、**回收站**（拖入 / `#已回收` 标签 / 恢复 / 彻底删 / 清空）、取消语义回归 |
+| `_probe59` | **随手记增强**：列数面板（二次点击 / 4–7 / 预览 / 持久化 / 范围夹取）、**拖拽排序**（墙+列表 / 持久化 / **上下半区落点**）、**回收弧**（默认隐藏 / 接近才高亮 / 松手回收）、**回收站**（`#已回收` 标签 / 恢复 / 彻底删 / 清空）、取消语义回归 |
 | `_probe63` | **便签墙分列 + 推开感**：分列结构 / 列优先阅读顺序 / 占位块等高 / **只动源列与目标列**（`crossed=0`）/ **推开逐帧连续**（采样 `top` 需 ≥4 个不同值）/ 上下半区落点 / 收尾清理无残留 / 列数变更后重新分列 / **卡片少于列数时仍建满列** |
-| `_probe64` | **拖拽落点稳定性**：向 `.note-card` 派发 `dragover` 时占位块归属正确、同一位置连续 12 次不重启动画、上下半区真的交替 ⚠️ **覆盖不全，测不出抖动（见 `_probe65`）** |
-| `_probe65` | ⚠️ **抖动复现器，当前预期 2 个 FAIL**：向 `.note-placeholder` 派发 `dragover`，验证「光标落在占位块自己身上」时它是否被墙处理器搬到列末。修好抖动后应全绿，届时去掉预期失败标注 |
+| `_probe64` | **拖拽落点稳定性**：向 `.note-card` 派发 `dragover` 时占位块归属正确、同一位置连续 12 次不重启动画、上下半区真的交替 |
+| `_probe65` | **抖动复现器**（已修复，6/6 通过）：向 `.note-placeholder` 派发 `dragover`，验证「光标落在占位块自己身上」时它不会被搬走 |
 | `_probe60` `_probe61` `_probe62` | **布局可行性实验**（不是回归断言，保留作依据）：`column-count` 插入时跨列位移 269px → 分列贪心参差 220px → 列优先 + DP 与 `column-count` 参差完全一致 |
 
-### 便签墙分列单测
+### 随手记纯函数单测
 
 ```powershell
-node assets/js/views/notes/columns.test.mjs    # 79 条：断点覆盖性 / DP 不劣于均分 / 列优先 / 性能
+node assets/js/views/notes/columns.test.mjs    # 85 条：断点覆盖性 / DP 不劣于均分 / 列优先 / 性能
+node assets/js/views/notes/markdown.test.mjs   # 68 条：标题/粗斜体/列表/引用/箭头 / XSS 转义 / 搜索高亮
 ```
 
-### 拖拽推开感截图
+### 随手记截图
 
 ```powershell
-node tools/cdp-dragshot.js "preview-drag" "chenwu"     # 浅色：静态墙 + 拖拽中
-node tools/cdp-dragshot.js "preview-drag-dark" "shentan"  # 深色主题
+node tools/cdp-notes4-shot.js "preview-notes4" "chenwu"       # 六态：墙 / 列表 / 标签筛选 / 拖拽中 / 回收弧 / 设置
+node tools/cdp-notes4-shot.js "preview-notes4-dark" "shentan" # 深色同上
+node tools/cdp-dragshot.js "preview-drag" "chenwu"             # 旧版两态（仍可用）
 ```

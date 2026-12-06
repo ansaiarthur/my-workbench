@@ -47,6 +47,20 @@ function dragEvent(type, opts = {}) {
   return ev;
 }
 
+/* 布局坐标：真实鼠标指针不会跟着卡片动画移动，所以探针算「指针应该在哪」
+   也必须用不受 transform 影响的布局值。用 getBoundingClientRect 会在
+   FLIP 动画进行中取到中间位置，把指针算到相邻卡片上 —— 这会让断言假失败。 */
+function layoutRect(el) {
+  const op = el.offsetParent;
+  if (!op) return el.getBoundingClientRect();
+  const b = op.getBoundingClientRect();
+  return {
+    left: b.left + el.offsetLeft - op.scrollLeft,
+    top: b.top + el.offsetTop - op.scrollTop,
+    width: el.offsetWidth, height: el.offsetHeight
+  };
+}
+
 try {
   if (!document.querySelector('meta[name="wb-token"]')) {
     const html = await (await fetch('/')).text();
@@ -102,7 +116,7 @@ try {
   /* ── A. 带冒泡的 dragover：卡片处理完，事件继续冒泡到便签墙 ──
      真实拖拽时事件一定冒泡，所以这是用户实际走的路径。 */
   if (tgt) {
-    const r = tgt.getBoundingClientRect();
+    const r = layoutRect(tgt);
     /* 指针在目标卡下半部 → 占位块应插到它后面 */
     tgt.dispatchEvent(dragEvent('dragover', {
       clientY: r.top + r.height * 0.75,
@@ -129,9 +143,9 @@ try {
      位置没变时不应反复重启动画。做法：连续派发 12 次同一位置的
      dragover，采样目标卡 top。若 top 一直在变 = 动画被反复重启（抖动）。 */
   if (tgt) {
-    const r = tgt.getBoundingClientRect();
+    const r = layoutRect(tgt);
     const samples = [];
-    const read = () => Math.round(tgt.getBoundingClientRect().top);
+    const read = () => Math.round(layoutRect(tgt).top);
     for (let i = 0; i < 12; i++) {
       tgt.dispatchEvent(dragEvent('dragover', {
         clientY: r.top + r.height * 0.75,
@@ -153,18 +167,25 @@ try {
   }
 
   /* ── C. 上下半区来回切换时，占位块只应在两个位置间移动，不应无限跳 ──
-     每次都要重新取目标卡的 rect：占位块插到它前面/后面时，
-     目标卡自身会上下移动，用旧坐标判断半区会一直判成同一侧。 */
-  if (tgt) {
+     必须选一张**靠页面顶部**的卡做目标：页面底部的卡会落进回收弧命中区，
+     那会被判定成「拖进回收站」（占位块收起），测的就不是落点半区了。
+     每次都要重新取目标的布局矩形：占位块插到它前面/后面时它自身会上下移动。 */
+  const cTgt = $$('#notesWall .note-card').find(el => {
+    if (el === src) return false;
+    const b = layoutRect(el);
+    return b.top > 150 && b.top + b.height < 600;
+  });
+  check('found-top-target', !!cTgt, cTgt?.dataset?.id);
+  if (cTgt) {
     const positions = [];
     for (let i = 0; i < 6; i++) {
-      const rr = tgt.getBoundingClientRect();
+      const rr = layoutRect(cTgt);
       const cy = i % 2 === 0 ? rr.top + rr.height * 0.2 : rr.top + rr.height * 0.8;
-      tgt.dispatchEvent(dragEvent('dragover', { clientY: cy, clientX: rr.left + rr.width / 2 }));
-      await wait(60);
+      cTgt.dispatchEvent(dragEvent('dragover', { clientY: cy, clientX: rr.left + rr.width / 2 }));
+      await wait(200);
       const p = ph();
-      positions.push(p?.previousElementSibling === tgt ? 'after' :
-                     p?.nextElementSibling === tgt ? 'before' : 'other');
+      positions.push(p?.previousElementSibling === cTgt ? 'after' :
+                     p?.nextElementSibling === cTgt ? 'before' : 'other');
     }
     log('HALF-SEQ=' + positions.join(','));
     /* 上半区 → before，下半区 → after，必须真的交替 */

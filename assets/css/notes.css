@@ -9,7 +9,12 @@
    ② 强调色统一用 var(--accent)，跟随主题，不固定薄荷绿
       （用户已确认「跟随全局主题」）。 */
 
-.notes-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 18px 22px 0; }
+/* 随手记页面是回收弧的定位基准（弧要贴在「这个界面的最下方」，不是便签墙下方） */
+.notes-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 18px 22px 0; }
+
+/* 随手记页的顶栏：内容区已有完整大标题，顶栏只留主题选择器。
+   高度收窄，避免一条 58px 的空白条压在标题上方。 */
+.topbar-bare { height: 44px; flex: 0 0 44px; border-bottom-color: transparent; }
 
 /* ── 顶部行 ── */
 .notes-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 12px; }
@@ -50,11 +55,15 @@
 .notes-wall-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 
 /* 拖拽占位：被拖便签离开原位后留下的空档，以及「即将插到这里」的预览。
-   高度等于被拖卡片，所以占位出现/移动时推开的距离与卡片实际高度一致。 */
+   高度等于被拖卡片，所以占位出现/移动时推开的距离与卡片实际高度一致。
+   pointer-events 恒为 none：它绝不能成为 dragover 的 event.target ——
+   光标落在占位块上时若触发「搬走占位块」的判断，就会与「光标落回卡片」
+   形成无限交替（用户报告过的抖动）。 */
 .note-placeholder {
   flex: 0 0 auto; border-radius: var(--r-md);
   background: var(--accent-soft);
   border: 1px dashed var(--accent-line);
+  pointer-events: none;
 }
 
 /* ── 便签卡片 ── */
@@ -70,15 +79,56 @@
 .note-card:hover { box-shadow: 0 3px 14px rgba(0,0,0,.07); transform: translateY(-1px); }
 .note-card-head { display: flex; align-items: flex-start; gap: 6px; }
 .note-title { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.5; flex: 1; min-width: 0; word-break: break-word; }
-.note-pin { font-size: 11px; line-height: 1.6; flex: 0 0 auto; opacity: .75; }
-/* 正文：长内容折叠前 8 行（规格 6.3「长内容折叠显示前几行」） */
+/* 置顶标记要一眼可见：用户第四轮明确要求「图钉状态清晰」。
+   之前只有一个 3px 色条 + 半透明图钉，扫一眼分不出哪张是置顶。 */
+.note-pin {
+  font-size: 10.5px; line-height: 1.6; flex: 0 0 auto;
+  color: var(--accent); font-weight: 600; white-space: nowrap; opacity: 1;
+}
+/* 正文：支持轻量 Markdown（标题/加粗/列表/引用/行内代码）。
+   为什么不再用 -webkit-line-clamp 折叠：line-clamp 只对纯文本行生效，
+   一旦正文里有 <ul>/<h2> 这些块级元素就会失效或把元素切一半。
+   改用 max-height 截断，效果相同且对任意块级内容成立。 */
 .note-content {
   font-size: 12.8px; line-height: 1.72; color: var(--text-2);
-  white-space: pre-wrap; word-break: break-word;
-  display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden;
+  word-break: break-word;
+  max-height: calc(1.72em * 8);
+  overflow: hidden;
   cursor: pointer;
 }
 .note-content:hover { color: var(--text); }
+.note-content > :first-child { margin-top: 0; }
+.note-content > :last-child { margin-bottom: 0; }
+.note-content p { margin: 0 0 6px; }
+.note-content h1, .note-content h2, .note-content h3,
+.note-content h4, .note-content h5, .note-content h6 {
+  margin: 4px 0 6px; color: var(--text); font-weight: 600; line-height: 1.45;
+}
+.note-content h1 { font-size: 15px; }
+.note-content h2 { font-size: 14px; }
+.note-content h3 { font-size: 13.4px; }
+.note-content h4, .note-content h5, .note-content h6 { font-size: 12.8px; }
+.note-content ul, .note-content ol { margin: 3px 0 7px; padding-left: 1.5em; }
+.note-content li { margin: 2px 0; }
+.note-content blockquote {
+  margin: 5px 0; padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--accent-line); color: var(--text-3);
+}
+.note-content code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .92em; background: var(--surface-2);
+  padding: 1px 4px; border-radius: 4px;
+}
+.note-content strong { color: var(--text); font-weight: 600; }
+.note-empty-text { color: var(--text-3); }
+/* 搜索命中高亮：只靠 --amber-soft 底色在浅色便签上几乎看不出来
+   （两者明度太接近），所以再加一条 --amber 下划线把命中词「钉」出来。
+   两个值都来自主题变量，深色主题下自动换成深色系，不会出现刺眼亮块。 */
+.note-hl {
+  background: var(--amber-soft); color: inherit;
+  border-bottom: 2px solid var(--amber);
+  border-radius: 2px; padding: 0 1px;
+}
 .note-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; }
 .note-time { font-size: 11px; color: var(--text-3); flex: 0 0 auto; }
 .note-tags { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
@@ -102,8 +152,10 @@
   .note-card-ops { opacity: 1; }
 }
 
-/* 置顶：顶部强调色条（规格 6.3） */
+/* 置顶：顶部强调色条 + 整卡描边。色条负责「扫一眼看出」，描边负责「深色主题下也成立」 */
 .note-pinbar { position: absolute; left: 0; top: 0; right: 0; height: 3px; background: var(--accent); border-radius: var(--r-md) var(--r-md) 0 0; }
+.note-card.is-pinned { border-color: var(--accent-line); }
+.note-row.is-pinned { box-shadow: inset 3px 0 0 var(--accent); }
 
 /* ── 便签底色：色相固定，饱和/明度走主题变量 ──
    为什么不在 JS 里拼 HSL：切主题时 JS 拼好的字符串不会更新
@@ -141,20 +193,30 @@ body.notes-dragging { user-select: none; }
   .note-card[draggable="true"], .note-row[draggable="true"] { cursor: default; }
 }
 
-/* ── 回收站投放区（用户要求 4：便签墙最下边） ── */
-.trash-zone {
+/* ── 回收弧（用户第四轮要求） ──
+   替代原来常驻在便签墙下方的虚线投放框：那个框一直占着一整条高度，很浪费。
+   现在固定在随手记页面最下方居中、宽度为页面的一半，平时完全隐藏，
+   只有拖拽接近时才浮现并高亮。
+   pointer-events 恒为 none：命中判定一律用坐标（见 index.js 的 isInTrashZone）。
+   让它接收指针事件会重新引入「光标底下是最上层元素」的判定问题。 */
+.notes-trash-arc {
+  position: absolute; left: 50%; bottom: 0; width: 50%; height: 76px;
+  transform: translate(-50%, 26px);
   display: flex; align-items: center; justify-content: center; gap: 8px;
-  margin: 20px 0 8px; padding: 16px;
-  border: 2px dashed var(--border-2); border-radius: var(--r-md);
+  border: 2px dashed var(--border-2); border-bottom: none;
+  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+  background: var(--surface);
   color: var(--text-3); font-size: 12.5px;
-  transition: border-color .14s, background .14s, color .14s;
+  opacity: 0; pointer-events: none; visibility: hidden;
+  transition: opacity .18s ease, transform .18s ease, visibility .18s,
+              border-color .14s, background .14s, color .14s;
+  z-index: 8;
 }
-.trash-zone-icon { font-size: 16px; opacity: .6; }
-/* 拖拽悬停时高亮：告诉用户「松手就删」 */
-.trash-zone.hot {
-  border-color: var(--red); background: var(--red-soft); color: var(--red);
-}
-.trash-zone.hot .trash-zone-icon { opacity: 1; }
+.notes-trash-arc.show { opacity: 1; transform: translate(-50%, 0); visibility: visible; }
+.notes-trash-arc.hot { border-color: var(--red); background: var(--red-soft); color: var(--red); }
+.notes-trash-arc-icon { font-size: 17px; }
+.notes-trash-arc.hot .notes-trash-arc-icon { transform: scale(1.12); }
+
 /* 回收站里的行：整体压暗，明确表示它不在主列表。
    操作按钮**常显**而不是悬停才出：回收站是低频页面，用户进来就是要做「恢复/彻底删」，
    藏起来会让人找不到操作入口。 */
@@ -163,6 +225,18 @@ body.notes-dragging { user-select: none; }
 .note-row.in-trash .note-row-ops { opacity: 1; }
 .trash-actions { display: flex; justify-content: flex-end; padding: 14px 2px 4px; }
 .chip-trash.on { background: var(--red-soft); border-color: var(--line-red); color: var(--red); }
+
+/* ── 筛选行右侧的设置入口（便签墙与列表共用这一行，所以两处都有） ── */
+.notes-setbtn {
+  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--text-2); font-size: 12px; font-family: inherit;
+  padding: 5px 10px; border-radius: var(--r-sm); cursor: pointer;
+  transition: border-color .12s, color .12s, background .12s;
+}
+.notes-setbtn:hover { border-color: var(--accent-line); color: var(--text); background: var(--surface-2); }
+.notes-setbtn .mini { width: 13px; height: 13px; }
+.notes-set-h { font-size: 11.5px; font-weight: 600; color: var(--text-3); letter-spacing: .3px; margin: 2px 0 6px; }
 
 /* ── 列数设置面板（用户要求 1：墙按钮二次点击，按钮下方弹出） ── */
 .col-panel {

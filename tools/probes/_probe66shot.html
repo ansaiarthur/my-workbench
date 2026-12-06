@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- 探针 66 截图版：随手记第四轮改造后的视觉验收 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/library.css">
+<link rel="stylesheet" href="/assets/css/notes.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark"></div><div class="brand-text">我的工作台</div></div>
+    <nav class="nav" id="nav">
+      <a class="nav-item" href="#/home" data-key="home"><span>首页</span></a>
+      <a class="nav-item" href="#/library" data-key="library"><span>图书馆</span></a>
+      <a class="nav-item" href="#/notes" data-key="notes"><span>随手记</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <button class="btn-ghost wide">备份与导出</button>
+      <div class="safe-badge" id="safeBadge">本机存储 · 离线</div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar topbar-bare">
+      <div class="topbar-left"><h1 id="pageTitle"></h1><span id="pageSub" class="page-sub"></span></div>
+      <div class="topbar-right">
+        <select id="themePick" class="theme-select"><option>晨雾</option></select>
+        <button class="search-trigger" id="searchTrigger" style="display:none"><span>搜索</span><kbd>Ctrl K</kbd></button>
+      </div>
+    </header>
+    <div class="view" id="view"></div>
+  </main>
+</div>
+<input type="file" id="fileInput" accept=".epub" multiple hidden>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="selBar" class="sel-bar" hidden></div>
+<div id="out">start</div>
+<script type="module" src="_probe66shot.js"></script>
+</body>
+</html>

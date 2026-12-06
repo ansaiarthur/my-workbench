@@ -13,8 +13,26 @@ import { $, $$, esc, toast, modal, closeModal, download, confirmBox, uid } from 
 import { noteStore } from '../../lib/noteStore.js';
 import { settings } from '../../lib/settings.js';
 import { effectiveColumns, columnBreaks } from './columns.js';
+import { renderNoteMarkdown, stripMarkdown } from './markdown.js';
 
 export const meta = { key: 'notes', title: '随手记', sub: '本地灵感便签 · 离线保存' };
+
+/* 纯文本高亮（标题、列表预览用）。
+   为什么不像正文那样直接拼 HTML 再替换：拼好的 HTML 里可能含标签，
+   关键词恰好是 strong/mark 之类的词就会把标签拆坏。
+   这里按原文切片：命中片段转义后包 <mark>，其余转义后原样输出。 */
+function highlightPlain(text, keyword) {
+  const s = String(text == null ? '' : text);
+  const kw = String(keyword || '').trim();
+  if (!kw) return esc(s);
+  const re = new RegExp(kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  let out = '', last = 0, m;
+  while ((m = re.exec(s)) && m[0]) {
+    out += esc(s.slice(last, m.index)) + `<mark class="note-hl">${esc(m[0])}</mark>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(s.slice(last));
+}
 
 /* ── 视图状态 ──
    全部放模块内而不是全局 state：随手记与图书馆无共享状态，
@@ -178,7 +196,7 @@ function render() {
           <span class="notes-sub">本地灵感便签 · 离线保存</span>
         </div>
         <div class="notes-actions">
-          <input id="notesSearch" class="inp notes-search" placeholder="搜索便签…" value="${esc(view.keyword)}">
+          <input id="notesSearch" class="inp notes-search" placeholder="搜索标题或正文…" value="${esc(view.keyword)}">
           <button class="btn primary" data-act="notes-new">＋ 写便签</button>
           <div class="seg notes-viewseg">
             <button data-act="notes-mode" data-v="wall" class="${view.mode === 'wall' ? 'on' : ''}" title="便签墙（再点一次调整列数）">▦</button>
@@ -188,6 +206,14 @@ function render() {
       </div>
       <div class="notes-filter" id="notesFilter"></div>
       <div class="notes-body" id="notesBody"></div>
+      <!-- 回收弧：固定在随手记页面最下方居中，宽度为页面一半。
+           平时隐藏（opacity 0 + 下移），只在拖拽接近时浮现。
+           放在 .notes-page 内而不是 .notes-body 内：它不该跟着便签墙滚动，
+           也不该占便签墙的布局高度。 -->
+      <div class="notes-trash-arc" id="trashArc" aria-hidden="true">
+        <span class="notes-trash-arc-icon">🗑</span>
+        <span class="notes-trash-arc-text">松手回收</span>
+      </div>
     </div>`;
 
   root.addEventListener('click', onClick);
@@ -203,32 +229,35 @@ function renderFilter() {
   if (!el) return;
   const tags = allTags();
   const total = view.notes.length;
+  /* 标签胶囊全部来自真实数据：有多少个标签就出现多少个，没有就只剩「全部」。
+     设置入口放在这一行最右侧（便签墙与列表共用同一行，所以两处都有）。 */
   el.innerHTML = `
-    <div class="notes-chips">
+    <div class="notes-chips" id="notesChips">
       <button class="chip ${!view.tag ? 'on' : ''}" data-act="notes-tag" data-v="">全部 ${total}</button>
       ${tags.map(t => `<button class="chip ${view.tag === t ? 'on' : ''}" data-act="notes-tag" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}
       ${view.trash.length ? `<button class="chip chip-trash ${view.tag === noteStore.RECYCLE_TAG ? 'on' : ''}" data-act="notes-tag" data-v="${esc(noteStore.RECYCLE_TAG)}" title="查看回收站">🗑 ${esc(noteStore.RECYCLE_TAG)} ${view.trash.length}</button>` : ''}
     </div>
-    <button class="notes-loc" data-act="notes-settings" id="notesLoc">存储位置：<b>浏览器本地库</b> ›</button>`;
-  /* 存储位置异步补真实值，不阻塞首屏 */
-  void noteStore.info().then(i => {
-    const b = $('#notesLoc')?.querySelector('b');
-    if (b) b.textContent = i.label;
-  }).catch(() => {});
+    <button class="notes-setbtn" data-act="notes-settings" id="notesSettings" title="随手记设置">
+      <svg viewBox="0 0 24 24" class="mini"><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18"/></svg>
+      <span>设置</span>
+    </button>`;
 }
 
-function renderBody() {
+function renderBody(opts = {}) {
   const el = $('#notesBody');
   if (!el) return;
+  /* 切换标签/搜索词时传 animate=true：先记下当前卡片位置，
+     重绘后把「老卡新位置」补间过去、新出现的卡淡入。 */
+  const prev = opts.animate ? captureItemRects() : null;
   if (view.loading && !view.ready) { el.innerHTML = '<div class="notes-empty">正在读取便签…</div>'; return; }
-  /* 回收站视图：点 #已回收 胶囊时展示回收站，不显示回收站投放区（避免自己拖自己） */
+  /* 回收站视图：点 #已回收 胶囊时展示回收站 */
   const inTrashView = view.tag === noteStore.RECYCLE_TAG;
   const list = inTrashView ? view.trash : visibleNotes();
 
-  if (!inTrashView && !view.notes.length) { el.innerHTML = emptyState() + trashZoneHTML(); bindDragHandlers(); return; }
+  if (!inTrashView && !view.notes.length) { el.innerHTML = emptyState(); bindDragHandlers(); return; }
   if (!list.length) {
     const msg = inTrashView ? '回收站是空的' : `没有匹配的便签${view.keyword ? `（关键词「${esc(view.keyword)}」）` : ''}`;
-    el.innerHTML = `<div class="notes-empty">${msg}</div>` + (inTrashView ? '' : trashZoneHTML());
+    el.innerHTML = `<div class="notes-empty">${msg}</div>`;
     bindDragHandlers();
     return;
   }
@@ -242,9 +271,45 @@ function renderBody() {
       ? wallHTML(list, wallStyle)
       : `<div class="notes-list" id="notesList">${list.map(listRowHTML).join('')}</div>`;
 
-  el.innerHTML = bodyHTML + (inTrashView ? '' : trashZoneHTML());
+  el.innerHTML = bodyHTML;
   if (!inTrashView && view.mode === 'wall') layoutWall();
   bindDragHandlers();
+  if (prev) animateFilteredIn(prev);
+}
+
+/* 记录当前可见项的位置（墙里的卡、列表里的行），供筛选动画做 FLIP */
+function captureItemRects() {
+  const m = new Map();
+  for (const el of $$('#notesWall .note-card, #notesList .note-row')) {
+    m.set(el.dataset.id, el.getBoundingClientRect());
+  }
+  return m;
+}
+
+/* 筛选切换动画：
+   · 切换前后都存在的卡 → FLIP 从旧位置滑到新位置
+   · 新出现的卡 → 淡入 + 轻微上浮（错开一点延迟，避免整片同时闪）
+   为什么用 Web Animations 而不是加 CSS class：动画只跑一次，跑完自动清掉，
+   不会留下 `transition` 干扰后续的 hover 位移。 */
+function animateFilteredIn(prev) {
+  const items = $$('#notesWall .note-card, #notesList .note-row');
+  items.forEach((el, i) => {
+    const b = prev.get(el.dataset.id);
+    if (b) {
+      const r = el.getBoundingClientRect();
+      const dx = b.left - r.left, dy = b.top - r.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      el.animate(
+        [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+        { duration: 280, easing: 'cubic-bezier(.2,.7,.3,1)' }
+      );
+    } else {
+      el.animate(
+        [{ opacity: 0, transform: 'translateY(10px) scale(.97)' }, { opacity: 1, transform: 'none' }],
+        { duration: 260, delay: Math.min(i * 22, 200), easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'backwards' }
+      );
+    }
+  });
 }
 
 /* 便签墙 HTML：先按「单列」输出所有卡片，再由 layoutWall() 用 JS 分列。
@@ -294,13 +359,8 @@ function layoutWall() {
   wall.classList.add('is-columned');
 }
 
-/* 回收站投放区：墙/列表最下边。拖到上面即回收（用户要求 4）。 */
-function trashZoneHTML() {
-  return `<div class="trash-zone" id="trashZone" data-drop="trash">
-    <span class="trash-zone-icon">🗑</span>
-    <span class="trash-zone-text">拖便签到此处回收${view.trash.length ? `（已有 ${view.trash.length} 条）` : ''}</span>
-  </div>`;
-}
+/* 回收站投放区改为页面底部的「回收弧」（见 .notes-trash-arc）。
+   原来那条常驻虚线框占便签墙高度、每屏都在，用户明确要求换掉。 */
 
 function emptyState() {
   return `<div class="notes-empty notes-empty-first">
@@ -311,16 +371,20 @@ function emptyState() {
   </div>`;
 }
 
-/* 卡片：正文为主体，底部相对时间 + 标签，悬停浮出操作（规格 6.3） */
+/* 卡片：正文为主体，底部相对时间 + 标签，悬停浮出操作（规格 6.3）。
+   正文走轻量 Markdown 渲染（标题/加粗/列表/箭头），搜索命中词高亮。
+   置顶卡加 is-pinned：光靠顶部 3px 色条在小屏上不够显眼，用户要求「图钉状态清晰」。 */
 function cardHTML(n) {
-  const pin = n.pinned ? '<span class="note-pin" title="已置顶">📌</span>' : '';
-  return `<article class="note-card" data-id="${esc(n.id)}" data-color="${esc(n.color)}">
+  const kw = view.keyword.trim();
+  const pin = n.pinned ? '<span class="note-pin" title="已置顶">📌 置顶</span>' : '';
+  const body = renderNoteMarkdown(n.content || '', { highlight: kw });
+  return `<article class="note-card${n.pinned ? ' is-pinned' : ''}" data-id="${esc(n.id)}" data-color="${esc(n.color)}">
     ${n.pinned ? '<span class="note-pinbar"></span>' : ''}
     <div class="note-card-head">
-      ${n.title ? `<div class="note-title">${esc(n.title)}</div>` : ''}
+      ${n.title ? `<div class="note-title">${highlightPlain(n.title, kw)}</div>` : ''}
       ${pin}
     </div>
-    <div class="note-content" data-act="notes-open">${esc(n.content || '（空）')}</div>
+    <div class="note-content" data-act="notes-open">${body || '<span class="note-empty-text">（空）</span>'}</div>
     <div class="note-card-foot">
       <span class="note-time" title="${esc(absTime(n.updatedAt))}">${esc(relTime(n.updatedAt))}</span>
       <span class="note-tags">${n.tags.map(t => `<span class="note-tag">#${esc(t)}</span>`).join('')}</span>
@@ -337,16 +401,19 @@ function listRowHTML(n) {
   /* 回收站里的行给「恢复 / 彻底删除」而不是「置顶 / 编辑 / 删除」：
      在回收站里还能编辑、还能置顶是没意义的，只会让人误以为它还在主列表。 */
   const inTrash = noteStore.isRecycled(n);
+  const kw = view.keyword.trim();
   const ops = inTrash
     ? `<button class="note-op" data-act="notes-restore" title="恢复到便签墙">恢复</button>
        <button class="note-op danger" data-act="notes-purge" title="彻底删除">彻底删除</button>`
     : `<button class="note-op" data-act="notes-pin">${n.pinned ? '取消置顶' : '置顶'}</button>
        <button class="note-op" data-act="notes-edit">编辑</button>
        <button class="note-op danger" data-act="notes-del">删除</button>`;
-  return `<div class="note-row${inTrash ? ' in-trash' : ''}" data-id="${esc(n.id)}" data-color="${esc(n.color)}">
+  /* 预览先裁到 120 字再去渲染高亮：先高亮再裁会把 <mark> 标签切成两半 */
+  const preview = stripMarkdown(n.content || '').slice(0, 120);
+  return `<div class="note-row${inTrash ? ' in-trash' : ''}${n.pinned ? ' is-pinned' : ''}" data-id="${esc(n.id)}" data-color="${esc(n.color)}">
     <div class="note-row-main" data-act="${inTrash ? '' : 'notes-open'}">
-      <div class="note-row-title">${n.pinned ? '📌 ' : ''}${esc(n.title || '（无标题）')}</div>
-      <div class="note-row-preview">${esc((n.content || '').replace(/\s+/g, ' ').slice(0, 120))}</div>
+      <div class="note-row-title">${n.pinned ? '📌 ' : ''}${highlightPlain(n.title || '（无标题）', kw)}</div>
+      <div class="note-row-preview">${highlightPlain(preview, kw) || '（空）'}</div>
     </div>
     <div class="note-row-side">
       <span class="note-time" title="${esc(absTime(n.updatedAt))}">${inTrash ? '回收于 ' + esc(relTime(n.recycledAt)) : esc(relTime(n.updatedAt))}</span>
@@ -376,7 +443,7 @@ function onClick(e) {
     return;
   }
   if (act === 'notes-cols') { setColumns(+t.dataset.v); return; }
-  if (act === 'notes-tag') { view.tag = t.dataset.v || ''; renderFilter(); renderBody(); return; }
+  if (act === 'notes-tag') { applyTagFilter(t.dataset.v || ''); return; }
   if (act === 'notes-settings') { openSettings(); return; }
   if (act === 'notes-open') { if (id) openForm(id); return; }
   if (act === 'notes-edit') { e.stopPropagation(); if (id) openForm(id); return; }
@@ -451,162 +518,200 @@ function setColumns(n) {
   $$('#colPanel .col-opt').forEach(b => b.classList.toggle('on', +b.dataset.v === view.columns));
 }
 
-/* ── 拖拽排序（用户要求 3） ──
+/* ── 拖拽：提前让位 + 松手吸附 ──
    用 HTML5 draggable 而不是 pointer 事件：
    ① 便签里有可点击的正文与按钮，pointer 方案要自己区分「点击」与「拖拽」，
       很容易误触发（拖 3px 就变成拖拽，点不开便签）；
    ② HTML5 拖拽自带拖影、自动滚动、跨容器语义，浏览器已经处理好了。
-   代价是触屏不支持 —— 用 @media (hover:none) 时降级为不启用拖拽（见 CSS），
-   移动端本来也不适合拖便签墙。
+   代价是触屏不支持 —— 用 @media (hover:none) 时降级为不启用拖拽。
 
-   排序只以手动顺序为主（用户要求）：拖完写回 order，updatedAt 不参与排序。 */
+   ⚠️ 这里有一条用血换来的约束：**占位块该在哪，只能有一个决策者**。
+   早先版本让「每张卡片的 dragover」和「便签墙的 dragover」各自搬占位块，
+   而占位块插进列里后光标底下就是占位块自己（它与卡片等高），
+   于是卡片处理器不触发、墙处理器把它搬到列末，搬走后光标又落回卡片，
+   两个位置无限交替 → 用户看到「同一个向下动画被无限重复」。
+   现在的做法：
+   · 只有便签墙一个 dragover 监听（没有 per-card dragover）
+   · 指针落在占位块自己的矩形内时**什么都不做**（稳态）
+   · 占位块 CSS 加 pointer-events:none，永远不参与命中测试
+   · 落点用坐标判定，不依赖 event.target */
 let dragSrcId = null;
+let dragSrcEl = null;
+let dragPh = null;          // 便签墙拖拽时的等高占位块
+let dragCardH = 0;
 
 function bindDragHandlers() {
-  const body = $('#notesBody');
-  if (!body) return;
-
-  /* 可拖元素：墙里的卡片、列表里的行。
-     注意墙里的卡片现在嵌在 .notes-wall-col 里，不能再用「直接子元素」选择器。 */
-  const items = $$('#notesWall .note-card, #notesList > .note-row');
-  for (const el of items) {
-    el.draggable = true;
-    el.addEventListener('dragstart', e => {
-      dragSrcId = el.dataset.id;
-      view.dragging = true;
-      el.classList.add('dragging');
-      /* setData 是必需的：Firefox 不设 dataTransfer 就不会触发 drop */
-      try { e.dataTransfer.setData('text/plain', dragSrcId); } catch {}
-      e.dataTransfer.effectAllowed = 'move';
-      document.body.classList.add('notes-dragging');
-      /* 墙上拖拽：给被拖卡片造一个等高的占位块跟着落点走。
-         这是「推开感」的来源 —— 周围卡片让开的是这个占位块，
-         而不是等松手后整墙重排一次。 */
-      if (isWallDrag(el)) beginWallDrag(el);
-    });
-    el.addEventListener('dragend', () => {
-      el.classList.remove('dragging');
-      dragSrcId = null;
-      view.dragging = false;
-      document.body.classList.remove('notes-dragging');
-      $$('.drop-target').forEach(n => n.classList.remove('drop-target'));
-      $('#trashZone')?.classList.remove('hot');
-      endWallDrag();
-    });
-    /* 拖到另一张便签上：墙上移动占位块（带过渡＝推开），列表只做描边提示 */
-    el.addEventListener('dragover', e => {
-      if (!dragSrcId || el.dataset.id === dragSrcId) return;
-      e.preventDefault();
-      /* 必须阻止冒泡：否则事件继续传到便签墙的 dragover，
-         墙处理器会把占位块搬到列末，与这里的落点互相推翻。
-         两个处理器每帧互相搬一次 → 目标卡在两个位置间反复补间 = 抖动。 */
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = 'move';
-      /* 从回收站悬停区移回来时要把占位块高度还原 */
-      showPlaceholder();
-      $$('.drop-target').forEach(n => { if (n !== el) n.classList.remove('drop-target'); });
-      el.classList.add('drop-target');
-      if (dragPh) movePlaceholderNear(el, e.clientY);
-    });
-    el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
-    el.addEventListener('drop', e => {
-      e.preventDefault();
-      e.stopPropagation();
-      const targetId = el.dataset.id;
-      el.classList.remove('drop-target');
-      if (!dragSrcId || !targetId || dragSrcId === targetId) return;
-      /* 落点由占位块当前所在位置决定，而不是重新按鼠标算一次 ——
-         否则「看到的位置」与「实际插入的位置」会不一致。
-         注意 dataset 只存字符串：必须与 'true' 比较，
-         用 !!dataset.before 会把 'false' 也判成真（非空字符串恒为真）。 */
-      const before = dragPh ? dragPh.dataset.before === 'true' : null;
-      void dropOnNote(dragSrcId, targetId, before);
-    });
-  }
-
-  /* 拖到便签墙的空白处（列底、卡片之间）：也接受落点，
-     否则墙下部的空白区会「拖不进去」，只能精准对准某张卡。 */
   const wall = $('#notesWall');
-  if (wall) {
-    wall.addEventListener('dragover', e => {
-      if (!dragSrcId || !dragPh) return;
-      /* 落在某张卡上时，落点由那张卡的处理器决定（它已 stopPropagation，
-         正常不会走到这里）。这里再挡一次：事件目标是卡片就跳过，
-         避免任何情况下两个处理器同时搬占位块。 */
-      if (e.target.closest?.('.note-card')) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      showPlaceholder();
-      /* 指针落在哪一列，就把占位块移到那一列末尾 */
-      const col = columnAtPoint(e.clientX, e.clientY);
-      if (col) movePlaceholderToColumnEnd(col);
-    });
-    wall.addEventListener('drop', e => {
-      if (!dragSrcId) return;
-      e.preventDefault();
-      const col = columnAtPoint(e.clientX, e.clientY);
-      if (!col) return;
-      const targetId = lastCardIdIn(col);
-      if (!targetId) return;
-      void dropOnNote(dragSrcId, targetId, false);
-    });
-  }
-
-  /* 回收站投放区 */
-  const zone = $('#trashZone');
-  if (zone) {
-    zone.addEventListener('dragover', e => {
-      if (!dragSrcId) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      zone.classList.add('hot');
-      /* 悬在回收站上时把占位块收起来：否则墙上还留着一个「会插到这里」的空档，
-         而用户此刻其实是要丢弃它，视觉语义冲突。 */
-      hidePlaceholder();
-    });
-    zone.addEventListener('dragleave', () => zone.classList.remove('hot'));
-    zone.addEventListener('drop', e => {
-      e.preventDefault();
-      zone.classList.remove('hot');
-      if (dragSrcId) void recycleNote(dragSrcId);
-    });
-  }
+  if (wall) bindWallDrag(wall);
+  const list = $('#notesList');
+  if (list) bindListDrag(list);
+  bindTrashArc();
 }
 
-/* ── 便签墙的「推开感」实现 ──
-   做法：拖起一张卡时，在原位留一个与它等高的占位块（.note-placeholder），
-   被拖卡片本身变半透明留在原地不参与布局位移；指针移到别的卡上时，
-   把占位块搬到那张卡的上面或下面。
+/* 统一的「可拖元素」装配：只管起拖与收尾，落点交给容器判定 */
+function makeDraggable(el, onStart) {
+  el.draggable = true;
+  el.addEventListener('dragstart', e => {
+    dragSrcId = el.dataset.id;
+    view.dragging = true;
+    el.classList.add('dragging');
+    /* setData 是必需的：Firefox 不设 dataTransfer 就不会触发 drop */
+    try { e.dataTransfer.setData('text/plain', dragSrcId); } catch {}
+    e.dataTransfer.effectAllowed = 'move';
+    document.body.classList.add('notes-dragging');
+    onStart(el);
+  });
+  el.addEventListener('dragend', () => {
+    el.classList.remove('dragging');
+    dragSrcId = null;
+    view.dragging = false;
+    document.body.classList.remove('notes-dragging');
+    $$('.drop-target').forEach(n => n.classList.remove('drop-target'));
+    hideTrashArc();
+    endDrag();
+  });
+}
 
-   为什么占位块能产生推开感：占位块高度就是卡片高度，它插进某一列后，
-   该列中位于它之后的卡片自然下移；因为列是独立 flex 容器（见 columns.js
-   与 notes.css 的说明），其他列完全不动。配合 CSS transition 让位移连续，
-   视觉上就是「周围便签被推开了」。
+function bindWallDrag(wall) {
+  for (const el of wall.querySelectorAll('.note-card')) makeDraggable(el, beginWallDrag);
 
-   为什么不用 column-count：多列的列高平衡会在插入时把卡片搬到别的列
-   （实测跨列位移 269px），那样只会乱飞。 */
-let dragPh = null;          // 当前占位块元素
-let dragCardH = 0;          // 被拖卡片高度（占位块高度）
-let dragSrcEl = null;       // 被拖卡片元素
+  wall.addEventListener('dragover', e => {
+    if (!dragSrcId || !dragPh) return;
+    /* 回收弧区域由页面级捕获监听接管，这里不参与 */
+    if (isInTrashZone(e.clientX, e.clientY)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    showPlaceholder();
 
-const isWallDrag = el => !!el.closest('#notesWall');
+    /* 稳态：指针就在占位块自己身上 —— 不动。
+       这一条是修抖动的关键，缺了它就会「搬走→指针落回卡片→搬回」无限循环。
+       用布局坐标判，占位块高度在过渡中也算得准。 */
+    const pr = layoutBox(dragPh);
+    if (e.clientX >= pr.left && e.clientX <= pr.left + pr.width
+        && e.clientY >= pr.top && e.clientY <= pr.top + pr.height) return;
 
+    const hit = cardAtPoint(e.clientX, e.clientY);
+    if (hit) {
+      $$('.drop-target').forEach(n => { if (n !== hit.el) n.classList.remove('drop-target'); });
+      hit.el.classList.add('drop-target');
+      movePlaceholderNear(hit.el, hit.before);
+      return;
+    }
+    $$('.drop-target').forEach(n => n.classList.remove('drop-target'));
+    const col = columnAtPoint(e.clientX, e.clientY);
+    if (col) movePlaceholderToColumnEnd(col);
+  });
+
+  wall.addEventListener('drop', e => {
+    if (!dragSrcId) return;
+    if (isInTrashZone(e.clientX, e.clientY)) return;
+    e.preventDefault();
+    const order = wallOrderWithPlaceholder();
+    if (!order) return;
+    void commitDrop(order.ids, order.pos);
+  });
+}
+
+/* 便签墙的可见顺序（列优先），占位块的位置就是插入下标。
+   拖拽中的源卡是 display:none，必须排除，否则它会占一个下标。 */
+function wallOrderWithPlaceholder() {
+  const wall = $('#notesWall');
+  if (!wall) return null;
+  const ids = [];
+  let pos = -1;
+  for (const col of wall.querySelectorAll('.notes-wall-col')) {
+    for (const child of col.children) {
+      if (child === dragSrcEl) continue;
+      if (child === dragPh) { pos = ids.length; continue; }
+      if (child.classList.contains('note-card')) ids.push(child.dataset.id);
+    }
+  }
+  if (pos < 0) pos = ids.length;
+  return { ids, pos };
+}
+
+/* 列表视图：没有占位块，落点直接由指针相对行的高度的半区决定 */
+function bindListDrag(list) {
+  const rows = Array.from(list.children).filter(n => n.classList.contains('note-row'));
+  for (const el of rows) makeDraggable(el, () => {});
+  list.addEventListener('dragover', e => {
+    if (!dragSrcId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const row = rowAtPoint(e.clientX, e.clientY);
+    $$('.drop-target').forEach(n => { if (n !== row) n.classList.remove('drop-target'); });
+    if (row) row.classList.add('drop-target');
+  });
+  list.addEventListener('drop', e => {
+    if (!dragSrcId) return;
+    e.preventDefault();
+    const row = rowAtPoint(e.clientX, e.clientY);
+    if (!row) return;
+    const ids = rows.map(r => r.dataset.id).filter(id => id !== dragSrcId);
+    const at = ids.indexOf(row.dataset.id);
+    if (at < 0) return;
+    void commitDrop(ids, at + 1);
+  });
+}
+
+/* 布局坐标（不受 transform 影响）。
+   为什么不能用 getBoundingClientRect 做拖拽命中：FLIP 动画期间卡片带着
+   translate 位移，视觉位置与布局位置不一致。拿视觉矩形去判断「指针在哪张卡上」，
+   会在动画进行中判到隔壁卡片，于是占位块被反复搬动、动画反复重启 = 抖动。
+   offsetLeft/offsetTop 是布局值，动画再跑也不会变。 */
+function layoutBox(el) {
+  /* offsetLeft/offsetTop 是相对 offsetParent 的**内边距盒**，不是相对页面。
+     卡片的 offsetParent 是 #notesBody（它才是滚动容器），所以基准要取
+     offsetParent 自己的矩形，并减掉它的滚动量。取错基准会让整块判定区
+     整体偏移一百多像素（实测：按 .notes-page 算，e0 算成 80 而实际在 190）。 */
+  const op = el.offsetParent;
+  if (!op) return el.getBoundingClientRect();
+  const base = op.getBoundingClientRect();
+  return {
+    left: base.left + el.offsetLeft - op.scrollLeft,
+    top: base.top + el.offsetTop - op.scrollTop,
+    width: el.offsetWidth,
+    height: el.offsetHeight
+  };
+}
+
+function cardAtPoint(x, y) {
+  const wall = $('#notesWall');
+  if (!wall) return null;
+  for (const el of wall.querySelectorAll('.note-card')) {
+    if (el === dragSrcEl) continue;
+    const r = layoutBox(el);
+    if (x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height) {
+      return { el, before: y < r.top + r.height / 2 };
+    }
+  }
+  return null;
+}
+function rowAtPoint(x, y) {
+  for (const el of $$('#notesList .note-row')) {
+    const r = layoutBox(el);
+    if (x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height) return el;
+  }
+  return null;
+}
+
+/* 便签墙的「推开感」：拖起一张卡时，原位留一个与它等高的占位块。
+   占位块插进某一列后，该列位于它之后的卡片自然下移；每列是独立 flex 容器
+   （见 columns.js 与 notes.css），其他列完全不动 —— 这才是「推开」而不是
+   column-count 那种整墙重排（实测跨列位移 269px）。 */
 function beginWallDrag(el) {
   const wall = $('#notesWall');
   if (!wall || !wall.classList.contains('is-columned')) return;
   dragSrcEl = el;
   dragCardH = Math.round(el.getBoundingClientRect().height);
 
-  /* 占位块高度等于被拖卡片，所以它插进某一列时，推开距离与卡片实际高度一致。
-     加 height 过渡是为了 hidePlaceholder()（悬停回收站时收起占位块）能平滑收回，
-     而不是让整列卡片瞬间跳位。 */
   const ph = document.createElement('div');
   ph.className = 'note-placeholder';
   ph.style.height = dragCardH + 'px';
   ph.style.transition = 'height 140ms ease';
   dragPh = ph;
 
-  /* 源卡必须彻底移出布局且不可见。
+  /* 源卡彻底移出布局且不可见。
      为什么不用 position:absolute：那样它会留在原坐标、半透明地叠在
      补位上来的卡片上，看起来像故障（截图验证时发现的）。
      HTML5 拖拽本身有跟随指针的原生拖影，DOM 里的原件不需要再露脸。 */
@@ -614,19 +719,10 @@ function beginWallDrag(el) {
   el.parentElement.insertBefore(ph, el);
 }
 
-/* 指针在目标卡的上半部 → 占位块插到它前面；下半部 → 插到后面。
-   为什么按半区判断：这是拖拽排序的通用语义（也是用户描述「推开」时
-   期待的方向性），比固定「插到后面」少一次「差一位」的意外。 */
-function movePlaceholderNear(targetEl, clientY) {
+function movePlaceholderNear(targetEl, before) {
   if (!dragPh || !targetEl) return;
-  const r = targetEl.getBoundingClientRect();
-  const before = clientY < r.top + r.height / 2;
-
-  /* 已经是目标位置就不要重排：重复 dragover 每秒几十次，
-     每次都动 DOM 会让动画不断重启，看起来像抖动。 */
-  if (dragPh.dataset.before === String(before) && dragPh.nextElementSibling === targetEl) return;
-  if (dragPh.dataset.before === String(before) && dragPh.previousElementSibling === targetEl) return;
-
+  if (dragPh.dataset.before === String(before)
+      && (dragPh.nextElementSibling === targetEl || dragPh.previousElementSibling === targetEl)) return;
   const col = targetEl.parentElement;
   flipColumns(() => {
     dragPh.dataset.before = String(before);
@@ -635,7 +731,6 @@ function movePlaceholderNear(targetEl, clientY) {
   });
 }
 
-/* 落到某列末尾（拖到空白处时） */
 function movePlaceholderToColumnEnd(col) {
   if (!dragPh) return;
   if (dragPh.parentElement === col && dragPh.nextElementSibling === null) return;
@@ -646,42 +741,32 @@ function movePlaceholderToColumnEnd(col) {
 }
 
 /* ── FLIP：让占位块移动时，受影响的卡片平滑滑到新位置 ──
-   为什么必须用 FLIP 而不是给卡片加 CSS transition：
-   多列/flex 的布局位移是浏览器算出来的，没有任何 CSS 属性可以 transition
-   一个元素「因为兄弟节点变化而移动」的距离。FLIP 的做法是
-   ① 先记录每张卡的旧位置 ② 改 DOM ③ 记录新位置
-   ④ 用 transform 把它瞬间拉回旧位置 ⑤ 下一帧把 transform 归零，
-   浏览器就会补间出「从旧位置滑到新位置」的动画。
-
-   只动画「列内纵向位移」，横向（跨列）不做补间：
-   跨列是重排的结果，硬补间会让卡片斜着飞过另一列，很怪。 */
+   为什么必须用 FLIP：没有任何 CSS 属性可以 transition「元素因为兄弟节点
+   变化而移动」的距离。做法是记录旧位置 → 改 DOM → 用 transform 反向位移
+   → 下一帧归零，浏览器补间出滑动。
+   只补间纵向位移：跨列（dx≠0）硬补间会让卡片斜着飞过另一列，很怪。 */
 function flipColumns(mutate) {
   const wall = $('#notesWall');
   if (!wall) { mutate(); return; }
   const cards = Array.from(wall.querySelectorAll('.note-card'));
 
-  /* ① 旧位置 */
   const first = new Map();
   for (const c of cards) {
     const r = c.getBoundingClientRect();
     first.set(c, { x: r.left, y: r.top });
   }
 
-  /* ② 改 DOM */
   mutate();
 
-  /* ③④⑤ 新位置 → 反向位移 → 归零 */
   for (const c of cards) {
     const r = c.getBoundingClientRect();
     const f = first.get(c);
     if (!f) continue;
     const dx = f.x - r.left;
     const dy = f.y - r.top;
-    /* 只补纵向；跨列（dx≠0）说明卡片被重排到别的列，硬补会斜飞 */
     if (Math.abs(dy) < 1) continue;
     c.style.transition = 'none';
     c.style.transform = `translateY(${dy}px)`;
-    /* 读一次布局，强制浏览器记下这个起点，否则同一帧改两次会被合并掉 */
     void c.offsetHeight;
     c.style.transition = 'transform 160ms cubic-bezier(.2,.7,.3,1)';
     c.style.transform = '';
@@ -691,14 +776,12 @@ function flipColumns(mutate) {
       c.removeEventListener('transitionend', done);
     };
     c.addEventListener('transitionend', done);
-    /* 兜底：transitionend 在某些情况下不触发（元素被移除等），
-       残留的 transition 会让后续 hover 动画变慢，所以定个定时器清掉。 */
     setTimeout(done, 260);
   }
 }
 
-/* 找到指针所在列。用 getBoundingClientRect 判断，不用 elementFromPoint ——
-   指针下面是半透明的被拖卡片，elementFromPoint 会返回它自己。 */
+/* 指针在哪一列。用坐标判断，不用 elementFromPoint —— 被拖的是原生拖影，
+   DOM 里的源卡已 display:none，但占位块/半透明层仍可能干扰命中。 */
 function columnAtPoint(x, y) {
   const wall = $('#notesWall');
   if (!wall) return null;
@@ -708,53 +791,128 @@ function columnAtPoint(x, y) {
   }
   return null;
 }
-function lastCardIdIn(col) {
-  const cards = col.querySelectorAll('.note-card');
-  return cards.length ? cards[cards.length - 1].dataset.id : null;
-}
 
 function hidePlaceholder() {
   if (dragPh) dragPh.style.height = '0px';
 }
-/* 从回收站悬停区移回便签墙时要把占位块高度还原：
-   否则它会一直是 0 高，用户看到的落点空档消失，但松手仍会插进去。 */
 function showPlaceholder() {
-  if (dragPh && dragCardH) dragPh.style.height = dragCardH + 'px';
+  if (dragPh && dragCardH && dragPh.style.height !== dragCardH + 'px') dragPh.style.height = dragCardH + 'px';
 }
 
-/* 收尾：把被拖卡片恢复到文档流。
-   无论 drop 成功与否都要执行，否则卡片会永远停在被隐藏的状态。 */
-function endWallDrag() {
+function endDrag() {
   if (dragPh) { dragPh.remove(); dragPh = null; }
   if (dragSrcEl) {
     dragSrcEl.style.display = '';
-    delete dragSrcEl.dataset.dragOrigin;
     dragSrcEl = null;
   }
   dragCardH = 0;
 }
 
-/* 把 srcId 插到 targetId 的前面或后面。
-   before 为 null 时（列表视图没有占位块）退回「插到后面」的旧语义。 */
-async function dropOnNote(srcId, targetId, before = null) {
-  /* 首次拖拽先把老数据的 order 补齐，否则新位置永远排在它们前面 */
-  await noteStore.ensureOrder();
-  const list = await noteStore.listNotes();
-  const live = noteStore.filterRecycled(list);
-  const ids = live.map(n => n.id);
-  const from = ids.indexOf(srcId);
-  const to = ids.indexOf(targetId);
-  if (from < 0 || to < 0) return;
-  ids.splice(from, 1);
-  /* 移除后目标下标可能前移一位，重新取 */
-  const at = ids.indexOf(targetId);
-  const insertAt = before === true ? at : at + 1;
-  ids.splice(insertAt, 0, srcId);
+/* ── 落点提交 ──
+   用户第四轮定的规则是「置顶 → 更新时间倒序」，同时拖拽要能落到指定位置。
+   做法不是「拖完把 updatedAt 改成现在」（那样拖到中间也会弹回最前），
+   而是在落点前后两张便签的 updatedAt 之间插一个中间时间戳：
+   排序键仍然只有 updatedAt，但落点被精确表达出来。 */
+async function commitDrop(ids, pos) {
+  const srcId = dragSrcId;
+  if (!srcId) return;
+  const all = noteStore.filterRecycled(await noteStore.listNotes());
+  const byId = new Map(all.map(n => [n.id, n]));
+  const src = byId.get(srcId);
+  if (!src) return;
+
+  const beforeId = pos > 0 ? ids[pos - 1] : null;
+  const afterId = pos < ids.length ? ids[pos] : null;
+  const timeOf = id => {
+    const n = byId.get(id);
+    const v = n ? Date.parse(n.updatedAt) : NaN;
+    return Number.isFinite(v) ? v : 0;
+  };
+
+  /* 只和「同一置顶组」的邻居比较：置顶便签永远排在最前，
+     跨组的中间时间戳没有意义（排序时会按 pinned 再分一次组）。 */
+  const sameGroup = id => {
+    const n = byId.get(id);
+    return n && !!n.pinned === !!src.pinned;
+  };
+  const prev = beforeId && sameGroup(beforeId) ? beforeId : null;
+  const next = afterId && sameGroup(afterId) ? afterId : null;
+
+  const now = Date.now();
+  let ts;
+  if (!prev && !next) ts = now;
+  else if (!prev) ts = Math.max(now, timeOf(next) + 1000);      // 组内顶部
+  else if (!next) ts = timeOf(prev) - 1000;                      // 组内末尾
+  else ts = Math.round((timeOf(prev) + timeOf(next)) / 2);
+
+  /* 毫秒精度可能撞车，撞了就退让一格，保证排序结果与落点一致 */
+  if (prev && ts >= timeOf(prev)) ts = timeOf(prev) - 1;
+  if (next && ts <= timeOf(next)) ts = timeOf(next) + 1;
+
   try {
-    await noteStore.reorder(ids);
+    await noteStore.saveNote({ ...src, updatedAt: new Date(ts).toISOString() });
     await refreshLists();
     toast('顺序已更新');
-  } catch (e) { toast('排序失败：' + (e && e.message ? e.message : e), 'warn'); }
+  } catch (e) {
+    toast('排序失败：' + (e && e.message ? e.message : e), 'warn');
+  }
+}
+
+/* ── 回收弧 ──
+   固定在随手记页面最下方居中（不是便签墙下方），宽度为页面的一半。
+   平时隐藏，只有拖拽接近时才浮现并高亮；不弹任何确认框。 */
+function bindTrashArc() {
+  const page = $('.notes-page');
+  if (!page || page.dataset.arcBound) return;
+  page.dataset.arcBound = '1';
+
+  /* 捕获阶段拦截：必须在卡片/便签墙的 drop 之前决定「这是回收，不是排序」 */
+  page.addEventListener('dragover', e => {
+    if (!dragSrcId) return;
+    if (!isInTrashZone(e.clientX, e.clientY)) { hideTrashArc(); return; }
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    showTrashArc();
+    /* 悬在回收弧上时收起占位块：此刻用户是要丢弃，墙上不该还留着「会插到这里」的空档 */
+    hidePlaceholder();
+  }, true);
+
+  page.addEventListener('drop', e => {
+    if (!dragSrcId) return;
+    if (!isInTrashZone(e.clientX, e.clientY)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = dragSrcId;
+    hideTrashArc();
+    void recycleNote(id);
+  }, true);
+}
+
+/* 回收弧的命中区按「比可见弧稍大一圈」算：
+   用户不必把指针精确压到弧面上，接近就该亮起来。
+   判定用坐标，不依赖 event.target —— 弧本身是 pointer-events:none。 */
+function isInTrashZone(x, y) {
+  const arc = $('#trashArc');
+  if (!arc) return false;
+  const r = arc.getBoundingClientRect();
+  /* 命中区只比弧面外扩 16px：外扩太大时，拖到屏幕最下面那张便签的下半部
+     会被误判成「拖进回收站」，卡片反而拖不动（探针 64 实测踩到）。 */
+  const pad = 16;
+  return x >= r.left - pad && x <= r.right + pad
+      && y >= r.top - pad && y <= r.bottom + pad;
+}
+function showTrashArc() {
+  const arc = $('#trashArc');
+  if (!arc) return;
+  arc.classList.add('show', 'hot');
+  arc.setAttribute('aria-hidden', 'false');
+}
+function hideTrashArc() {
+  const arc = $('#trashArc');
+  if (!arc) return;
+  arc.classList.remove('show', 'hot');
+  arc.setAttribute('aria-hidden', 'true');
 }
 
 /* 拖到回收站：打 #已回收 标签 + 记 recycledAt（用户要求 4） */
@@ -809,12 +967,22 @@ async function refreshLists() {
   renderBody();
 }
 
+/* 切换标签筛选。必须带过程动画：
+   直接重绘会让整面墙「啪」地换掉，用户明确说过那样很生硬。 */
+function applyTagFilter(next) {
+  if (view.tag === next) return;
+  view.tag = next;
+  renderFilter();
+  renderBody({ animate: true });
+}
+
 function onInput(e) {
   if (e.target.id !== 'notesSearch') return;
   view.keyword = e.target.value;
   clearTimeout(searchTimer);
-  /* 只重绘 body：搜索框本身不重建，否则输入时焦点和光标位置都会丢 */
-  searchTimer = setTimeout(renderBody, 140);
+  /* 只重绘 body：搜索框本身不重建，否则输入时焦点和光标位置都会丢。
+     搜索同样走筛选动画，不然每敲一个字墙都闪一下。 */
+  searchTimer = setTimeout(() => renderBody({ animate: true }), 140);
 }
 
 /* ── 操作 ── */
@@ -978,24 +1146,28 @@ async function refreshAfterForm() {
   renderBody();
 }
 
-/* ── 设置（规格 5.5） ── */
+/* ── 设置 ──
+   用户第四轮明确：设置入口放在标签筛选行右侧，里面「暂时只有存储位置的设置」。
+   所以这里只做存储位置（含条数与占用这类同源信息）与导出/导入这类存储工具，
+   不再堆别的偏好项。 */
 async function openSettings() {
   let info;
   try { info = await noteStore.info(); }
   catch (e) { toast('读取存储信息失败：' + (e && e.message ? e.message : e), 'warn'); return; }
 
-  const kb = info.bytes < 1024 ? `${info.bytes} B` : info.bytes < 1048576 ? `${(info.bytes / 1024).toFixed(1)} KB` : `${(info.bytes / 1048576).toFixed(1)} MB`;
+  const kb = info.bytes < 1024 ? `${info.bytes} B` : info.bytes < 1048576 ? `${(info.bytes / 1024).toFixed(1)} KB` : `${(info.bytes / 1048576).toFixed(2)} MB`;
   const body = modal('随手记设置', `
     <div class="notes-set">
+      <div class="notes-set-h">存储位置</div>
+      <div class="kv"><span class="k">当前位置</span><span>${esc(info.location)}</span></div>
       <div class="kv"><span class="k">存储方式</span><span>${esc(info.label)}</span></div>
-      <div class="kv"><span class="k">存储位置</span><span>${esc(info.location)}</span></div>
       <div class="kv"><span class="k">便签条数</span><span>${info.count} 条${info.recycledCount ? `（回收站 ${info.recycledCount} 条）` : ''}</span></div>
       <div class="kv"><span class="k">占用空间</span><span>${kb}</span></div>
     </div>
     <div class="hint mt12">
       ${info.locationEditable
         ? '可以更换存储位置，数据会全量迁移。'
-        : '当前使用浏览器本地库，位置不可更改。浏览器本地库随浏览器数据一起清除，<b>请定期导出备份</b>。打包为桌面应用后可直接读写你选定的文件夹。'}
+        : '当前使用浏览器本地库，<b>位置不可更改</b>。数据只存在这台电脑的当前浏览器里，清理浏览器数据会一并删除——请定期用下面的按钮导出备份。'}
     </div>
     <div class="hint">随手记的数据与图书馆<b>完全独立</b>：不参与图书馆的备份与全局搜索，也不会出现在书内页面。</div>`,
     `<button class="btn sm" data-act="notes-export-json">导出 JSON</button>
