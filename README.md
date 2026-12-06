@@ -9,6 +9,16 @@
 - EPUB 引擎：[foliate-js](https://github.com/johnfactotum/foliate-js)（MIT，已裁剪 TTS）
 - 当前阶段：书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计 / 复习 / 陪读 / 随手记已点测；备份恢复与性能大文件指标见 `SELF-TEST.md`
 
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| **`docs/SESSION-HANDOFF-20261206.md`** | **最新交接**：阅读排版修复 + 随手记模块（6 个提交、数据层现状、18 条硬约束、6 次误判、待办） |
+| `HANDOFF-20261206.md` | 项目全局进度与架构总览 |
+| `docs/STAGE*-CONTRACT.md` | 逐阶段技术契约（接口定义的权威依据） |
+| `SELF-TEST.md` | 自测清单与探针说明 |
+| `变更说明.md` | 逐次改动记录 |
+
 ## 快速开始
 
 ```bash

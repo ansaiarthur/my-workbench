@@ -1,0 +1,568 @@
+# 本会话交接文档 · 阅读排版修复 + 随手记模块
+
+> **写给下一个接手开发的 Agent。**
+> 本文件只覆盖**本会话（2026-12-06 下午 → 傍晚）的改动**，不含项目更早的历史。
+> 项目全局背景请先读 `HANDOFF-20261206.md`；逐阶段技术契约见 `docs/STAGE5-CONTRACT.md` 与 `docs/STAGE6-CONTRACT.md`。
+>
+> | 项 | 值 |
+> |---|---|
+> | 起点提交 | `2812f94`（文档：项目进度总结） |
+> | 终点提交 | `9785a10`（随手记第二轮增强） |
+> | 本会话提交 | **6 个** |
+> | 新增标签 | `v0.6-typeset` `v0.6.1-toc` `v0.6.2-fold` `v0.7-panel` `v0.8-notes` `v0.8.1-notes-plus` |
+> | 分支状态 | `main` 与 `origin/main` 同步，已推送 |
+> | 规模变化 | 业务 JS 6089 → **7467** 行（+1378）；CSS 1536 → **1802** 行（+266） |
+
+---
+
+## 0. 一句话概括本会话做了什么
+
+两件事：
+
+1. **修复用户抱怨的「阅读功能做得非常差劲」** —— 查明根因**不是排版代码写得糙，而是一行 CSP 配置把书的整个样式表挡掉了**，外加目录渲染顺序错误。顺带把三栏布局做成可拖、页宽做成三种模式。
+2. **新增第二个一级功能「随手记」** —— 独立的本地便签本，与图书馆在数据/搜索/备份上完全隔离，含拖拽排序与回收站。
+
+---
+
+## 1. 六个提交逐条说明
+
+### 1.1 `68cad1a` 排版与目录修复（tag `v0.6-typeset`）
+
+**用户原话**：「我的工作台的阅读功能做的非常差劲，首先是目录做的不完整，正文部分也没有首行缩进，排版也没按照 epub 原文内容排布」
+
+#### 根因一：CSP 缺 `blob:`（这是本会话最重要的发现）
+
+foliate 加载书的样式表时不是把 `<link href="style.css">` 交给浏览器，而是：
+
+1. 读出 CSS 文本
+2. 把其中的 `url()` 重写为 `blob:` URL
+3. 用 `createURL()` 挂回 `<link>`
+
+书页本身也是 `blob:` 文档，相对路径在里面解析不了，所以这一步无法省略。
+
+原来的 `style-src 'self' 'unsafe-inline'` 不含 `blob:` → **样式表加载失败 → 书里所有排版声明整份丢失**，只剩本项目的主题 CSS。
+
+实测证据（同一本书、同一份代码，只改 CSP）：
+
+| 检测项 | 改前 | 改后 |
+|---|---|---|
+| 正文 `text-indent` | `0px` | `32px`（正好 2em） |
+| `h2` 颜色（书里写 `#03C`） | `rgb(51,49,46)` 主题色 | `rgb(0,51,204)` |
+| `h2` 对齐（书里写 center） | `start` | `center` |
+| `h2` 字重（书里写 800） | `700` | `800` |
+
+**修法**（`server.js` 第 36/38 行）：
+
+```js
+"style-src 'self' 'unsafe-inline' blob:",
+"font-src 'self' data: blob:",
+```
+
+`font-src` 同理：书用 `@font-face` 内嵌的字体也是 blob: URL。
+
+#### 根因二：目录广度优先拼接
+
+原实现「先列本层全部，再列下一层全部」，而真实 NCX 把子章节嵌在父项内部，导致顺序错乱：
+
+```
+错（原）                        对（现）
+前言                            前言
+第一部分 基础                    第一部分 基础
+第二部分 进阶  ← 错位            　第1章 入门
+　第1章 入门                    　　1.1 小节甲
+　1.1 小节甲                     　　1.2 小节乙
+　1.2 小节乙                    　第2章 大众疯狂
+　第2章 大众疯狂                 第二部分 进阶
+```
+
+改为深度优先 `flattenToc()`，同时补了折叠、当前章高亮、当前章自动滚到可视区中部。
+
+#### 排版语义：改为「尊重原书」（用户选定方案 A）
+
+**靠 CSS 层叠而不是 JS 判断**：书的类选择器（`.calibre2`）特异性高于本项目的元素选择器（`p`），所以：
+
+- 不写 `!important` → 书赢（书的排版优先）
+- 书没声明该属性 → 我们的普通声明才生效（正好是「兜底」）
+- 用户勾选「强制」→ 加 `!important` 反压
+
+不需要任何 if-else 判断。
+
+#### 顺带修的隐藏 bug：字号基准位置
+
+书的字号几乎都是 em（`.calibre { font-size: 0.875em }`），em 相对父级计算。
+
+基准放 `body` 会被书的 body 规则顶掉 → **字号滑块失灵**。必须放 `html`。
+
+### 1.2 `67df985` 目录交互修正（tag `v0.6.1-toc`）
+
+用户反馈三点，其中第 2 点是**我上一轮引入的 bug**：
+
+| 问题 | 根因 | 修法 |
+|---|---|---|
+| 子标题显示不全 | 左栏仅 240px，长小节名必然截断 | 每行加原生 `title`，悬停看全文 |
+| **读子章节时父章节收不起来** | `renderLeftBody` 每次重绘都调 `expandTocAncestors` 按当前章展开，把用户手动折叠的节点顶回来 | 加 `lastAutoExpandKey`，自动展开只在「当前章变了」时执行一次 |
+| 切换字体后正文没变化 | 书的 `.calibre2 { font-family }` 类选择器压过我们的 `body` 元素选择器 | `font-family` 一律 `!important`，并把选择器扩到正文常见容器 |
+
+**为什么用原生 `title` 而不是自绘浮层**：左栏是 `overflow:auto` 的滚动容器，自绘浮层会被裁掉；原生提示不受裁剪影响，也不需要额外 JS。
+
+**字体为什么是例外（始终强制）**：字号/行距/缩进可以「书优先」（那是书的版式设计），但字体是用户在设置面板里主动挑的——选了没反应不叫「尊重原书」，叫功能坏了。这个取舍与 SageRead 一致（它默认 `overrideLayout: false` 但 `overrideFont: true`）。
+
+注意：只写 `body` 不够，书的类规则会盖住继承值，必须扩到：
+
+```css
+body, p, li, dd, dt, blockquote, td, th, figcaption, section, article,
+div:not(:has(pre)) { font-family: <用户选的> !important; }
+pre, code, kbd, samp, tt { font-family: <mono> !important; }
+```
+
+代码块保留等宽——那是语义，不是排版偏好。
+
+### 1.3 `9aa28ed` 折叠可见性 + 页宽上限（tag `v0.6.2-fold`）
+
+用户反馈两点：
+
+**① 收起父章节后看不出当前读的是哪一节**
+
+试了两版才定稿（两次都被截图否掉）：
+
+| 方案 | 结果 |
+|---|---|
+| 左侧竖线 + 三角变色 | 太隐晦 |
+| 父章节名后跟 `· 当前章名` | 240px 左栏放不下两个标题，父章节名被挤成「第一部…」 |
+| **提示独立成一行小字** ✅ | `↳ 1.1 小节甲`，父章节名完整保留 |
+
+点这一行直接展开（`toc-reveal`）。
+
+**② 页宽上限 900 太窄**
+
+滑块 900 → 1800，并新增「占满可用宽度」开关。
+
+**关键实现约束**：`max-inline-size` 必须是**绝对 px**。因为 foliate 会把它乘进 CSS 变量算网格：
+
+```css
+--_max-width: calc(var(--_max-inline-size) * var(--_max-column-count-spread));
+```
+
+**百分比会让 `calc` 失效**。「占满」的实现是传一个远大于容器的值（`99999px`），它的网格中间列是 `minmax(0, --_max-width)`、两侧 `1fr`，给足够大的值后中间列自然收敛到容器宽度、两侧归零。
+
+### 1.4 `487e677` 左栏可拖 + 页宽三模式 + 数值实时显示（tag `v0.7-panel`）
+
+用户反馈三点：
+
+**① 左栏也要能拖动改宽** —— 原来只有右栏有把手，左栏写死 240。
+
+新增 `#leftResizer` 与 `ui.leftWidth`（180–420，默认 240），松手落盘。
+
+只在 `open` 态显示把手：图标条（56px）与隐藏态没有可调宽度，留着是「拖了没反应」的假把手。
+
+拖动时临时关掉左栏的 `.16s` 过渡，否则把手跟不上鼠标。
+
+**② 页宽改成百分比**
+
+原来只有 `widthFull` 布尔值，改为 `widthMode: 'pct' | 'px' | 'full'`，默认 `pct` 100%。
+
+`widthPct`（40–100）与 `width`（夹取 **720–1800**，滑块 min 显示 480）两个值都保留，切换单位不互相覆盖。旧 `widthFull: true` 自动迁移为 `'full'`。
+
+**新增 `textAvailWidth()` / `effectiveInlineSize()`**：求正文可用宽度（整行宽 − 左右栏 − 拖拽条）再折算。这样**拖动左右栏时 pct 模式的正文自动跟着变**，不会出现「页宽 1140 但只剩 800 可用」。
+
+**新增 `reflowWidth()`**：只改 `max-inline-size` 一个属性，不重建文档、不重放标注、不重写工具栏，带 60ms 合并。拖拽与窗口缩放走它，`applyLayout()` 只负责参数变更。
+
+为什么分开：`applyLayout` 会触发 `setStyles` 导致文档重排，拖动时每帧都做太重、手感发涩。
+
+**③ 排版面板数值不随拖动更新（bug）**
+
+根因：数值写死在 label 文本里（`字号（17px）`），而 `modal()` 只渲染一次，`input` 事件只改了 `state.layout`、没碰 DOM。
+
+修法：每个 label 里放独立的 `<b id="layXxxVal">`，`syncLayVals()` 统一刷新。
+
+页宽那行同时显示百分比、折算 px 与可用宽度：`60% · 约 923px（可用 1539px）`。
+
+### 1.5 `a838043` 新增随手记模块（tag `v0.8-notes`）
+
+按用户提供的《随手记功能规格说明.md》实现第二个一级功能。
+
+**与规格的四处偏差（已逐条与用户确认）**：
+
+| 冲突点 | 规格说法 | 实际做法 | 理由 |
+|---|---|---|---|
+| 主题基调 | 固定「深潭深色 + 薄荷绿」 | 跟随全局 16 套主题 | 项目有 12 浅 + 3 深，默认浅色晨雾；固定深色会与图书馆视觉割裂 |
+| 存储实现 | 三种适配器全做 | 本期只做 `IndexedDBAdapter`，接口按规格 5.1 预留 | File System Access API 只能 Chromium 桌面、需手势授权、刷新后权限失效、headless 探针无法自动测 |
+| 备份归属 | 未明确 | **完全独立**，全局备份不含便签 | 规格 1.2 要求「数据互不打通」 |
+| 搜索 | 只检索自身 | 独立搜索框，不接入 Ctrl K | 同上 |
+
+其余 7 个待确认项（规格 10.2）按 MVP 默认执行：要颜色+标签、用弹窗、默认便签墙、做导出不做回收站、不做待办勾选、默认目录名「我的便签」、不限定浏览器。
+
+**核心决定：便签存独立 IndexedDB（`my-workbench-notes`）**
+
+这不是洁癖，是隔离的**结构保证**。图书馆的 `exportAll()` 遍历自己的 `STORES`——如果便签塞进同一个 DB 并加进 `STORES`，备份就会把便签一起导出，隔离立刻破掉。独立 DB 让「备份不含便签」变成不可能违反的事实，而不是靠每个调用点记得过滤。
+
+**StorageAdapter 抽象层**（规格 5.1）：`noteStore.js` = `IndexedDBAdapter` + 注册表 + 对外门面。将来加 `FileSystemNativeAdapter` 只需实现同样签名并注册，上层视图代码一行不改。
+
+**三处 UI 取舍**：
+
+| 取舍 | 理由 |
+|---|---|
+| 便签墙用 CSS 多列而非 grid | 便签高度随内容变，grid 会拉齐行高产生大片空白，失去「随手贴」观感 |
+| 颜色只存 key，色值交给 CSS | JS 拼 HSL 字符串在切主题时不会更新（书架封面的同款教训） |
+| 外壳只建一次，输入只重绘 body | 每次 `render()` 会重建搜索框，焦点和光标位置都会丢 |
+
+### 1.6 `9785a10` 随手记第二轮增强（tag `v0.8.1-notes-plus`）
+
+用户试用 MVP 后提四点，其中第 2 点「取消语义」**明确要求保持不变**：
+
+| 需求 | 实现 |
+|---|---|
+| ① 列数可设 4–7 | 墙按钮**二次点击**弹面板（贴按钮下方），带列数预览 |
+| ② 取消语义 | **保持不变**（丢弃本次编辑） |
+| ③ 便签可拖拽排序 | 墙与列表都可用；顺序**仅按手动**，不按时间线 |
+| ④ 底部回收站 | 拖入即回收 + 自动打 `#已回收` 标签，可恢复 / 彻底删 / 清空 |
+
+**数据模型新增两个字段**：
+
+```js
+order: number,        // 手动排序位置，缺失时 MAX_SAFE_INTEGER
+recycledAt: string,   // 非空 = 在回收站
+```
+
+- `order` 用数字而非数组下标快照：重排时只需改受影响的两条。
+- `recycledAt` 用时间戳而非布尔：以后做「保留 30 天自动清理」不用改模型。
+
+**排序规则改为「手动优先」**：`置顶 → order 升序 → updatedAt 倒序兜底`。
+
+`ensureOrder()` 在首次拖拽时把老数据按当前显示顺序补齐编号，否则它们全是 `MAX_SAFE_INTEGER`，新拖的位置永远排在后面，看起来像没生效。
+
+**为什么用 HTML5 `draggable` 而不是 pointer 事件**：便签里有可点击的正文与按钮，pointer 方案要自己区分「点击」与「拖拽」，拖 3px 就变成拖拽会让便签点不开。HTML5 拖拽自带拖影、自动滚动、跨容器语义。代价是触屏不支持——用 `@media (hover: none)` 降级。
+
+**回收站的设计取舍**：
+
+- 回收 = 打标签 + 记时间，不是真删。两者都要：标签是用户可见标记，`recycledAt` 是内部状态。
+- 回收站视图**不显示投放区**：避免「把回收站里的东西再拖进回收站」这种无意义操作。
+- 回收站行的操作按钮**常显**，不像主列表悬停才出：这是低频页面，用户进来就是要做「恢复/彻底删」，藏起来找不到入口。
+
+---
+
+## 2. 本会话修的 5 个真 bug（都有明确根因）
+
+| # | bug | 根因 | 提交 |
+|---|---|---|---|
+| 1 | 书的排版整份丢失（缩进/居中/字重全失效） | CSP `style-src` 缺 `blob:`，foliate 重写后的样式表 URL 被拦 | `68cad1a` |
+| 2 | 目录层级错乱 | 广度优先拼接，子章节被挪到所有父章节之后 | `68cad1a` |
+| 3 | 读子章节时父章节收不起来 | 每次重绘都按当前章展开祖先，把用户折叠顶回来 | `67df985` |
+| 4 | 切换字体没反应 | 书的类选择器压过 `body` 元素选择器 | `67df985` |
+| 5 | 排版面板数值不更新 | 数值写死在 label 文本里，`modal()` 只渲染一次 | `487e677` |
+
+**第二轮随手记又修了 3 个**：
+
+| # | bug | 根因 |
+|---|---|---|
+| 6 | 列数面板点击完全没反应 | 面板挂在 `document.body` 上，`onClick` 监听在 `root` 上，事件不冒泡到 root |
+| 7 | 恢复后仍停在回收站视图 | `restoreNote` 没清 `view.tag` |
+| 8 | **自动保存过的半成品取消不掉** | `persistDraft` 把 `draftIsNew` 置 `false`，取消时判断不出「这是本次新建的」 |
+
+第 8 个最隐蔽：只在「新建 → 输入 → 等自动保存落盘 → 点取消」这条路径上出现，而它正是最常用的路径。根因是**把「本次编辑的性质」和「有没有落盘过」混成了一个变量**。
+
+---
+
+## 3. 本会话的 6 次误判（记录以免重犯）
+
+这几次都是「看起来像 A，实际是 B」，值得下一个 Agent 特别警惕。
+
+### 3.1 用 `measureText` 量中文字宽判断字体是否生效
+
+四种字体栈全部得到 `192.0`，差点得出「本机没有这些字体」的错误结论。
+
+**实际是中日韩字形天然全角等宽，宽度无法区分中文字体。**
+
+改用 canvas 绘制后比对像素指纹，才测出四种字体 4/4 完全不同。
+
+**教训**：判断「字体有没有变」只能看 `computedStyle.fontFamily` 或像素，不能看宽度。
+
+### 3.2 截图里正文两侧留白大，疑似页宽失效
+
+实测 2248px 窗口下 `#readerHost` 宽度正好等于 `layout.width`（760px），**留白是页宽设置本身的效果，不是 bug**。
+
+### 3.3 自造测试书 CSS 没生效
+
+原因是忘了把 `style.css` 登记进 `content.opf` 的 `<manifest>`，不是 CSP 问题。
+
+foliate 的 `loadHref` 只重写 manifest 里登记过的 href，未登记则保留相对路径，在 blob 文档里加载失败。**这会伪装成「书 CSS 不生效」，与真正的 CSP 问题混淆。**
+
+### 3.4 探针里缓存 DOM 引用
+
+`renderFilter()` 会重建整行胶囊，缓存下来的按钮引用已从 DOM 摘掉，点击无效。
+
+**教训**：任何 `renderXxx()` 之后都不能沿用之前的元素引用。
+
+### 3.5 探针 HTML 里写内联 `<script type="module">`
+
+CSP 是 `script-src 'self'`（不含 `'unsafe-inline'`），内联脚本被**静默禁用**，探针完全不执行、输出停在 `start` 且无报错。
+
+**教训**：探针必须走外部 `.js` 文件。`ui.js` 的注释里也记着同一个坑。
+
+### 3.6 折叠父章节的提示挤掉了父标题
+
+第一版把「当前章名」塞在父章节名后面，240px 左栏放不下两个标题，父章节名被压成「第一部…」。
+
+**教训**：窄容器里两个标题不能抢同一行，必须分行。
+
+---
+
+## 4. 数据层现状（最重要的一节）
+
+### 4.1 两个完全独立的 IndexedDB
+
+| | 图书馆 | 随手记 |
+|---|---|---|
+| DB 名 | `my-workbench` | **`my-workbench-notes`** |
+| 版本 | v2 | v1 |
+| store 数 | 10 | 1 |
+| store 清单 | `books, annotations, bookmarks, sessions, skills, chunks, meta, cards, reviewLogs, studySessions` | `notes` |
+| 备份 | 侧边栏「备份与导出」 | 设置页自己的导出 md/json |
+| 搜索 | Ctrl K 全库搜索 | 独立搜索框 |
+| 状态 | `views/library/state.js` | `views/notes/index.js` 模块内 `view` 对象 |
+| 路由 | `#/library` | `#/notes` |
+
+**没有共享任何 store、任何状态对象、任何事件。** 只共用 CSS 变量（主题）。
+
+### 4.2 便签数据模型
+
+```js
+{
+  id: string,          // 必填，缺失直接抛错
+  title: string,       // 可选，最长 200
+  content: string,
+  color: string,       // 'moss' | 'sand' | 'slate' | 'plum' | 'teal'
+  tags: string[],      // 去重、去空白、最多 20 个
+  pinned: boolean,
+  order: number,       // 手动排序位置
+  recycledAt: string,  // 非空 = 在回收站
+  createdAt: string,   // ISO
+  updatedAt: string,   // ISO
+  fileName: string     // 仅文件目录模式用，IDB 模式留空串保持模型形状一致
+}
+```
+
+**字段收口统一在 `normalizeNote()`**：颜色不在白名单降级为 `moss`、标签去重 trim、缺失字段兜底。渲染层不再兜底——那时已经晚了。
+
+### 4.3 `noteStore` 完整 API
+
+```js
+import { noteStore } from './lib/noteStore.js';
+
+// 常量
+noteStore.COLORS            // ['moss','sand','slate','plum','teal']
+noteStore.RECYCLE_TAG       // '已回收'
+noteStore.isRecycled(n)     // → boolean
+noteStore.filterRecycled(list)
+noteStore.filterTrash(list)
+
+// StorageAdapter 接口（规格 5.1）
+await noteStore.init()
+await noteStore.listNotes()          // 已排序
+await noteStore.getNote(id)
+await noteStore.saveNote(note)       // 内部 normalizeNote
+await noteStore.deleteNote(id)
+await noteStore.info()               // { count, recycledCount, bytes, location, locationEditable, label }
+await noteStore.changeLocation(h)    // IDB 模式明确抛错
+
+// 手动排序
+await noteStore.reorder(orderedIds)  // 传拖完之后的完整 id 顺序
+await noteStore.ensureOrder()        // 老数据补齐 order
+
+// 回收站
+await noteStore.recycle(id)          // 打 #已回收 标签 + 记 recycledAt
+await noteStore.restore(id)          // 清 recycledAt + 移除 #已回收 标签
+await noteStore.purge(id)            // 彻底删除
+await noteStore.purgeAll()           // 清空回收站
+
+// 导出导入
+await noteStore.exportAll('md'|'json')  // → { fileName, mime, content }
+await noteStore.importJSON(text)
+```
+
+### 4.4 `settings` 新增/改动的字段
+
+```js
+layout: {
+  fs: 17, lh: 1.9, font: 'serif', para: 10, indent: 2, columns: 1, mode: 'paginated',
+  overrideLayout: false,        // 新增：默认 false＝尊重原书
+  widthMode: 'pct',             // 新增：'pct' | 'px' | 'full'，替代旧的 widthFull 布尔
+  width: 760,                   // px 模式宽度
+  widthPct: 100                 // pct 模式百分比（40–100）
+},
+ui: {
+  left: 'open', leftWidth: 240, // leftWidth 新增（180–420）
+  rightOpen: true, rightWidth: 380, reading: 'compare'
+},
+notes: {                        // 新增整个键
+  wallColumns: 4,               // 便签墙列数 4–7
+  viewMode: 'wall'              // 'wall' | 'list'
+}
+```
+
+**旧设置迁移**：`layout.widthFull === true` 且无 `widthMode` → 迁移为 `'full'`（在 `enterReader` 里做）。
+
+---
+
+## 5. 本会话新增/修改的文件清单
+
+### 5.1 新增文件
+
+| 文件 | 非空行 | 作用 |
+|---|---|---|
+| `assets/js/lib/noteStore.js` | 301 | 随手记数据层：独立 DB + StorageAdapter + 门面 |
+| `assets/js/views/notes/index.js` | 717 | 随手记全部 UI（便签墙/列表/表单/设置/拖拽/回收站） |
+| `assets/css/notes.css` | 224 | 随手记样式（含主题感知便签底色） |
+| `docs/STAGE5-CONTRACT.md` | — | 第五阶段契约：排版修复完整分析 |
+| `docs/STAGE6-CONTRACT.md` | — | 第六阶段契约：随手记完整分析 |
+| `assets/_typeset-book.epub` | 7.2KB | 仿 calibre 排版测试书（class 缩进 + em 字号链 + 三级嵌套目录 + 30 字长标题） |
+| `tools/_gen-typeset-book.mjs` | — | 重建上面那本测试书 |
+| `tools/cdp-{toc,width,panel,notes,notes2}-shot.js` | — | 5 个截图脚本 |
+
+### 5.2 修改文件
+
+| 文件 | 改动 |
+|---|---|
+| `server.js` | CSP 加 `blob:`（style-src / font-src），附大段注释说明原因 |
+| `assets/js/views/library/reader.js` | 目录 DFS + 折叠 + `↳ 当前章名`；左栏拖拽；页宽三模式；`reflowWidth()`；排版面板数值实时化 |
+| `assets/js/views/library/state.js` | `readerCSS()` 重写：拆「兜底」与「强制」两层，字号基准挪到 `html` |
+| `assets/js/lib/settings.js` | `layout` 新增 `overrideLayout`/`widthMode`/`widthPct`；`ui` 新增 `leftWidth`；新增 `notes` 键 |
+| `assets/css/library.css` | `.toc-caret`/`.toc-n`/`.toc-holds-row`/`.pane-resizer.left` |
+| `assets/js/app.js` | 路由表加 `notes` |
+| `index.html` | 侧边栏加「随手记」入口；引入 `notes.css` |
+| `.gitignore` | 放行 `tools/_gen-*.mjs` |
+| `README.md` / `SELF-TEST.md` / `变更说明.md` / `HANDOFF-20261206.md` | 同步更新 |
+
+### 5.3 探针（本会话新增 12 支，共 69 支）
+
+| 探针 | 断言 | 覆盖 |
+|---|---|---|
+| `_probe53` | 29 | CSP 生效（书 CSS 加载）+ 目录 DFS 顺序 + 折叠 + 缩进层级 |
+| `_probe54` | 14 | 尊重原书语义（书缩进不被兜底盖掉、标题不污染、字号随 html 缩放、overrideLayout 反压、深色不漏白底） |
+| `_probe55` | 18 | 长标题 title 完整 / 父章节可收起 / 字体切换生效 |
+| `_probe55e` | 8 | 页宽滑块生效 / `pre/code` 保持等宽 / 三种字体两两不同 |
+| `_probe56` | 20 | 折叠后定位（竖线 + 提示行 + 父标题不被挤压 + 点提示展开）/ 页宽占满 |
+| `_probe57` | 28 | 左栏拖拽 + 范围夹取 + 落盘 + 三种页宽折算 + 拖动侧栏后 pct 跟随 + 四滑块数值实时更新 |
+| `_probe58` | 56 | 随手记：存储 CRUD / 规范化 / 排序 / **模块隔离** / 墙⇄列表 / 搜索 / 标签 / 自动保存 / 空便签不落盘 / 删除撤销 / 导出导入回环 |
+| `_probe58b` | 18 | **真实 `app.js` 路由链路** + 主题跟随（深浅底色亮度 236→53） |
+| `_probe59` | 53 | 列数面板（二次点击/4–7/预览/持久化/范围夹取）、拖拽（墙+列表/持久化/**手动顺序胜过时间**）、回收站（拖入/标签/恢复/彻底删/清空）、取消语义回归 |
+
+`_probe58b` 单独存在的原因：`_probe58` 直接 `mount()` 绕过了路由。项目踩过「测了函数，没测入口」的坑。
+
+**全量回归**：19 个探针 + 单测 11/11 全绿。
+
+---
+
+## 6. 硬约束（下一个 Agent 必须遵守，违反会静默出错）
+
+### 6.1 阅读器相关
+
+1. **`style-src` / `font-src` 必须含 `blob:`** —— 去掉会静默丢失所有书的排版，且没有任何报错。
+2. **`max-inline-size` 必须是绝对 px** —— 百分比让 foliate 的 `calc` 失效，正文会塌成窄条。
+3. **字号基准必须写在 `html` 上** —— 写 `body` 会被书的 body 规则顶掉，字号滑块失灵。
+4. **目录折叠 key 用 `item.id`，不用 label** —— 真实书里「小结」「前言」这类标题会重复。
+5. **折叠权高于自动定位** —— 自动展开只在换章时执行一次，否则用户收不起父章节。
+6. **背景色/文字色/字体始终 `!important`** —— 前两个是主题契约（16 套主题下不能闪白纸），字体是用户明确指令。
+7. **自造测试书的 CSS 必须登记进 `content.opf` 的 `<manifest>`** —— 否则伪装成「书 CSS 不生效」。
+
+### 6.2 随手记相关
+
+8. **便签存独立 DB `my-workbench-notes`** —— 塞进主 DB 会让图书馆备份把便签一起导出，隔离破掉。
+9. **颜色只存 key，色值交给 CSS** —— JS 拼 HSL 字符串在切主题时不会更新。
+10. **`renderFilter()` 之后不能沿用旧 DOM 引用** —— 它重建整行胶囊。
+11. **`loadNotes()` 必须同时刷新 filter 与 body** —— 否则标签列表停在旧数据（真实 bug）。
+12. **搜索框不重建** —— 每次输入只重绘 body，否则焦点丢失。
+13. **空便签不落盘** —— 避免便签墙上出现空白卡。
+14. **`draftIsNew` 描述「本次编辑的性质」，不是「有没有落盘」** —— 两者混用会让取消删不掉半成品。
+15. **排序只认 `order`** —— 用户要求「仅以手动拖拽为主，不按时间线」；`updatedAt` 只作同序兜底。
+16. **挂在 `document.body` 上的浮层要自己绑事件** —— 事件不冒泡到 `root` 上的监听器。
+
+### 6.3 测试相关
+
+17. **探针 HTML 里不能写内联 `<script>`** —— CSP `script-src 'self'` 会静默禁用，探针根本不执行。
+18. **判断字体是否变化不能看文本宽度** —— 中日韩字形天然全角等宽。
+
+---
+
+## 7. 环境与命令
+
+```powershell
+cd "E:\Own projects\个人工作台\my-workbench"
+
+# 启动（或双击 start.bat）
+node server.js            # http://127.0.0.1:8761
+
+# 两个模块入口
+# http://127.0.0.1:8761/#/library
+# http://127.0.0.1:8761/#/notes
+
+# 跑单个探针
+node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe59.html" 180000
+
+# 截图（可指定主题）
+node tools/cdp-notes2-shot.js "preview-x" "shentan"
+node tools/cdp-toc-shot.js "preview-toc"
+
+# 重建排版测试书
+node tools/_gen-typeset-book.mjs
+
+# 单测
+node assets/js/views/library/study/scheduler.test.mjs
+
+# 语法检查（ESM 项目无 "type":"module"，要复制成 .mjs 再 check）
+# 见 SELF-TEST.md 的完整脚本
+```
+
+**端口说明**：8761 是本项目；**8733 是旧的 `personal-workbench` 项目，别混**。
+
+---
+
+## 8. 已知未做 / 下一步候选
+
+用户在本次会话末尾明确指示：**P0–P3 先不做**，优先做随手记；「如果能在不影响随手记开发的前提下并行，也可以做」。随手记已完成，所以现在可以回头做这些。
+
+### 8.1 待办清单（已核实代码，不是猜的）
+
+| 优先级 | 事项 | 核实结果 |
+|---|---|---|
+| **P0** | **备份端到端回归** | 两个具体隐患：① `exportAll()` 仍是 `version: 1`（DB 已 v2）；② `importAll()` 的 `cache.clear()` 在写入**之后**，恢复中途失败会残留「部分新+部分旧」的缓存状态。**本项目所有数据只在本机 IndexedDB，从未实测过「导出→清空→恢复」** |
+| **P1** | **补学习埋点** | `studySessions` 是空 store：`putStudySession` 全项目**零调用点**，只有删书时在读它。`reviewLogs` 只写不读（除删书级联清理）。统计面板要做得先补埋点 |
+| **P2** | **修 `prevFraction` 近似** | `chapterEnd.js` 的 `prevFraction` 是**整书**进度不是单章进度，导致「从目录跳章漏触发」「短书后段误触发」。`progressDone`/`scrollBottom`/`dwellTime` 三个策略仍是返回 `false` 的空壳 |
+| **P3** | **复习统计面板** | 等 P1 埋点跑一段时间、有数据之后再做 |
+
+### 8.2 随手记的后续候选（规格 4.2 增强项 + 5.1 适配器）
+
+| 项 | 为什么留后 |
+|---|---|
+| `FileSystemBrowserAdapter` | 只能 Chromium 桌面、需手势授权、刷新后权限失效、探针无法自动测 |
+| `FileSystemNativeAdapter` | 需先打包桌面应用 |
+| 时间线/按日期分组 | 便签墙 + 相对时间已能表达，等用户反馈 |
+| 待办勾选 | 用户确认首版不做，保持纯笔记 |
+| 回收站自动清理 | 用户尚未要求；`recycledAt` 用时间戳已为此预留 |
+
+### 8.3 两个待用户确认的设计细节（本会话末尾提出，未回复）
+
+1. **拖拽落点语义**：现在是「插到目标卡片后面」。用户可能期望「插到前面」或按鼠标在卡片上半部/下半部决定。
+2. **回收站是否设自动清理**：现在不会自动删。若担心堆积可加「超过 30 天自动清空」。
+
+---
+
+## 9. 给下一个 Agent 的三条建议
+
+### 9.1 先问用户试用发现了什么
+
+本会话最有价值的两个提交（`68cad1a` 修 CSP、`487e677` 修数值不更新）**都不是计划出来的，而是用户试用后反馈的**。用户的原话往往指向一个完全没预料到的根因——比如「排版没按原文」的真实原因是 CSP，而不是排版 CSS 写得不好。
+
+### 9.2 修 bug 前先做定向实验，不要靠猜
+
+本会话有 6 次误判（见第 3 节），全部发生在「看一眼觉得是 A 就直接改」的时候。有效的做法是写一个**只验证单一变量的最小探针**：
+
+- 怀疑 CSP → 同一本书同一份代码，只改 CSP 头，量 `text-indent`
+- 怀疑字体没生效 → 往书页注入一条 `.calibre2 { font-family: KaiTi }` 看切换是否被挡
+- 怀疑页宽失效 → 直接量 `#readerHost` 的 `getBoundingClientRect().width` 对比 `layout.width`
+
+### 9.3 视觉结论必须看截图，不能只看断言
+
+本会话有 2 个设计（折叠提示的两种方案）是**被截图否掉的**——断言全过，但截图一看就知道不行（竖线太隐晦 / 父标题被挤成「第一部…」）。
+
+断言能证明逻辑对，不能证明看起来对。
