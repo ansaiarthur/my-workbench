@@ -21,13 +21,21 @@ const MIME = {
 };
 
 /* connect-src 允许 https 与本机任意端口：直连模式下可连 Ollama / LM Studio；
-   默认链路走 /api/ai/* 转发，页面只与同源通信，不受 CORS 与混合内容影响。 */
+   默认链路走 /api/ai/* 转发，页面只与同源通信，不受 CORS 与混合内容影响。
+
+   style-src 与 font-src 必须放行 blob:，否则书的排版整体失效。
+   foliate 不是直接把 <link href="stylesheet.css"> 留给浏览器，而是把书的 CSS 读出来、
+   重写里面的 url() 为 blob:，再用 createURL() 挂回 <link>（见 epub.js 的 loadReplaced/replaceCSS）。
+   书页本身也是 blob: 文档，相对路径在里面解析不了，所以这一步无法省略。
+   实测（探针 _probe53c/53e）：缺 blob: 时 .calibre2 的 text-indent:2em 算出 0px、
+   h2 的 color:#03C 变成主题色、text-align:center 变 start —— 书里所有排版声明全部丢弃，
+   只剩本项目的主题 CSS 生效。font-src 同理：书用 @font-face 内嵌的字体也是 blob: URL。 */
 const CSP = [
   "default-src 'self' blob:",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline' blob:",
   "img-src 'self' data: blob:",
-  "font-src 'self' data:",
+  "font-src 'self' data: blob:",
   "frame-src 'self' blob:",
   "connect-src 'self' https: http://localhost:* http://127.0.0.1:*",
   "worker-src 'self' blob:",

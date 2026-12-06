@@ -234,7 +234,16 @@ function onRelocate(e) {
   const foot = $('#readerFoot');
   if (foot) foot.innerHTML = `<span>第 ${state.sectionIndex + 1} 章 / 共 ${chapterCount()} 章</span><span>进度 ${Math.round(state.fraction * 100)}%</span>
     <span style="margin-left:auto">跳转：<input id="gotoPct" class="inp" style="width:58px;display:inline-block;padding:2px 6px;font-size:11.5px" placeholder="%"> <button class="btn sm" data-act="goto-pct">前往</button></span>`;
-  $$('.toc-item').forEach(el => el.classList.toggle('on', el.dataset.label === (d.tocItem?.label || '')));
+  /* 目录高亮按 item 的稳定 key 比对，不比 label：真实书里「小结」「前言」这类标题会重复，
+     按 label 高亮会同时点亮好几行。当前章若被折叠或不在可视区，重渲染左栏让它露出来；
+     只在「当前 key 变了」时才重渲染，否则每次 relocate（翻页也算）都重建 DOM 会很卡。 */
+  const activeKey = activeTocKey();
+  if (activeKey !== state.__tocActiveKey) {
+    state.__tocActiveKey = activeKey;
+    if (state.leftTab === 'toc' && $('#leftBody')) void renderLeftBody();
+  } else {
+    $$('.toc-item').forEach(el => el.classList.toggle('on', el.dataset.key === activeKey));
+  }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     if (!state.book) return;
@@ -380,17 +389,82 @@ export async function renderPanes() {
   await renderRightBody();
 }
 
+/* 目录折叠状态：key 用 foliate 分配的 item.id（progress.js 的 assignIDs 按深度优先编号，
+   同一本书每次打开都一致）。不能拿 label 当 key——真实书里「小结」「前言」这类标题会重复，
+   用 label 会导致折叠一个连带折叠另一个。 */
+const tocCollapsed = new Set();
+let tocBookId = null;
+
+/* 目录项的稳定 key：优先 foliate 的 id，退回 href，最后退回 label */
+function tocKeyOf(item) {
+  if (item?.id !== undefined && item.id !== null) return 'i' + item.id;
+  if (item?.href) return 'h' + item.href;
+  return 'l' + (item?.label || '');
+}
+
+/* 深度优先展开成扁平列表 —— 必须 DFS，不能「先列本层再列子层」。
+   为什么：真实 EPUB 的 NCX 把子章节嵌在父项内部（第一部分 → 第1章 → 1.1），
+   按层拼接会把「第二部分」排到「第1章」前面，层级关系整体错乱。
+   折叠的节点不展开其子项，但仍保留自身这一行。 */
+function flattenToc(items, depth = 0, out = []) {
+  for (const item of items || []) {
+    const key = tocKeyOf(item);
+    const hasKids = !!item.subitems?.length;
+    const collapsed = tocCollapsed.has(key);
+    out.push({ item, depth, key, hasKids, collapsed });
+    if (hasKids && !collapsed) flattenToc(item.subitems, depth + 1, out);
+  }
+  return out;
+}
+
+/* 当前章节所在的目录项 key：relocate 时 foliate 给出 tocItem（就是 toc 里的那个对象），
+   用它的 id 精确定位。比原来比对 label 可靠——label 重复时会高亮错行。 */
+function activeTocKey() {
+  const t = state.view?.lastLocation?.tocItem;
+  if (!t) return null;
+  return tocKeyOf(t);
+}
+
+/* 展开某个 key 的所有祖先，否则当前章藏在折叠节点里，滚动定位找不到它 */
+function expandTocAncestors(items, targetKey, depth = 0, path = []) {
+  for (const item of items || []) {
+    const key = tocKeyOf(item);
+    if (key === targetKey) {
+      /* 找到了：把路径上每一层都从折叠集合里移除 */
+      for (const k of path) tocCollapsed.delete(k);
+      return true;
+    }
+    if (item.subitems?.length && expandTocAncestors(item.subitems, targetKey, depth + 1, [...path, key])) return true;
+  }
+  return false;
+}
+
 async function renderLeftBody() {
   const el = $('#leftBody'); if (!el) return;
   if (state.leftTab === 'toc') {
     const toc = state.view?.book?.toc || [];
+    /* 换书时清掉折叠状态：上一本的 id 在新书里没有意义，留着会让新书莫名少几行 */
+    if (tocBookId !== state.bookId) { tocCollapsed.clear(); tocBookId = state.bookId; }
+    const activeKey = activeTocKey();
+    if (activeKey) expandTocAncestors(toc, activeKey);
+    const rows = flattenToc(toc);
     let n = 0;
-    const walk = (items, depth = 0) => items.map(t => {
+    el.innerHTML = rows.length ? rows.map(({ item, depth, key, hasKids, collapsed }) => {
       n++;
-      return `<div class="toc-item" data-act="chapter" data-href="${esc(t.href || '')}" data-label="${esc(t.label || '')}" style="padding-left:${9 + depth * 12}px">
-        <span style="color:var(--text-3);font-size:11px">${n}</span><span>${esc(t.label || '未命名章节')}</span></div>`;
-    }).join('') + items.map(t => t.subitems?.length ? walk(t.subitems, depth + 1) : '').join('');
-    el.innerHTML = toc.length ? walk(toc) : '<div class="empty">这本书没有目录</div>';
+      const isActive = key === activeKey;
+      /* 三角只在有子项时出现；占位用同宽空 span，避免有无三角的行文字错位 */
+      const caret = hasKids
+        ? `<span class="toc-caret${collapsed ? '' : ' open'}" data-act="toc-fold" data-key="${esc(key)}">▶</span>`
+        : '<span class="toc-caret ghost"></span>';
+      return `<div class="toc-item${isActive ? ' on' : ''}" data-act="chapter" data-href="${esc(item.href || '')}"
+        data-label="${esc(item.label || '')}" data-key="${esc(key)}" style="padding-left:${6 + depth * 14}px">
+        ${caret}<span class="toc-n">${n}</span><span class="toc-label">${esc(item.label || '未命名章节')}</span></div>`;
+    }).join('') : '<div class="empty">这本书没有目录</div>';
+    /* 当前章滚到可视区中部：长目录里进书时能立刻看到自己在哪 */
+    if (activeKey) {
+      const cur = el.querySelector('.toc-item.on');
+      if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'center' });
+    }
   } else if (state.leftTab === 'notes' || state.leftTab === 'marks') {
     const list = state.leftTab === 'notes'
       ? (await data.annotations(state.bookId)).filter(a => a.kind !== 'bookmark')
@@ -654,10 +728,15 @@ function appearancePop() {
       <label class="field"><span>段间距（${L.para}px）</span><input type="range" id="layPara" min="0" max="28" value="${L.para}"></label>
     </div>
     <div class="row2">
+      <label class="field"><span>首行缩进（${L.indent} 字）</span><input type="range" id="layIndent" min="0" max="4" step="0.5" value="${L.indent}"></label>
       <label class="field"><span>字体</span><select id="layFont">${fontProvider.list().map(f => `<option value="${esc(f.id)}" ${f.id === L.font ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
     </div>
+    <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+      <input type="checkbox" id="layOverride" ${L.overrideLayout ? 'checked' : ''} style="width:auto">
+      <span style="margin:0">强制使用上面的排版（覆盖书自带的字号/行距/缩进）</span>
+    </label>
     <label class="field"><span>上传字体文件（.ttf / .otf / .woff2）</span><input type="file" id="layFontFile" accept=".ttf,.otf,.woff2"></label>
-    <div class="hint">这些是阅读排版参数，颜色一律跟随全局主题；按书记忆，同时作为全局默认值。</div>`);
+    <div class="hint">默认<b>尊重原书排版</b>：字号、行距、缩进、段距只在书没声明时才用上面的值，书自己怎么写就怎么显示（多数中文书自带 2 字缩进与标题居中）。勾选上面那项才会强制覆盖。颜色一律跟随全局主题；参数按书记忆，同时作为全局默认值。</div>`);
   const mask = document.querySelector('.modal-mask');
   mask.addEventListener('input', e => {
     const id = e.target.id;
@@ -665,13 +744,23 @@ function appearancePop() {
     if (id === 'layLh') state.layout.lh = +e.target.value;
     if (id === 'layW') state.layout.width = +e.target.value;
     if (id === 'layPara') state.layout.para = +e.target.value;
-    if (['layFs', 'layLh', 'layW', 'layPara'].includes(id)) {
+    if (id === 'layIndent') state.layout.indent = +e.target.value;
+    if (['layFs', 'layLh', 'layW', 'layPara', 'layIndent'].includes(id)) {
       const keep = state.lastCfi;   // 先记位置：重排会改写 relocate，晚拿就不是原位置了
       applyLayout();
       restoreCfi(keep);
     }
   });
   mask.addEventListener('change', async e => {
+    /* 覆盖开关：切换后必须重算整份 readerCSS（!important 的有无是两套样式），
+       applyLayout 里会走 applyAppearance → renderer.setStyles */
+    if (e.target.id === 'layOverride') {
+      const keep = state.lastCfi;
+      state.layout.overrideLayout = !!e.target.checked;
+      applyLayout();
+      restoreCfi(keep);
+      toast(state.layout.overrideLayout ? '已改为强制我的排版' : '已改回尊重原书排版', 'ok');
+    }
     if (e.target.id === 'layFont') {
       const keep = state.lastCfi;
       state.layout.font = e.target.value; applyLayout(); restoreCfi(keep);
@@ -864,6 +953,13 @@ function bindEvents(root) {
       const pane = t.closest('.pane').id === 'leftPane' ? 'leftTab' : 'rightTab';
       state[pane] = t.dataset.tab; await renderPanes();
       if (state.leftTab === 'search') setTimeout(() => $('#searchInput')?.focus(), 30);
+    }
+    else if (act === 'toc-fold') {
+      /* 折叠三角只切换展开状态，不跳转：点三角时用户想看的是结构，不是被弹到那一章。
+         stopPropagation 在下面统一处理（三角在 .toc-item 内部，事件会冒到跳转分支） */
+      const key = t.dataset.key;
+      if (tocCollapsed.has(key)) tocCollapsed.delete(key); else tocCollapsed.add(key);
+      await renderLeftBody();
     }
     else if (act === 'chapter') {
       try { await state.view?.goTo(t.dataset.href); } catch (err) { toast('跳转失败：' + err.message, 'warn'); }

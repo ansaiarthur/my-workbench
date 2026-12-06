@@ -38,19 +38,45 @@ export function hlColor(key) {
   const v = { y: '--amber', g: '--green', b: '--accent', r: '--red' }[key] || '--amber';
   return withAlpha(cssVar(v), isDark(currentTheme()) ? 0.30 : 0.42);
 }
+/* 书页样式：默认「尊重原书」，本项目的排版只作兜底。
+   实现原理是 CSS 层叠而不是 JS 判断——书里几乎总用类选择器（.calibre2 { text-indent:2em }），
+   特异性高于本文件的元素选择器（p { ... }），所以只要我们不写 !important，书自然赢；
+   书没声明该属性时，我们的普通声明才生效，正好就是「兜底」语义。
+   用户打开「强制我的排版」后才加 !important 反向压过书。
+
+   为什么背景/文字色始终 !important：项目有 15 套主题，书普遍硬编码白底黑字，
+   不强制的话深色主题下会闪出一整页白纸。这属于主题契约，不是排版偏好。 */
 export function readerCSS() {
   const L = state.layout;
+  /* 强制档：用户显式要求「我的排版优先」时才加 important */
+  const F = L.overrideLayout ? ' !important' : '';
   return `
     @namespace epub "http://www.idpf.org/2007/ops";
     html { color-scheme: ${isDark(currentTheme()) ? 'dark' : 'light'}; }
     html, body { background: ${cssVar('--bg')} !important; color: ${cssVar('--text')} !important; }
-    body { font-family: ${fontProvider.css(L.font)}; font-size: ${L.fs}px; line-height: ${L.lh}; }
-    p, li, dd, blockquote { line-height: ${L.lh}; text-align: justify; margin-bottom: ${L.para}px; }
+    /* 字号必须落在 html 上：书的字号几乎都是 em（.calibre{font-size:0.875em}），
+       em 相对父级计算，基准放 body 会被书的 body 规则顶掉，滑块就失灵了。
+       放 html 后书里的相对字号链仍按原比例缩放，只是整体随滑块变化。 */
+    html { font-size: ${L.fs}px${F}; }
+    body { font-family: ${fontProvider.css(L.font)}${F}; font-size: ${L.fs}px${F}; line-height: ${L.lh}${F}; }
+    /* 段落：书没写才用这里的行距/缩进/段距。缩进按中文排版惯例默认 2 字，
+       但书自己声明了 text-indent 时（含 0）一律以书为准。 */
+    p, li, dd, blockquote {
+      line-height: ${L.lh}${F};
+      text-align: justify${F};
+      text-indent: ${L.indent}em${F};
+      margin-bottom: ${L.para}px${F};
+    }
+    /* 这几类本来就不该首行缩进：书里常忘了写，属于排版惯例的兜底 */
+    h1, h2, h3, h4, h5, h6, figcaption, caption, th,
+    li p, ol p, ul p, blockquote p { text-indent: 0${F}; }
     h1, h2, h3, h4, h5 { color: ${cssVar('--text')}; }
     a:link, a:visited { color: ${cssVar('--accent')}; }
     img, svg { max-width: 100% !important; height: auto !important; }
     ::selection { background: ${cssVar('--accent-soft')}; color: ${cssVar('--text')}; }
     pre { white-space: pre-wrap !important; }
+    /* 书里把图片单独成段的写法：缩进会让图偏右，必须清掉 */
+    p:has(> img:only-child), p:has(> span:only-child > img:only-child) { text-indent: 0${F}; }
     aside[epub|type~="endnote"], aside[epub|type~="footnote"] { display: none; }`;
 }
 /* 主题切换时由事件驱动刷新，不轮询 */

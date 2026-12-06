@@ -34,6 +34,9 @@ desktop.ini
 *.mjs
 !assets/js/**/*.test.mjs
 !tools/**/*.test.mjs
+# 一次性生成脚本也是真资产：_gen-typeset-book.mjs 用来重建 assets/_typeset-book.epub，
+# 没有它，探针 53/54 的测试书就无法复现
+!tools/_gen-*.mjs
 
 # ---------- 本地私密配置 ----------
 # 项目按设计把 API Key 存在浏览器 localStorage，不入库；

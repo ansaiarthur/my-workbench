@@ -34,7 +34,7 @@ my-workbench/
 │   ├── lib/                 抽象层：storage / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
 │   ├── foliate/             上游 MIT 库（已删 tts.js、裁掉 view.js 的 initTTS）
 │   └── views/library/
-│       ├── index.js         模块入口：4 个 Tab + 全库搜索弹窗 + bus 事件
+│       ├── index.js         模块入口：5 个 Tab + 全库搜索弹窗 + bus 事件
 │       ├── state.js         共享 state / bus / data 门面 / 主题同步 readerCSS / 标注缓存
 │       ├── shelf.js         书库：导入、去重、元数据、视图与筛选
 │       ├── reader.js        三栏阅读器：排版、标注、书签、搜索、快捷键、AI 面板交互
@@ -48,7 +48,8 @@ my-workbench/
 │   └── probes/              开发期验证探针（_probe*.html/js，见 SELF-TEST.md）
 ├── assets/_long-book.epub   长章测试书（40 段单章）
 ├── assets/_test-book.epub   两章测试书
-└── assets/_big-book.epub    2000 章性能测试书（1.77MB）
+├── assets/_big-book.epub    2000 章性能测试书（1.77MB）
+└── assets/_typeset-book.epub 排版测试书（仿 calibre：class 缩进 + em 字号链 + 三级嵌套目录）
 ```
 
 ## 架构约定
@@ -67,7 +68,7 @@ my-workbench/
 
 ### 数据存储
 
-- **IndexedDB**：库名 `my-workbench`，version 1，7 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta`，`keyPath: 'id'`，除 `books/meta/skills` 外都有 `bookId` 索引。
+- **IndexedDB**：库名 `my-workbench`，version 2，10 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta / cards / reviewLogs / studySessions`，`keyPath: 'id'`；索引按 store 分别声明（见 `storage.js` 的 `STORE_INDEXES`）。
 - **books 记录**：`id, hash, title, author, publisher, published, language, isbn, cover(Blob), file(Blob), size, addedAt, lastOpen, progress, lastLoc(CFI), status, fav, tags[], group, chapters, words, indexed, layout?`。
 - **chunks**：`{ id: bookId:index, bookId, index, chapter, href, text, tokens[] }`，仅服务站内搜索。
 - **localStorage**：单 key `mw.settings`（theme / linkMode / chat / layout / privacyNoticeShown），远小于 100KB。
@@ -93,6 +94,24 @@ my-workbench/
 - **标注定位一律用 EPUB CFI**，不用页码/坐标；改字号/行距/页宽后按 CFI 回位（`restoreCfi`），切分页↔滚动按书级进度回位（`restoreFraction`）。
 - **滚动模式是「按章滚动」**：foliate 的 `flow=scrolled` 只在一章内连续滚动，进入下一章会重新定位，不做跨章拼接。这是有意取舍：跨章连续滚动需要自己拼接章节、映射进度与 CFI，代价很高。
 - 排版参数按书记忆（`book.layout`），全局设置作为新书默认值。
+
+### 排版：默认尊重原书
+
+阅读器默认**以书自带的排版为准**，本项目的字号/行距/缩进/段距只在书没声明时才作兜底。
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `layout.overrideLayout` | `false` | 勾选后才用本项目的排版强制覆盖书 |
+| `layout.indent` | `2`（字） | 首行缩进兜底值；书自己写了 `text-indent` 就以书为准 |
+| `layout.fs` / `lh` / `para` | 17px / 1.9 / 10px | 同上，书没声明才生效 |
+
+实现靠 **CSS 层叠而非 JS 判断**：书里几乎总用类选择器（`.calibre2`），特异性高于本项目的元素选择器（`p`），所以只要不写 `!important`，书自然赢；书没声明该属性时普通声明才生效——正好是「兜底」语义。字号基准写在 `html` 上（书里的字号多是 em，基准放 body 会被书的 body 规则顶掉）。
+
+**背景色与文字色始终强制**：项目有 15 套主题，书普遍硬编码白底黑字，不强制的话深色主题下会闪出一整页白纸。
+
+> ⚠️ **CSP 必须放行 `blob:`**（`style-src` 与 `font-src`）。foliate 会把书的 CSS 读出来重写成 blob: URL 再挂回 `<link>`，书页本身也是 blob: 文档。缺 `blob:` 时书里所有排版声明会被整份丢弃——表现为缩进消失、标题不居中、字重丢失，看起来像「排版做得差」，实际是样式表没加载。详见 `变更说明.md` 与探针 `_probe53`。
+
+**目录**：深度优先渲染（层级正确）、可折叠、当前章高亮并自动滚到可视区中部。折叠状态按 foliate 分配的 `item.id` 记，不用 label——真实书里「小结」「前言」这类标题会重复。
 
 ## 配置模型（AI）
 

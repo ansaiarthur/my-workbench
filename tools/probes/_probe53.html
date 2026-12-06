@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- 探针 53：排版与目录问题诊断（只诊断、不改代码）
+     验证 ① TOC 嵌套渲染顺序是否错乱 ② 正文首行缩进是否被主题 CSS 覆盖 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/library.css">
+</head>
+<body>
+<div class="app"><main class="main"><div class="view" id="app"></div></main></div>
+<input type="file" id="fileInput" accept=".epub" multiple hidden>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="selBar" class="sel-bar" hidden></div>
+<div id="out">start</div>
+<script type="module" src="_probe53.js"></script>
+</body>
+</html>
