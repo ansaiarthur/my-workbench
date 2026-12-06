@@ -19,11 +19,45 @@ let lastRelocateAt = 0;
 const HL_KEYS = { y: '琥珀', g: '青绿', b: '湖蓝', r: '赭红' };
 
 /* ---------- 三栏布局状态 ---------- */
-/* 规格：左 240（可收 60 图标条 / 隐藏）、正文自适应、右 380（可拖 320–560） */
+/* 左栏三种形态的固定宽度；open 态由 state.ui.leftWidth 覆盖（可拖） */
 const LEFT_W = { open: 240, icon: 56, hidden: 0 };
+/* 左右栏的拖拽范围。左栏下限要放得下「▶ 编号 标题」，上限避免把正文挤没。 */
+const LEFT_RANGE = [180, 420];
+const RIGHT_RANGE = [320, 560];
+
+/* 正文可用宽度（px）：整行宽减去左右栏与两条拖拽条。
+   页宽的 pct 模式按它算，这样拖动侧栏时正文跟着变，不会溢出。 */
+function textAvailWidth() {
+  const cols = $('#readerCols');
+  if (!cols) return 0;
+  const total = cols.getBoundingClientRect().width;
+  const left = state.leftMode === 'hidden' ? 0
+    : state.leftMode === 'icon' ? LEFT_W.icon
+      : (state.ui.leftWidth || LEFT_W.open);
+  const right = state.rightOpen ? (state.ui.rightWidth || 380) : 0;
+  return Math.max(0, total - left - right);
+}
+
+/* 把 layout.widthMode 折算成 foliate 要的 max-inline-size。
+   为什么 pct/full 也要折成绝对 px：foliate 会把这个值乘进 CSS 变量算网格
+   （--_max-width: calc(max-inline-size * 栏数)），百分比会让 calc 失效。
+   full 用可用宽度本身；pct 按可用宽度乘比例，并留一点余量给滚动条。 */
+function effectiveInlineSize() {
+  const L = state.layout;
+  const avail = textAvailWidth();
+  if (L.widthMode === 'full') return avail > 0 ? avail : 99999;
+  if (L.widthMode === 'pct') {
+    const pct = Math.min(100, Math.max(40, Number(L.widthPct) || 100));
+    /* 可用宽度拿不到时（还没挂载）退回固定值，别给 0 让正文消失 */
+    return avail > 0 ? Math.max(320, Math.round(avail * pct / 100)) : (Number(L.width) || 760);
+  }
+  return Number(L.width) || 760;
+}
+
 function applyUI() {
   const cols = $('#readerCols'); if (!cols) return;
-  cols.style.setProperty('--left-w', (LEFT_W[state.leftMode] ?? 240) + 'px');
+  const lw = state.leftMode === 'open' ? (state.ui.leftWidth || LEFT_W.open) : (LEFT_W[state.leftMode] ?? 240);
+  cols.style.setProperty('--left-w', lw + 'px');
   cols.style.setProperty('--right-w', (state.rightOpen ? (state.ui.rightWidth || 380) : 0) + 'px');
   document.body.classList.toggle('left-closed', state.leftMode === 'hidden');
   document.body.classList.toggle('left-icon', state.leftMode === 'icon');
@@ -34,6 +68,7 @@ function saveUI() {
   const narrow = window.matchMedia('(max-width: 1439px)').matches;
   settings.save({ ui: {
     left: state.leftMode,
+    leftWidth: state.ui.leftWidth,
     rightWidth: state.ui.rightWidth,
     reading: state.ui.reading,
     /* 宽屏三栏与窄屏抽屉分开记，避免在笔记本上关掉后回大屏也打不开 */
@@ -64,6 +99,26 @@ async function applyReadingMode(mode) {
   toast(mode === 'focus' ? '专注阅读：按 Esc 退出' : mode === 'qa' ? '集中问答：左栏收起，AI 栏加宽' : '对照学习：目录与 AI 并排');
 }
 
+/* 只重算正文宽度，不重建文档、不重放标注 —— 给「拖动侧栏 / 窗口缩放」用。
+   为什么不能直接调 applyLayout：它会重写整份 CSS 与工具栏，拖动时每帧都做太重，
+   而且 setStyles 会触发文档重排导致正在拖的手感发涩。这里只改 max-inline-size
+   一个属性，foliate 会自己重新分栏。
+   导出给探针用：拖拽是 pointer 事件序列，探针无法稳定模拟连续拖动，
+   直接调它验证「可用宽度变了 → 正文跟着变」这段逻辑。 */
+let reflowTimer = null;
+export function reflowWidth() {
+  const r = state.view?.renderer; if (!r) return;
+  /* 合并同一帧内的多次调用：pointermove 触发频率远高于重排所需 */
+  clearTimeout(reflowTimer);
+  reflowTimer = setTimeout(() => {
+    const px = effectiveInlineSize();
+    const w = `${px}px`;
+    if (r.getAttribute('max-inline-size') !== w) r.setAttribute('max-inline-size', w);
+    const host = $('#readerHost');
+    if (host) host.style.maxWidth = state.layout.widthMode === 'px' ? `${px}px` : 'none';
+  }, 60);
+}
+
 /* ---------- 外壳（只建一次，避免销毁 foliate-view） ---------- */
 export function renderShell(root) {
   root.className = 'view flush';
@@ -72,6 +127,7 @@ export function renderShell(root) {
       <div class="reader-toolbar" id="readerToolbar"></div>
       <div class="reader-cols" id="readerCols">
         <div class="pane pane-left" id="leftPane"></div>
+        <div class="pane-resizer left" id="leftResizer" title="拖拽调整左栏宽度"></div>
         <button class="edge-btn left" data-act="edge-left" title="展开目录">☰</button>
         <div class="reader-host" id="readerHost"><div class="reader-loading" id="readerLoading">正在打开这本书…</div></div>
         <button class="edge-btn right" data-act="edge-right" title="展开 AI">AI</button>
@@ -123,11 +179,14 @@ export async function enterReader(root, bookId) {
   state.layout = { ...settings.get().layout, ...(state.book.layout || {}) };
   /* 规格是单栏限宽；旧书/旧设置里的双栏会产生空白第二页 */
   state.layout.columns = 1;
-  /* 页宽夹在 720–1800：旧设置可能留下 480 甚至更小，正文会缩成一条窄栏。
-     上限放到 1800 是因为宽屏（2K/4K）下 900 明显偏窄，用户要求能拉宽到接近满屏；
-     想完全占满用 widthFull 开关（见 applyLayout）。 */
+  /* 页宽：px 模式夹在 720–1800（旧设置可能留下 480 甚至更小，正文会缩成窄栏）；
+     pct 夹在 40–100；widthMode 只认三个合法值，其余降级为 pct。
+     老版本存的是 widthFull 布尔值，这里迁移成 widthMode='full'，避免用户设置丢失。 */
   state.layout.width = Math.min(1800, Math.max(720, Number(state.layout.width) || 760));
-  state.layout.widthFull = state.layout.widthFull === true;
+  state.layout.widthPct = Math.min(100, Math.max(40, Number(state.layout.widthPct) || 100));
+  if (state.layout.widthFull === true && !state.layout.widthMode) state.layout.widthMode = 'full';
+  delete state.layout.widthFull;
+  if (!['px', 'pct', 'full'].includes(state.layout.widthMode)) state.layout.widthMode = 'pct';
   state.leftTab = 'toc'; state.rightTab = 'ai'; state.chat = []; state.sessionId = null;
   /* 恢复上次的栏位与阅读模式（规格：面板宽度 / 收起的栏 / 阅读模式要记忆） */
   const savedUI = settings.get().ui || {};
@@ -135,7 +194,8 @@ export async function enterReader(root, bookId) {
   const narrow = window.matchMedia('(max-width: 1439px)').matches;
   state.rightOpen = narrow ? savedUI.rightOpenNarrow === true : savedUI.rightOpen !== false;
   state.ui = {
-    rightWidth: Math.min(560, Math.max(320, Number(savedUI.rightWidth) || 380)),
+    leftWidth: Math.min(LEFT_RANGE[1], Math.max(LEFT_RANGE[0], Number(savedUI.leftWidth) || LEFT_W.open)),
+    rightWidth: Math.min(RIGHT_RANGE[1], Math.max(RIGHT_RANGE[0], Number(savedUI.rightWidth) || 380)),
     reading: savedUI.reading || 'compare'
   };
   if (state.ui.reading === 'focus') { state.leftMode = 'hidden'; state.rightOpen = false; }
@@ -158,11 +218,12 @@ export async function enterReader(root, bookId) {
     r.setAttribute('gap', '4%'); r.setAttribute('margin', '4');
     r.setAttribute('max-column-count', String(state.layout.columns));
     const host = $('#readerHost');
-    if (host) host.style.maxWidth = state.layout.widthFull ? 'none' : `${state.layout.width}px`;
+    /* 页宽折成绝对 px；pct/full 依赖正文可用宽度，此刻左右栏已由 applyUI 设好 */
+    const initPx = effectiveInlineSize();
+    if (host) host.style.maxWidth = state.layout.widthMode === 'px' ? `${initPx}px` : 'none';
     /* 这个值会被直接塞进 CSS 变量（--_max-width: calc(...)），必须带单位；
-       无单位会让滚动模式下的网格列失效，正文缩成 min-content 窄条。
-       widthFull 时给一个远大于容器的值，让网格中间列吃掉全部宽度。 */
-    r.setAttribute('max-inline-size', state.layout.widthFull ? '99999px' : `${state.layout.width}px`);
+       无单位会让滚动模式下的网格列失效，正文缩成 min-content 窄条。 */
+    r.setAttribute('max-inline-size', `${initPx}px`);
     r.setStyles?.(readerCSS());
     state.view.addEventListener('relocate', onRelocate);
     state.view.addEventListener('load', onLoad);
@@ -758,16 +819,15 @@ function applyLayout() {
   const c = String(state.layout.columns);
   /* 栏数先设，再设 max-inline-size 触发重排（栏数属性本身不触发 render） */
   if (r.getAttribute('max-column-count') !== c) r.setAttribute('max-column-count', c);
-  /* 页宽：固定值直接用；「占满可用宽度」传一个足够大的值。
-     为什么用大数而不是 100%：foliate 把 max-inline-size 乘进 CSS 变量算网格
-     （--_max-width: calc(max-inline-size * 栏数)），必须是无单位数字加 px 的绝对值，
-     百分比会让 calc 失效。中间列是 minmax(0, --_max-width)，给得比容器大时
-     自然收敛到容器宽度，两侧 1fr 归零 —— 正好就是「占满、不留白」。 */
-  const w = state.layout.widthFull ? '99999px' : `${state.layout.width}px`;
-  /* 书页容器：固定页宽时限宽并居中；占满时不能限宽，否则容器仍被夹住。
-     只给 foliate 设 max-inline-size 时容器会按整栏宽排版，窄屏会横向溢出。 */
+  /* 页宽：三种模式都折成绝对 px（pct/full 按正文可用宽度算）。
+     必须用绝对 px 而不是百分比：foliate 把该值乘进 CSS 变量算网格
+     （--_max-width: calc(max-inline-size * 栏数)），百分比会让 calc 失效。 */
+  const px = effectiveInlineSize();
+  const w = `${px}px`;
+  /* 书页容器：只有 px 模式限宽并居中；pct/full 都是「相对可用空间」，
+     容器必须放开，否则会被上一次的固定宽度夹住。 */
   const host = $('#readerHost');
-  if (host) host.style.maxWidth = state.layout.widthFull ? 'none' : `${state.layout.width}px`;
+  if (host) host.style.maxWidth = state.layout.widthMode === 'px' ? `${px}px` : 'none';
   if (r.getAttribute('max-inline-size') !== w) r.setAttribute('max-inline-size', w);
   /* 重排会让已画的高亮按旧 rect 落在错位置（切模式时 overlay 随文档重建直接消失），
      必须重放标注；applyAppearance 同时负责 setStyles，这里不再单独设置 */
@@ -794,58 +854,87 @@ function restoreFraction(frac) {
 }
 function appearancePop() {
   const L = state.layout;
+  /* 滑块旁的数值必须随拖动实时更新，所以每个 label 里放一个独立的 <b> 承接。
+     原来把数值写死在 label 文本里（「字号（17px）」），而 modal 只渲染一次，
+     拖动时自然纹丝不动 —— 这是用户反馈的第 3 个问题。
+     id 用 layXxxVal 统一命名，下面 syncLayVals() 一处刷新。 */
+  const avail = textAvailWidth();
   modal('排版与外观', `
     <div class="row2">
-      <label class="field"><span>字号（${L.fs}px）</span><input type="range" id="layFs" min="13" max="26" value="${L.fs}"></label>
-      <label class="field"><span>行距（${L.lh}）</span><input type="range" id="layLh" min="1.4" max="2.4" step="0.1" value="${L.lh}"></label>
+      <label class="field"><span>字号（<b id="layFsVal">${L.fs}</b> px）</span><input type="range" id="layFs" min="13" max="26" value="${L.fs}"></label>
+      <label class="field"><span>行距（<b id="layLhVal">${L.lh}</b>）</span><input type="range" id="layLh" min="1.4" max="2.4" step="0.1" value="${L.lh}"></label>
     </div>
     <div class="row2">
-      <label class="field"><span>页宽（${L.widthFull ? '占满可用宽度' : L.width + 'px'}）</span>
-        <input type="range" id="layW" min="720" max="1800" step="20" value="${L.width}" ${L.widthFull ? 'disabled' : ''}></label>
-      <label class="field"><span>段间距（${L.para}px）</span><input type="range" id="layPara" min="0" max="28" value="${L.para}"></label>
+      <label class="field"><span>段间距（<b id="layParaVal">${L.para}</b> px）</span><input type="range" id="layPara" min="0" max="28" value="${L.para}"></label>
+      <label class="field"><span>首行缩进（<b id="layIndentVal">${L.indent}</b> 字）</span><input type="range" id="layIndent" min="0" max="4" step="0.5" value="${L.indent}"></label>
     </div>
-    <label class="field" style="flex-direction:row;align-items:center;gap:8px">
-      <input type="checkbox" id="layWidthFull" ${L.widthFull ? 'checked' : ''} style="width:auto">
-      <span style="margin:0">页宽占满可用宽度（左右不留白）</span>
-    </label>
+    <div class="field">
+      <span>页宽（<b id="layWVal"></b>）</span>
+      <div class="seg" style="margin:4px 0 8px">
+        <button data-act="lay-wmode" data-v="pct" class="${L.widthMode === 'pct' ? 'on' : ''}">按比例</button>
+        <button data-act="lay-wmode" data-v="px" class="${L.widthMode === 'px' ? 'on' : ''}">固定像素</button>
+        <button data-act="lay-wmode" data-v="full" class="${L.widthMode === 'full' ? 'on' : ''}">占满</button>
+      </div>
+      <input type="range" id="layW" min="40" max="100" step="1" value="${L.widthPct}" style="display:${L.widthMode === 'pct' ? 'block' : 'none'}">
+      <input type="range" id="layWPx" min="480" max="1800" step="20" value="${L.width}" style="display:${L.widthMode === 'px' ? 'block' : 'none'}">
+      <div class="hint" style="margin-top:4px">「按比例」按正文可用宽度算（拖动左右栏时自动跟着变）；「占满」不留白；「固定像素」不随侧栏变化。</div>
+    </div>
     <div class="row2">
-      <label class="field"><span>首行缩进（${L.indent} 字）</span><input type="range" id="layIndent" min="0" max="4" step="0.5" value="${L.indent}"></label>
       <label class="field"><span>字体</span><select id="layFont">${fontProvider.list().map(f => `<option value="${esc(f.id)}" ${f.id === L.font ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+      <div class="field"><span>&nbsp;</span>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text-2);min-height:30px">
+          <input type="checkbox" id="layOverride" ${L.overrideLayout ? 'checked' : ''} style="width:auto;margin:0">
+          <span style="margin:0">强制使用上面的排版</span>
+        </label>
+      </div>
     </div>
-    <label class="field" style="flex-direction:row;align-items:center;gap:8px">
-      <input type="checkbox" id="layOverride" ${L.overrideLayout ? 'checked' : ''} style="width:auto">
-      <span style="margin:0">强制使用上面的排版（覆盖书自带的字号/行距/缩进）</span>
-    </label>
     <label class="field"><span>上传字体文件（.ttf / .otf / .woff2）</span><input type="file" id="layFontFile" accept=".ttf,.otf,.woff2"></label>
-    <div class="hint">默认<b>尊重原书排版</b>：字号、行距、缩进、段距只在书没声明时才用上面的值，书自己怎么写就怎么显示（多数中文书自带 2 字缩进与标题居中）。勾选上面那项才会强制覆盖。颜色一律跟随全局主题；参数按书记忆，同时作为全局默认值。</div>`);
+    <div class="hint">默认<b>尊重原书排版</b>：字号、行距、缩进、段距只在书没声明时才用上面的值，书自己怎么写就怎么显示（多数中文书自带 2 字缩进与标题居中）。勾选「强制使用上面的排版」才会覆盖。颜色一律跟随全局主题；参数按书记忆，同时作为全局默认值。</div>`);
+
+  /* 把当前值刷进各个 <b>。拖动与切换单位都调它，保证显示与滑块同步。 */
+  const syncLayVals = () => {
+    const set = (id, v) => { const el = $('#' + id); if (el) el.textContent = v; };
+    set('layFsVal', state.layout.fs);
+    set('layLhVal', state.layout.lh);
+    set('layParaVal', state.layout.para);
+    set('layIndentVal', state.layout.indent);
+    const a = textAvailWidth();
+    const px = effectiveInlineSize();
+    set('layWVal', state.layout.widthMode === 'full'
+      ? `占满 · 约 ${px}px`
+      : state.layout.widthMode === 'pct'
+        ? `${state.layout.widthPct}% · 约 ${px}px（可用 ${a}px）`
+        : `${state.layout.width}px`);
+  };
+  syncLayVals();
+
   const mask = document.querySelector('.modal-mask');
   mask.addEventListener('input', e => {
     const id = e.target.id;
     if (id === 'layFs') state.layout.fs = +e.target.value;
     if (id === 'layLh') state.layout.lh = +e.target.value;
-    if (id === 'layW') state.layout.width = +e.target.value;
+    if (id === 'layW') state.layout.widthPct = +e.target.value;
+    if (id === 'layWPx') state.layout.width = +e.target.value;
     if (id === 'layPara') state.layout.para = +e.target.value;
     if (id === 'layIndent') state.layout.indent = +e.target.value;
-    if (['layFs', 'layLh', 'layW', 'layPara', 'layIndent'].includes(id)) {
+    if (['layFs', 'layLh', 'layW', 'layWPx', 'layPara', 'layIndent'].includes(id)) {
+      syncLayVals();
       const keep = state.lastCfi;   // 先记位置：重排会改写 relocate，晚拿就不是原位置了
       applyLayout();
       restoreCfi(keep);
     }
   });
+  /* 页宽单位切换用 data-act 按钮：它不在 input 事件里，单独走 click */
+  mask.addEventListener('click', async e => {
+    const b = e.target.closest('[data-act="lay-wmode"]');
+    if (!b) return;
+    state.layout.widthMode = b.dataset.v;
+    const keep = state.lastCfi;
+    applyLayout();
+    restoreCfi(keep);
+    appearancePop();   // 重开面板：切换单位要换滑块本身，不只是改数值
+  });
   mask.addEventListener('change', async e => {
-    /* 占满宽度：勾上后把 max-inline-size 设成一个足够大的值，foliate 的网格
-       中间列是 minmax(0, var(--_max-width))、两侧是 1fr，宽度超过容器时
-       中间列自然吃掉全部空间，两侧留白归零。不用 100% 之类相对值，
-       因为 foliate 会把它乘进 CSS 变量算网格，必须给绝对 px。 */
-    if (e.target.id === 'layWidthFull') {
-      const keep = state.lastCfi;
-      state.layout.widthFull = !!e.target.checked;
-      applyLayout();
-      restoreCfi(keep);
-      appearancePop();   // 重开面板刷新滑块可用状态
-      toast(state.layout.widthFull ? '页宽已改为占满可用宽度' : '页宽已改回固定值', 'ok');
-      return;
-    }
     if (e.target.id === 'layOverride') {
       const keep = state.lastCfi;
       state.layout.overrideLayout = !!e.target.checked;
@@ -1137,7 +1226,9 @@ function bindEvents(root) {
   root.onchange = e => {
     if (e.target.id === 'noteColor') { state.__noteColor = e.target.value; renderLeftBody(); }
   };
-  /* 右栏拖拽调宽：320–560，松手才落盘（规格 3.4） */
+  /* 右栏拖拽调宽：松手才落盘（规格 3.4）。
+     拖动过程中若页宽是 pct/full，正文要跟着重算——否则用户把侧栏拉宽后
+     正文还按旧宽度排，会横向溢出或右侧留一条空白。 */
   const rz = $('#rightResizer');
   if (rz) rz.onpointerdown = e => {
     if (!state.rightOpen) return;
@@ -1146,8 +1237,9 @@ function bindEvents(root) {
     try { rz.setPointerCapture(e.pointerId); } catch {}
     const x0 = e.clientX, w0 = state.ui.rightWidth || 380;
     const move = ev => {
-      state.ui.rightWidth = Math.max(320, Math.min(560, Math.round(w0 - (ev.clientX - x0))));
+      state.ui.rightWidth = Math.max(RIGHT_RANGE[0], Math.min(RIGHT_RANGE[1], Math.round(w0 - (ev.clientX - x0))));
       applyUI();
+      reflowWidth();
     };
     const up = () => {
       rz.classList.remove('dragging');
@@ -1158,6 +1250,30 @@ function bindEvents(root) {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up, { once: true });
   };
+  /* 左栏拖拽调宽：与右栏同款，方向相反（往右拖变宽） */
+  const lz = $('#leftResizer');
+  if (lz) lz.onpointerdown = e => {
+    if (state.leftMode !== 'open') return;
+    e.preventDefault();
+    lz.classList.add('dragging');
+    try { lz.setPointerCapture(e.pointerId); } catch {}
+    const x0 = e.clientX, w0 = state.ui.leftWidth || LEFT_W.open;
+    const move = ev => {
+      state.ui.leftWidth = Math.max(LEFT_RANGE[0], Math.min(LEFT_RANGE[1], Math.round(w0 + (ev.clientX - x0))));
+      applyUI();
+      reflowWidth();
+    };
+    const up = () => {
+      lz.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      saveUI();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up, { once: true });
+  };
+  /* 窗口尺寸变化时，pct/full 模式的正文要按新的可用宽度重算 */
+  window.addEventListener('resize', () => reflowWidth());
   /* 点阅读区空白处收起工具栏下拉 */
   root.addEventListener('click', e => {
     const menu = document.getElementById('tbMenu');

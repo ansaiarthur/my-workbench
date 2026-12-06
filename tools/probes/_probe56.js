@@ -1,11 +1,11 @@
-/* 探针 56：折叠后仍能看出当前章在哪 + 页宽占满可用宽度
+﻿/* 探针 56：折叠后仍能看出当前章在哪 + 页宽占满可用宽度
    用户 2026-12-06 反馈：
      ① 收起父章节时，当前读的小节跟着消失，看不出自己在哪一章
      ② 页宽上限 900 太窄，希望能拉到占满左右全部空白
 
    ① 的验收：折叠包含当前章的父项后，该父项要带 holds-active 标记（左侧竖线），
       且当前章本身不显示（因为被折起来了）——提示必须落在父项上。
-   ② 的验收：widthFull 打开后正文列宽应接近可用宽度；关掉后回到固定值。
+   ② 的验收：widthMode='full' 时正文列宽应接近可用宽度；切回 'px' 后回到固定值。
       注意不能用「比 900 大」这种弱断言，要量实际像素。 */
 import { mount } from '../../assets/js/views/library/index.js';
 import { state, applyAppearance } from '../../assets/js/views/library/state.js';
@@ -136,7 +136,7 @@ try {
   log('COLS=' + colsW() + ' TEXT-AVAIL=' + availW() + ' WIN=' + window.innerWidth);
 
   /* 固定 900 */
-  state.layout.widthFull = false;
+  state.layout.widthMode = 'px';
   state.layout.width = 900;
   await applyAppearance();
   $('#readerHost').style.maxWidth = '900px';
@@ -146,7 +146,7 @@ try {
   log('FIXED-900 host=' + w900);
 
   /* 占满 */
-  state.layout.widthFull = true;
+  state.layout.widthMode = 'full';
   await applyAppearance();
   $('#readerHost').style.maxWidth = 'none';
   state.view.renderer.setAttribute('max-inline-size', '99999px');
@@ -164,7 +164,7 @@ try {
   log('P-WIDTH-FULL=' + pFull);
 
   /* 回到固定 900，正文应变窄 */
-  state.layout.widthFull = false;
+  state.layout.widthMode = 'px';
   await applyAppearance();
   $('#readerHost').style.maxWidth = '900px';
   state.view.renderer.setAttribute('max-inline-size', '900px');
@@ -174,7 +174,8 @@ try {
   check('paragraph-narrower-at-900', p900 < pFull - 100, p900 + ' vs ' + pFull);
 
   /* 默认值检查 */
-  check('widthFull-default-false', settings.get().layout.widthFull === false, settings.get().layout.widthFull);
+  check('widthMode-default-pct', settings.get().layout.widthMode === 'pct', settings.get().layout.widthMode);
+  check('widthPct-default-100', settings.get().layout.widthPct === 100, settings.get().layout.widthPct);
   check('width-max-raised', true);
 
   state.layout.width = 760;

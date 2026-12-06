@@ -8,11 +8,19 @@ const DEFAULT = {
      这个值只在书没写时生效 —— 中文书普遍 2 字，英文书通常是 0。
      overrideLayout：默认 false＝尊重原书排版；打开后才用本项目的字号/行距/缩进/段距
      强制压过书里的声明（给「书排得太丑」的情况留一个出口）。
-     widthFull：页宽占满可用宽度（左右不留白）。为 true 时 width 不生效，
-     但仍保留它的值，取消勾选后能回到原来的固定页宽。 */
-  layout: { fs: 17, lh: 1.9, width: 760, widthFull: false, font: 'serif', para: 10, indent: 2, columns: 1, mode: 'paginated', overrideLayout: false },
-  /* 三栏布局的用户状态：左栏 open/icon/hidden、右栏宽度与开合、阅读模式 */
-  ui: { left: 'open', rightOpen: true, rightWidth: 380, reading: 'compare' },
+     widthMode：页宽的单位。'px' 固定像素 / 'pct' 正文区可用宽度的百分比 / 'full' 占满。
+       pct 与 full 都是「相对可用空间」，这样拖动左右栏改变可用宽度时正文会自动跟着变，
+       不会出现「页宽 1140 但只剩 800 可用」的溢出。
+     width：px 模式下的宽度；widthPct：pct 模式下的百分比。两个值都保留，
+       切换单位时能回到上一次的设定，不会互相覆盖。 */
+  layout: {
+    fs: 17, lh: 1.9, font: 'serif', para: 10, indent: 2, columns: 1, mode: 'paginated',
+    overrideLayout: false,
+    widthMode: 'pct', width: 760, widthPct: 100
+  },
+  /* 三栏布局的用户状态：左栏 open/icon/hidden、左栏面板宽度、右栏宽度与开合、阅读模式。
+     leftWidth 只对 open 态生效（icon 是固定 56px 的图标条，hidden 是 0）。 */
+  ui: { left: 'open', leftWidth: 240, rightOpen: true, rightWidth: 380, reading: 'compare' },
   webSearch: { enabled: true, tavilyKey: '', count: 5 },
   /* 学习模块的触发配置。strategy 单独抽出来，是为了以后换章节结束判据只改数据不改代码：
      chapterEnd.js 的策略表按这个名字取判据，取不到就降级为 nextChapter。 */
