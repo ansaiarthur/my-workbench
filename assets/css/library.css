@@ -80,6 +80,23 @@ body.right-closed .edge-btn.right { display: flex; }
 .toc-item { display: flex; gap: 8px; align-items: baseline; padding: 8px 9px; border-radius: var(--r-sm); font-size: 13px; color: var(--text-2); cursor: pointer; }
 .toc-item:hover { background: var(--surface-2); color: var(--text); }
 .toc-item.on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+/* 折叠中的父章节里藏着当前读的章节：左侧竖线 + 后面跟一个「· 当前章名」。
+   为什么不用 .on：那是「当前章本身」的高亮，父章节不是当前章，
+   抢同一个视觉重心会让用户以为读的是父章节。 */
+.toc-item.holds-active { box-shadow: inset 2px 0 0 var(--accent); color: var(--text); }
+.toc-item.holds-active .toc-caret { color: var(--accent); }
+.toc-item.holds-active .toc-n { color: var(--accent); }
+/* 折叠行下面那行「↳ 当前章名」：告诉用户折叠的父章节里正读着哪一节。
+   单独成行而不是挤在同一行——240px 放不下两个标题，实测会把父章节名压成「第一部…」。
+   点它直接展开，省得去找三角。 */
+.toc-holds-row {
+  display: flex; align-items: center; gap: 4px;
+  padding: 4px 9px 6px; margin: -2px 0 2px;
+  font-size: 11.5px; color: var(--accent); opacity: .9;
+  cursor: pointer; border-radius: var(--r-sm);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.toc-holds-row:hover { opacity: 1; background: var(--accent-soft); }
 /* 目录三角：只有带子项的节点才有。ghost 占位保证有无子项的条目文字起点对齐。
    rotate 用 transform 而不是换字符，避免不同字体的 ▶/▼ 宽度不一导致行抖动。 */
 .toc-caret { flex: 0 0 12px; width: 12px; font-size: 8px; line-height: 1; color: var(--text-3); transition: transform .12s; transform: rotate(0deg); }
@@ -88,7 +105,7 @@ body.right-closed .edge-btn.right { display: flex; }
 .toc-item:hover .toc-caret { color: var(--text-2); }
 .toc-n { color: var(--text-3); font-size: 11px; flex: 0 0 auto; min-width: 1.6em; text-align: right; }
 /* 长标题单行截断：目录是导航，不是正文；换行会让层级视觉错乱 */
-.toc-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.toc-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
 .note-card { border: 1px solid var(--border); border-radius: var(--r-md); padding: 9px 10px; margin-bottom: 8px; cursor: pointer; font-size: 12.5px; line-height: 1.6; background: var(--surface); }
 .note-card:hover { border-color: var(--accent-line); background: var(--accent-soft); }
 .note-card .nq { border-left: 3px solid var(--amber); padding-left: 8px; color: var(--text); }

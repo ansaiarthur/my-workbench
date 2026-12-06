@@ -123,8 +123,11 @@ export async function enterReader(root, bookId) {
   state.layout = { ...settings.get().layout, ...(state.book.layout || {}) };
   /* 规格是单栏限宽；旧书/旧设置里的双栏会产生空白第二页 */
   state.layout.columns = 1;
-  /* 页宽夹在 720–900：旧设置可能留下 480 甚至更小，正文会缩成一条窄栏 */
-  state.layout.width = Math.min(900, Math.max(720, Number(state.layout.width) || 760));
+  /* 页宽夹在 720–1800：旧设置可能留下 480 甚至更小，正文会缩成一条窄栏。
+     上限放到 1800 是因为宽屏（2K/4K）下 900 明显偏窄，用户要求能拉宽到接近满屏；
+     想完全占满用 widthFull 开关（见 applyLayout）。 */
+  state.layout.width = Math.min(1800, Math.max(720, Number(state.layout.width) || 760));
+  state.layout.widthFull = state.layout.widthFull === true;
   state.leftTab = 'toc'; state.rightTab = 'ai'; state.chat = []; state.sessionId = null;
   /* 恢复上次的栏位与阅读模式（规格：面板宽度 / 收起的栏 / 阅读模式要记忆） */
   const savedUI = settings.get().ui || {};
@@ -154,10 +157,12 @@ export async function enterReader(root, bookId) {
        栏数属性本身不会触发 render，设晚了版面会停在默认双栏（iframe 被撑到约两倍宽）。 */
     r.setAttribute('gap', '4%'); r.setAttribute('margin', '4');
     r.setAttribute('max-column-count', String(state.layout.columns));
-    const host = $('#readerHost'); if (host) host.style.maxWidth = `${state.layout.width}px`;
+    const host = $('#readerHost');
+    if (host) host.style.maxWidth = state.layout.widthFull ? 'none' : `${state.layout.width}px`;
     /* 这个值会被直接塞进 CSS 变量（--_max-width: calc(...)），必须带单位；
-       无单位会让滚动模式下的网格列失效，正文缩成 min-content 窄条 */
-    r.setAttribute('max-inline-size', `${state.layout.width}px`);
+       无单位会让滚动模式下的网格列失效，正文缩成 min-content 窄条。
+       widthFull 时给一个远大于容器的值，让网格中间列吃掉全部宽度。 */
+    r.setAttribute('max-inline-size', state.layout.widthFull ? '99999px' : `${state.layout.width}px`);
     r.setStyles?.(readerCSS());
     state.view.addEventListener('relocate', onRelocate);
     state.view.addEventListener('load', onLoad);
@@ -405,16 +410,45 @@ function tocKeyOf(item) {
 /* 深度优先展开成扁平列表 —— 必须 DFS，不能「先列本层再列子层」。
    为什么：真实 EPUB 的 NCX 把子章节嵌在父项内部（第一部分 → 第1章 → 1.1），
    按层拼接会把「第二部分」排到「第1章」前面，层级关系整体错乱。
-   折叠的节点不展开其子项，但仍保留自身这一行。 */
-function flattenToc(items, depth = 0, out = []) {
+   折叠的节点不展开其子项，但仍保留自身这一行。
+
+   activeAncestors：当前章到根路径上的所有 key。折叠节点若包含当前章，标 hidesActive，
+   渲染时给出「当前章藏在这里」的提示——否则用户一收父章节，就再也看不出自己在哪一章。 */
+function flattenToc(items, depth = 0, out = [], activeAncestors = null) {
   for (const item of items || []) {
     const key = tocKeyOf(item);
     const hasKids = !!item.subitems?.length;
     const collapsed = tocCollapsed.has(key);
-    out.push({ item, depth, key, hasKids, collapsed });
-    if (hasKids && !collapsed) flattenToc(item.subitems, depth + 1, out);
+    const hidesActive = collapsed && !!activeAncestors && activeAncestors.has(key);
+    out.push({ item, depth, key, hasKids, collapsed, hidesActive });
+    if (hasKids && !collapsed) flattenToc(item.subitems, depth + 1, out, activeAncestors);
   }
   return out;
+}
+
+/* 当前章到根的祖先 key 路径（不含自身）。找不到返回 null。 */
+function tocAncestorKeys(items, targetKey, path = []) {
+  for (const item of items || []) {
+    const key = tocKeyOf(item);
+    if (key === targetKey) return path;
+    if (item.subitems?.length) {
+      const r = tocAncestorKeys(item.subitems, targetKey, [...path, key]);
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+/* 按 key 在目录树里找那一项本身（用于在折叠的父项上显示当前章的名字） */
+function findTocItemByKey(items, targetKey) {
+  for (const item of items || []) {
+    if (tocKeyOf(item) === targetKey) return item;
+    if (item.subitems?.length) {
+      const r = findTocItemByKey(item.subitems, targetKey);
+      if (r) return r;
+    }
+  }
+  return null;
 }
 
 /* 当前章节所在的目录项 key：relocate 时 foliate 给出 tocItem（就是 toc 里的那个对象），
@@ -461,9 +495,15 @@ async function renderLeftBody() {
       expandTocAncestors(toc, activeKey);
       lastAutoExpandKey = activeKey;
     }
-    const rows = flattenToc(toc);
+    const activeAncestors = new Set(tocAncestorKeys(toc, activeKey) || []);
+    const rows = flattenToc(toc, 0, [], activeAncestors);
+    /* 当前章的名字：折叠时挂在「藏住它的那一行」上显示，用户不用展开就知道在哪一章。
+       只取最后一段（「1.1 小节甲」而不是「第一部分 › 第1章 › 1.1 小节甲」）：
+       左栏 240px 放不下完整路径，父项本身已经表达了上面的层级。 */
+    const activeItem = activeKey ? findTocItemByKey(toc, activeKey) : null;
+    const activeLabel = activeItem?.label || '';
     let n = 0;
-    el.innerHTML = rows.length ? rows.map(({ item, depth, key, hasKids, collapsed }) => {
+    el.innerHTML = rows.length ? rows.map(({ item, depth, key, hasKids, collapsed, hidesActive }) => {
       n++;
       const isActive = key === activeKey;
       /* 三角只在有子项时出现；占位用同宽空 span，避免有无三角的行文字错位 */
@@ -471,12 +511,21 @@ async function renderLeftBody() {
         ? `<span class="toc-caret${collapsed ? '' : ' open'}" data-act="toc-fold" data-key="${esc(key)}">▶</span>`
         : '<span class="toc-caret ghost"></span>';
       const label = item.label || '未命名章节';
+      /* hidesActive：这一行折叠着，而当前读的章节就在它里面。
+         240px 的左栏放不下「父章节名 + 当前章名」两个完整标题（实测会把
+         父章节名挤成「第一部…」），所以提示不塞在同一行，而是单独占一行小字，
+         缩进对齐子级。父章节名保持完整，当前章名也能读全。 */
+      const hintRow = hidesActive && activeLabel
+        ? `<div class="toc-holds-row" data-act="toc-reveal" data-key="${esc(key)}"
+             title="当前正在读：${esc(activeLabel)}（点击展开）"
+             style="padding-left:${6 + (depth + 1) * 14}px">↳ ${esc(activeLabel)}</div>`
+        : '';
       /* title 用原生提示而不是自绘浮层：左栏是 overflow:auto 的滚动容器，
          自绘浮层会被裁掉；原生提示不受裁剪影响，也不需要额外 JS。 */
-      return `<div class="toc-item${isActive ? ' on' : ''}" data-act="chapter" data-href="${esc(item.href || '')}"
+      return `<div class="toc-item${isActive ? ' on' : ''}${hidesActive ? ' holds-active' : ''}" data-act="chapter" data-href="${esc(item.href || '')}"
         data-label="${esc(item.label || '')}" data-key="${esc(key)}" title="${esc(label)}"
         style="padding-left:${6 + depth * 14}px">
-        ${caret}<span class="toc-n">${n}</span><span class="toc-label">${esc(label)}</span></div>`;
+        ${caret}<span class="toc-n">${n}</span><span class="toc-label">${esc(label)}</span></div>${hintRow}`;
     }).join('') : '<div class="empty">这本书没有目录</div>';
     /* 当前章滚到可视区中部：长目录里进书时能立刻看到自己在哪。
        同样只在换章时滚，否则每次折叠重绘都会把列表跳回去。 */
@@ -706,11 +755,19 @@ function applyLayout() {
   }
   const r = state.view?.renderer; if (!r) return;
   /* setAttribute 即使值相同也会触发重排，只在真正变化时设置，避免每次拖动字号都重建文档 */
-  const w = `${state.layout.width}px`, c = String(state.layout.columns);
+  const c = String(state.layout.columns);
   /* 栏数先设，再设 max-inline-size 触发重排（栏数属性本身不触发 render） */
   if (r.getAttribute('max-column-count') !== c) r.setAttribute('max-column-count', c);
-  /* 书页容器本身也限宽并居中：只给 foliate 设 max-inline-size 时，容器仍按整栏宽排版，窄屏会横向溢出 */
-  const host = $('#readerHost'); if (host) host.style.maxWidth = `${state.layout.width}px`;
+  /* 页宽：固定值直接用；「占满可用宽度」传一个足够大的值。
+     为什么用大数而不是 100%：foliate 把 max-inline-size 乘进 CSS 变量算网格
+     （--_max-width: calc(max-inline-size * 栏数)），必须是无单位数字加 px 的绝对值，
+     百分比会让 calc 失效。中间列是 minmax(0, --_max-width)，给得比容器大时
+     自然收敛到容器宽度，两侧 1fr 归零 —— 正好就是「占满、不留白」。 */
+  const w = state.layout.widthFull ? '99999px' : `${state.layout.width}px`;
+  /* 书页容器：固定页宽时限宽并居中；占满时不能限宽，否则容器仍被夹住。
+     只给 foliate 设 max-inline-size 时容器会按整栏宽排版，窄屏会横向溢出。 */
+  const host = $('#readerHost');
+  if (host) host.style.maxWidth = state.layout.widthFull ? 'none' : `${state.layout.width}px`;
   if (r.getAttribute('max-inline-size') !== w) r.setAttribute('max-inline-size', w);
   /* 重排会让已画的高亮按旧 rect 落在错位置（切模式时 overlay 随文档重建直接消失），
      必须重放标注；applyAppearance 同时负责 setStyles，这里不再单独设置 */
@@ -743,9 +800,14 @@ function appearancePop() {
       <label class="field"><span>行距（${L.lh}）</span><input type="range" id="layLh" min="1.4" max="2.4" step="0.1" value="${L.lh}"></label>
     </div>
     <div class="row2">
-      <label class="field"><span>页宽（${L.width}px）</span><input type="range" id="layW" min="720" max="900" step="20" value="${L.width}"></label>
+      <label class="field"><span>页宽（${L.widthFull ? '占满可用宽度' : L.width + 'px'}）</span>
+        <input type="range" id="layW" min="720" max="1800" step="20" value="${L.width}" ${L.widthFull ? 'disabled' : ''}></label>
       <label class="field"><span>段间距（${L.para}px）</span><input type="range" id="layPara" min="0" max="28" value="${L.para}"></label>
     </div>
+    <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+      <input type="checkbox" id="layWidthFull" ${L.widthFull ? 'checked' : ''} style="width:auto">
+      <span style="margin:0">页宽占满可用宽度（左右不留白）</span>
+    </label>
     <div class="row2">
       <label class="field"><span>首行缩进（${L.indent} 字）</span><input type="range" id="layIndent" min="0" max="4" step="0.5" value="${L.indent}"></label>
       <label class="field"><span>字体</span><select id="layFont">${fontProvider.list().map(f => `<option value="${esc(f.id)}" ${f.id === L.font ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
@@ -771,8 +833,19 @@ function appearancePop() {
     }
   });
   mask.addEventListener('change', async e => {
-    /* 覆盖开关：切换后必须重算整份 readerCSS（!important 的有无是两套样式），
-       applyLayout 里会走 applyAppearance → renderer.setStyles */
+    /* 占满宽度：勾上后把 max-inline-size 设成一个足够大的值，foliate 的网格
+       中间列是 minmax(0, var(--_max-width))、两侧是 1fr，宽度超过容器时
+       中间列自然吃掉全部空间，两侧留白归零。不用 100% 之类相对值，
+       因为 foliate 会把它乘进 CSS 变量算网格，必须给绝对 px。 */
+    if (e.target.id === 'layWidthFull') {
+      const keep = state.lastCfi;
+      state.layout.widthFull = !!e.target.checked;
+      applyLayout();
+      restoreCfi(keep);
+      appearancePop();   // 重开面板刷新滑块可用状态
+      toast(state.layout.widthFull ? '页宽已改为占满可用宽度' : '页宽已改回固定值', 'ok');
+      return;
+    }
     if (e.target.id === 'layOverride') {
       const keep = state.lastCfi;
       state.layout.overrideLayout = !!e.target.checked;
@@ -972,6 +1045,14 @@ function bindEvents(root) {
       const pane = t.closest('.pane').id === 'leftPane' ? 'leftTab' : 'rightTab';
       state[pane] = t.dataset.tab; await renderPanes();
       if (state.leftTab === 'search') setTimeout(() => $('#searchInput')?.focus(), 30);
+    }
+    else if (act === 'toc-reveal') {
+      /* 点折叠行下方那行「↳ 当前章名」：展开祖先，把当前章露出来。
+         这是给「我看到了但懒得找三角」留的捷径。 */
+      const key = t.dataset.key;
+      tocCollapsed.delete(key);
+      lastAutoExpandKey = null;   // 允许下次按当前章重新定位
+      await renderLeftBody();
     }
     else if (act === 'toc-fold') {
       /* 折叠三角只切换展开状态，不跳转：点三角时用户想看的是结构，不是被弹到那一章。
