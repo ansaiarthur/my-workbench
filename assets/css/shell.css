@@ -57,3 +57,29 @@
 .home-card-time { font-size: 11px; color: var(--text-3); }
 .home-card.is-error { border-style: dashed; opacity: .85; }
 .home-card.is-loading b { color: var(--text-3); }
+
+/* ── 左下角外观设置面板 ──
+   面板挂在 body 上、fixed 定位：侧栏是 flex + overflow 容器，放里面会被裁掉。 */
+.appearance-panel {
+  position: fixed; z-index: 900; width: 268px;
+  max-height: calc(100vh - 90px); overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .16);
+  padding: 14px;
+}
+.ap-title { font-size: 13.5px; font-weight: 600; color: var(--text); margin-bottom: 10px; }
+.ap-label { font-size: 11px; color: var(--text-3); margin-bottom: 6px; }
+.ap-group { margin-bottom: 10px; }
+.ap-group-name { display: block; font-size: 10.5px; color: var(--text-3); margin-bottom: 5px; }
+.ap-dots { display: flex; flex-wrap: wrap; gap: 8px; }
+.ap-dot {
+  width: 20px; height: 20px; border-radius: 50%; padding: 0;
+  border: 1px solid var(--border-2);
+  background: var(--swatch); cursor: pointer;
+  transition: transform .1s;
+}
+.ap-dot:hover { transform: scale(1.12); }
+.ap-dot.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.ap-hint { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 11.5px; color: var(--text-3); }

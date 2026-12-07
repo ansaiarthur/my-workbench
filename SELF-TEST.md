@@ -120,6 +120,7 @@ rm -rf _p
 | `_probe69` | **设置分层与迁移（P0-2）**：旧 `mw.settings` 拆成 `mw.shell` / `mw.module.library` / `mw.module.notes` / 值不丢 / 旧 key 保留 / 迁移幂等 / 三个 store 互不影响 / 兼容门面读写正确 |
 | `_probe70` | **备份下沉（P0-3）**：全局备份按钮已移除 / 图书馆设置里有备份与恢复 / 文件名符合 `模块名-v版本-YYYYMMDD-HHmm` / 外壳带 module+版本字段 / 跨模块导入被拒绝 / 图书馆 payload 含 tables 与 settings |
 | `_probe71` | **首页汇总（P1-1）**：只渲染提供了 `data.summary()` 的模块 / 图书馆与随手记数值正确 / **一个模块读取失败只影响自己的卡片** / 恢复后卡片回正 |
+| `_probe72` | **左下角外观设置（P1-2）**：顶栏主题下拉已移除 / 左下角入口存在 / 色板 15 个主题三组齐全 / 点选后 `data-theme` 变化并持久化 / `wb:theme` 事件派发 / 点外部关闭 / 重开高亮当前主题 |
 | `_probe60` `_probe61` `_probe62` | **布局可行性实验**（不是回归断言，保留作依据）：`column-count` 插入时跨列位移 269px → 分列贪心参差 220px → 列优先 + DP 与 `column-count` 参差完全一致 |
 
 ### 随手记纯函数单测

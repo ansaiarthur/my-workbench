@@ -226,6 +226,7 @@ export const data = {
 ### 主题与阅读器
 
 - 主题 15 套（`lib/theme.js`），切换时派发 `wb:theme`；`state.js` 的 `readerCSS()` 把语义色解析成具体值注入书页 iframe，`renderer.setStyles()` 应用，不做轮询。
+- **切换入口在左下角「外观设置」**：点开是主题色板（恬淡/清朗/夜间三组），选中即生效并持久化。顶栏不再放主题下拉——主题是全局能力，不该挂在每个模块的上下文里。
 - 高亮色由 `hlColor(key)` 从 `--amber/--green/--accent/--red` 派生（浅色 alpha 0.42 / 深色 0.30）；`library.css` 里 `--overlayer-highlight-opacity: 1` 避免与 foliate 自带的 0.3 叠加（否则几乎看不见）。
 - **标注定位一律用 EPUB CFI**，不用页码/坐标；改字号/行距/页宽后按 CFI 回位（`restoreCfi`），切分页↔滚动按书级进度回位（`restoreFraction`）。
 - **滚动模式是「按章滚动」**：foliate 的 `flow=scrolled` 只在一章内连续滚动，进入下一章会重新定位，不做跨章拼接。这是有意取舍：跨章连续滚动需要自己拼接章节、映射进度与 CFI，代价很高。

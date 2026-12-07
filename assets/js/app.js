@@ -4,11 +4,12 @@
    本文件只负责：切路由、卸载旧模块、按 manifest 收敛顶栏、提供全局能力。
    备份已下沉到各模块自己的设置里（P0-3），这里不再有全局备份入口。 */
 import { $, esc, closeModal } from './lib/ui.js';
-import { THEMES, applyTheme } from './lib/theme.js';
+import { applyTheme } from './lib/theme.js';
 import { shellSettings as settings } from './lib/settings.js';
 import { fontProvider } from './lib/fontProvider.js';
 import { find, defaultModule } from './shell/registry.js';
 import { renderNav, applyChrome } from './shell/chrome.js';
+import { initAppearance } from './shell/appearance.js';
 
 /* 当前已挂载的模块实例；unmount 必须在切换时调用，否则模块的定时器与
    全局监听会一直活着（真实踩过：图书馆的 EPUB 拖入遮罩泄漏到随手记）。 */
@@ -51,12 +52,10 @@ async function route() {
   }
 }
 
+/* 主题只从全局设置读一次并应用；切换入口在左下角「外观设置」（shell/appearance.js）。
+   顶栏不再放主题下拉 —— 主题是全局能力，不该挂在每个模块的上下文里。 */
 function initTheme() {
-  const sel = $('#themePick');
-  sel.innerHTML = THEMES.map(t => `<option value="${t.id}">${t.group} · ${t.name}</option>`).join('');
-  sel.value = settings.get().theme || 'chenwu';
-  applyTheme(sel.value, false);
-  sel.addEventListener('change', () => applyTheme(sel.value));
+  applyTheme(settings.get().theme || 'chenwu', false);
 }
 
 function initGlobalKeys() {
@@ -76,6 +75,7 @@ function initGlobalKeys() {
 }
 
 initTheme();
+initAppearance();
 initGlobalKeys();
 renderNav();
 fontProvider.restore();

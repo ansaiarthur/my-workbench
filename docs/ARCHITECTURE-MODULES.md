@@ -257,7 +257,9 @@ DB 命名：`my-workbench-<module>`（library 可保留 `my-workbench` 作为历
    - 统一形状 `{ primary, secondary, updatedAt }`；`Promise.allSettled` 失败隔离
    - `storage.summaryStats()` 用 `count()` 不读书籍 Blob
    - 验收：`_probe71` 13 项
-7. ⏳ 左下角全局设置面板（主题色板 + 背景色），顶栏主题移除（0.5–1 天）
+7. ✅ **左下角全局设置面板（2026-12-07 完成）**
+   - 主题色板（恬淡/清朗/夜间 15 套），顶栏主题下拉移除
+   - 验收：`_probe72` 15 项
 
 ### P2 · 验证与扩张（0.5 天 + 每模块）
 

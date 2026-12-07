@@ -23,7 +23,10 @@
     <nav class="nav" id="nav"></nav>
 
     <div class="sidebar-foot">
-      <!-- 备份已下沉到各模块自己的设置里（P0-3），全局只保留存储状态徽标 -->
+      <!-- 全局外观设置从这里进入（主题色板）；备份在各模块自己的设置里 -->
+      <button class="btn-ghost wide" id="appearanceBtn" title="主题与外观">
+        <svg viewBox="0 0 24 24" class="mini" style="width:14px;height:14px;vertical-align:-2px;margin-right:4px"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none" opacity=".35"/></svg>外观设置
+      </button>
       <div class="safe-badge" id="safeBadge" title="数据都存在本机；只有图书馆的 AI 提问会按需联网">本机存储 · 离线</div>
     </div>
   </aside>
@@ -35,7 +38,6 @@
         <span id="pageSub" class="page-sub"></span>
       </div>
       <div class="topbar-right">
-        <select id="themePick" class="theme-select" title="切换工作台主题"></select>
         <button class="search-trigger" id="searchTrigger"><svg viewBox="0 0 24 24" class="mini"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><span>搜索</span><kbd>Ctrl K</kbd></button>
       </div>
     </header>

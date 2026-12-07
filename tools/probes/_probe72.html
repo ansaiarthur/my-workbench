@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- 探针 72：左下角外观设置（P1-2）
+     顶栏无主题下拉；左下角按钮 → 主题色板 → 切换生效并持久化 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/library.css">
+<link rel="stylesheet" href="/assets/css/notes.css">
+<link rel="stylesheet" href="/assets/css/shell.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark"></div><div class="brand-text">我的工作台</div></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot">
+      <button class="btn-ghost wide" id="appearanceBtn">外观设置</button>
+      <div class="safe-badge" id="safeBadge">本机存储 · 离线</div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left"><h1 id="pageTitle">首页</h1><span id="pageSub" class="page-sub"></span></div>
+      <div class="topbar-right">
+        <button class="search-trigger" id="searchTrigger"><span>搜索</span><kbd>Ctrl K</kbd></button>
+      </div>
+    </header>
+    <div class="view" id="view"></div>
+  </main>
+</div>
+<input type="file" id="fileInput" accept=".epub" multiple hidden>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="selBar" class="sel-bar" hidden></div>
+<div id="dropHint" class="drop-hint" hidden><div class="box">松手把 EPUB 放进书架</div></div>
+<div id="out">start</div>
+<script type="module" src="/assets/js/app.js"></script>
+<script type="module" src="_probe72.js"></script>
+</body>
+</html>
