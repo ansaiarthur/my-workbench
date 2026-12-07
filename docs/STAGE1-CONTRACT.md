@@ -93,6 +93,8 @@ const STORES = ['books', 'annotations', 'bookmarks', 'sessions', 'skills',
 | durationMs | number | 净时长 |
 | cardsGenerated | number | 本次生成的卡片数 |
 
+> P1 追加（2026-12-07）：`studySessions` 可选 `kind: 'reading' | 'companion'`；陪读记录可额外带 `questions` / `answers` / `reason`。这是 JSON 记录字段扩展，不改 store 版本。
+
 ### 1.4 storage 访问器（任务 A 必须导出这些名字）
 
 ```js

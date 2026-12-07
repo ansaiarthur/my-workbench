@@ -1,7 +1,8 @@
 /* 陪读面板（右侧第三个 Tab）
    为什么 UI 与逻辑分开：会话状态机在 study/companion.js，这里只管渲染与事件，
    这样状态机能用 node 单测，不用起浏览器。 */
-import { $, esc, toast } from '../../lib/ui.js';
+import { $, esc, toast, uid } from '../../lib/ui.js';
+import { storage } from '../../lib/storage.js';
 import { state } from './state.js';
 import {
   companionState, startCompanion, assessAnswer, endCompanion, resetCompanion,
@@ -13,6 +14,40 @@ let host = null;
 /* 与 review.js 同款：异步回调只认最新一次挂载，切走 Tab 后旧回调不能回写新界面 */
 let seq = 0;
 let pendingAnswer = '';
+/* 一轮陪读的埋点：finishCompanion/endCompanion 之前写入 studySessions。
+   陪读是短会话，不需要在每次渲染时保存，只在结束时落一条汇总记录。 */
+let companionSession = null;
+
+function beginCompanionSession() {
+  if (!state.bookId) return;
+  const chapterIndex = companionState.chapterIndex ?? state.sectionIndex ?? 0;
+  companionSession = {
+    bookId: String(state.bookId),
+    chapterIndex: String(chapterIndex),
+    startedAt: Date.now()
+  };
+}
+function flushCompanionSession(reason = 'ended') {
+  const s = companionSession;
+  companionSession = null;
+  if (!s) return;
+  const endedAt = Date.now();
+  const durationMs = endedAt - s.startedAt;
+  if (durationMs < 1000) return;
+  void storage.putStudySession({
+    id: uid(),
+    bookId: s.bookId,
+    chapterIds: [s.chapterIndex],
+    startedAt: s.startedAt,
+    endedAt,
+    durationMs,
+    cardsGenerated: 0,
+    kind: 'companion',
+    questions: companionState.questions?.length || 0,
+    answers: companionState.answers?.length || 0,
+    reason: String(reason)
+  }).catch(e => console.warn('[companion] study session write failed', e));
+}
 
 /* 供 reader.js 调用的入口：渲染整个陪读面板 */
 export function mountCompanion(root) {
@@ -25,6 +60,7 @@ export function mountCompanion(root) {
 
 /* 章节切换时由 reader.js 调用：清掉上一章的会话，避免问题残留 */
 export function resetCompanionPane() {
+  flushCompanionSession('reset');
   resetCompanion();
   pendingAnswer = '';
   if (host && host.isConnected) { seq++; host.innerHTML = companionHTML(); bind(); }
@@ -37,6 +73,7 @@ export async function runCompanion({ bookId, chapterIndex, chapterTitle, bookTit
   const token = seq;
   const onPhase = () => { if (token === seq && host?.isConnected) paint(); };
   try {
+    flushCompanionSession('restart');
     await startCompanion({
       bookId: bookId ?? state.bookId,
       chapterIndex: chapterIndex ?? state.sectionIndex ?? 0,
@@ -45,6 +82,7 @@ export async function runCompanion({ bookId, chapterIndex, chapterTitle, bookTit
       count: count || 3,
       onPhase
     });
+    beginCompanionSession();
     if (token === seq) {
       await attachLocations();
       paint();
@@ -187,6 +225,7 @@ function bind() {
     if (act === 'companion-start') {
       await runCompanion({});
     } else if (act === 'companion-end') {
+      flushCompanionSession('user');
       endCompanion('user');
       pendingAnswer = '';
       paint();
@@ -208,6 +247,7 @@ function bind() {
       pendingAnswer = '';
       paint();
     } else if (act === 'companion-finish') {
+      flushCompanionSession('finished');
       finishCompanion();
       pendingAnswer = '';
       paint();

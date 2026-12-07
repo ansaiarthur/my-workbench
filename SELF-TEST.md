@@ -31,7 +31,7 @@
 | 7 | 整书提问跨章找依据、不编造 | ❌ 已变更 | 用户决定不做书籍检索，问题直接交给模型；是否能联网取决于模型服务商 |
 | 8 | 自定义技能模板、变量替换 | ✅ | 探针 23：默认两技能、开关、新建/改名/删除、5 个变量全部替换 |
 | 9 | 书内/全库搜索秒开直达 | ✅ | 探针 18/19：真实索引命中、`<mark>`、分页、点击直达；跨书跳转待真机 |
-| 10 | 阅读统计、切后台不计时、60s 暂停 | ✅ | 探针 26：前台 20s / 后台 0s / 空闲 80s 只计 60s；5 卡 + 7 柱 + 84 格 |
+| 10 | 阅读统计、切后台不计时、60s 暂停 | ✅ | 探针 26：前台 20s / 后台 0s / 空闲 80s 只计 60s；5 张主卡 + 学习与复习 4 卡 + 7 柱 + 84 格 |
 | 11 | 断网后阅读/标注/搜索/统计正常，仅 AI 不可用 | ✅ | 探针 21：断网时 AI 提示中文错误，`search()` 仍返回 15 条 |
 | 12 | 连接模型成功、失败给可操作中文提示 | ✅ | 探针 20：网络/401/404/成功四类中文文案；`tools/mock-llm.js` 模拟 |
 | 13 | 备份 zip 完整恢复 | ✅ | `_probe75`：图书馆 10 个 store、随手记 JSON、任务管理 ZIP 三模块往返；`storage.importAll` 改为单事务并等待 complete 后清缓存 |
@@ -39,6 +39,7 @@
 | 15 | 业务代码无 `indexedDB`/`dexie`/`file://` | ✅ | `grep -rn` 仅 lib 实现内出现 |
 | 16 | 全文无 TTS 入口 | ✅ | 已删 `foliate/tts.js` 与 `initTTS` |
 | 17 | 深色主题下 iframe 内外同步 | ✅ | 探针 17 + 截图 `preview-theme-dark.png` |
+| 18 | 学习埋点与复习统计前置 | ✅ | `_probe76`：阅读计时写 `studySessions`、`reviewLogs` 读取聚合、统计页区块；`reviewStats.test.mjs` 15 条 |
 
 ## 三、复现命令
 
@@ -124,6 +125,7 @@ rm -rf _p
 | `_probe73` | **任务管理（P2）**：排序规则（未完成 / due / 优先级 / updatedAt）/ 全部·今天·已完成筛选 / 勾选完成 / 新建·编辑·删除二次确认 / 空状态 |
 | `_probe74` | **任务模块契约（P2）**：manifest 与注册表懒加载 / mount·unmount 与重挂不叠加 / 独立 DB `my-workbench-tasks` / 设置 key `mw.module.tasks` / `data.summary()` 数值 / 备份文件名与信封 / 跨模块导入拒绝 / 恢复 / 首页卡片与侧栏入口 |
 | `_probe75` | **P0 备份端到端**：图书馆 10 个 store 的 JSON/ZIP 往返（含 Blob、设置、批注/书签/会话/技能/索引/卡片/日志/陪学）/ 随手记 JSON 清空后导入（含回收站与标签）/ 任务管理 ZIP 往返（含 doneAt、设置）/ 跨模块导入拒绝 |
+| `_probe76` | **P1 学习埋点**：阅读计时停止写 `studySessions`（时长 / 章节 / 生成卡片数 / kind）/ `reviewLogs` 读取聚合（次数 / 正确率 / 按天）/ 统计页「学习与复习」区块渲染 |
 | `_probe60` `_probe61` `_probe62` | **布局可行性实验**（不是回归断言，保留作依据）：`column-count` 插入时跨列位移 269px → 分列贪心参差 220px → 列优先 + DP 与 `column-count` 参差完全一致 |
 
 ### 纯函数单测
@@ -132,6 +134,7 @@ rm -rf _p
 node assets/js/views/notes/columns.test.mjs    # 85 条：断点覆盖性 / DP 不劣于均分 / 列优先 / 性能
 node assets/js/views/notes/markdown.test.mjs   # 68 条：标题/粗斜体/列表/引用/箭头 / XSS 转义 / 搜索高亮
 node assets/js/views/library/study/scheduler.test.mjs # 11 条：SM-2 调度 / 边界
+node assets/js/views/library/study/reviewStats.test.mjs # 15 条：复习正确率 / 按天聚合 / 学习会话聚合
 node assets/js/views/tasks/taskStore.test.mjs  # 11 条：任务字段收口 / 排序规则
 ```
 

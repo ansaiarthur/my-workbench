@@ -8,6 +8,7 @@ import { enterReader } from '../../assets/js/views/library/reader.js';
 import { settings } from '../../assets/js/lib/settings.js';
 import { applyTheme } from '../../assets/js/lib/theme.js';
 import { uid } from '../../assets/js/lib/ui.js';
+import { storage } from '../../assets/js/lib/storage.js';
 import { companionState, resetCompanion } from '../../assets/js/views/library/study/companion.js';
 import { onChapterRelocate, resetChapterEndState } from '../../assets/js/views/library/study/chapterEnd.js';
 
@@ -129,6 +130,8 @@ try {
     endBtn.click();
     await wait(400);
     check('中断后 phase=aborted', companionState.phase === 'aborted', companionState.phase);
+    const companionSessions = await storage.listStudySessions(rec.id);
+    check('陪读写 studySessions', companionSessions.some(s => s.kind === 'companion'), companionSessions.map(s => s.kind).join(','));
   }
 
   /* ⑦ 切章重置 */

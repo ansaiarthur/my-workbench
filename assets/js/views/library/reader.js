@@ -7,7 +7,7 @@ import { $, $$, esc, toast, modal, closeModal, setModalFoot, confirmBox, downloa
 import { state, bus, data, readerCSS, hlColor, applyAppearance, currentBookTitle, chapterCount } from './state.js';
 import { llmClient, friendlyError } from '../../lib/llmClient.js';
 import { search, getChunks } from './search.js';
-import { startTimer, stopTimer } from './stats.js';
+import { startTimer, stopTimer, noteChapterVisit, recordCardsGenerated } from './stats.js';
 import { generateCardsForChapter } from './study/cardGen.js';
 import { mountCompanion, resetCompanionPane, runCompanion } from './companionUI.js';
 import { onChapterRelocate } from './study/chapterEnd.js';
@@ -254,7 +254,9 @@ export async function enterReader(root, bookId) {
 }
 export function leaveReader() {
   stopTimer();
-  /* 离开阅读器时陪读会话与临时高亮都作废，否则下次进书会看到上一次的残留 */
+  /* 离开阅读器时陪读会话与临时高亮都作废，否则下次进书会看到上一次的残留。
+     resetCompanionPane 会先把这一轮陪读写入 studySessions，再清空面板状态。 */
+  resetCompanionPane();
   state.companionMarks = [];
   if (state.view) { try { state.view.close(); } catch {} state.view.remove(); state.view = null; }
   $('#selBar').hidden = true;
@@ -275,6 +277,7 @@ function onRelocate(e) {
   state.sectionIndex = d.section?.current ?? 0;
   state.chapter = d.tocItem?.label || state.chapter;
   state.lastCfi = d.cfi || state.lastCfi;
+  noteChapterVisit(state.sectionIndex);
 
   /* 判定走独立策略模块，判据本身不写在这里（用户要求保留换判据的余地） */
   const currIndex = state.sectionIndex;
@@ -1049,6 +1052,7 @@ async function generateCards() {
       existingQuestions: existing.map(c => c.question)
     });
     for (const c of cards) await storage.putCard(c);
+    recordCardsGenerated(cards.length);
     window.dispatchEvent(new CustomEvent('wb:cards-changed'));
     /* 有卡片因「考具体数字」被过滤时要说出来：静默少几张会让人以为生成失败 */
     const skip = dropped?.length ? `（另有 ${dropped.length} 张因在考具体数字被跳过）` : '';
