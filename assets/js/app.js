@@ -4,7 +4,7 @@
    本文件只负责：切路由、卸载旧模块、按 manifest 收敛顶栏、提供全局能力。 */
 import { $, esc, toast, modal, closeModal } from './lib/ui.js';
 import { THEMES, applyTheme } from './lib/theme.js';
-import { settings } from './lib/settings.js';
+import { shellSettings as settings } from './lib/settings.js';
 import { fontProvider } from './lib/fontProvider.js';
 import { backupProvider } from './lib/backupProvider.js';
 import { find, defaultModule } from './shell/registry.js';

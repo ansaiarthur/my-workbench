@@ -1,7 +1,7 @@
 /* 图书馆模块 · 共享状态与数据操作
    业务只用这里的函数与 storage 接口；主题同步器把语义色解析成具体值注入 iframe。 */
 import { storage } from '../../lib/storage.js';
-import { settings } from '../../lib/settings.js';
+import { librarySettings as settings } from './settings.js';
 import { fontProvider } from '../../lib/fontProvider.js';
 import { cssVar, isDark, currentTheme } from '../../lib/theme.js';
 

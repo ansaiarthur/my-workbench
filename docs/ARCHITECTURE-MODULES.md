@@ -241,7 +241,10 @@ DB 命名：`my-workbench-<module>`（library 可保留 `my-workbench` 作为历
    - `shell/registry.js`、`shell/chrome.js`、`shell/icons.js`
    - 各模块 `manifest.js` + `unmount()`
    - 验收：`_probe68` 19 项；全量 16 探针 382 断言
-2. ⏳ 设置分层：全局 `shellSettings`（theme/背景色）与模块设置分离，带迁移（1 天）
+2. ✅ **设置分层（2026-12-07 完成）**
+   - `mw.shell`（全局）/ `mw.module.library` / `mw.module.notes`
+   - 旧 `mw.settings` 一次性迁移，旧 key 保留可回滚
+   - 验收：`_probe69` 33 项
 3. ⏳ 每条模块边界加一条「隔离检查」脚本（0.5 天）
 
 ### P1 · 完成用户明确要求的四件事（约 2.5–3 天）

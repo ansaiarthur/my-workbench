@@ -1,7 +1,7 @@
 /* 阅读器：foliate-js 真实 EPUB 渲染 + 三栏面板 + 划词标注 + 搜索跳转 */
 import { Overlayer as OL } from '../../foliate/overlayer.js';
 import { storage } from '../../lib/storage.js';
-import { settings } from '../../lib/settings.js';
+import { librarySettings as settings } from './settings.js';
 import { fontProvider } from '../../lib/fontProvider.js';
 import { $, $$, esc, toast, modal, closeModal, setModalFoot, confirmBox, download, uid, fmtTime, today } from '../../lib/ui.js';
 import { state, bus, data, readerCSS, hlColor, applyAppearance, currentBookTitle, chapterCount } from './state.js';

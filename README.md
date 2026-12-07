@@ -104,7 +104,11 @@ export function mount(root) {}
 export function unmount() {}   // 必须清掉自己注册的全局监听与定时器
 ```
 
-新增模块时只需要：① 建目录写这两个文件；② 在 `shell/registry.js` 的 `ENTRIES` 里加一行
+模块自己的设置放 `views/<module>/settings.js`（`createSettingsStore('mw.module.<key>', 默认值)`），
+不要写进全局 settings。
+
+新增模块时只需要：① 建目录写 `manifest.js`、`index.js`（需要设置再加 `settings.js`）；
+② 在 `shell/registry.js` 的 `ENTRIES` 里加一行
 `{ manifest, load: () => import('../views/<module>/index.js') }`。**壳、侧栏、路由都不用改。**
 
 三条隔离铁律：
@@ -133,7 +137,7 @@ export function unmount() {}   // 必须清掉自己注册的全局监听与定�
 - **IndexedDB**：库名 `my-workbench`，version 2，10 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta / cards / reviewLogs / studySessions`，`keyPath: 'id'`；索引按 store 分别声明（见 `storage.js` 的 `STORE_INDEXES`）。
 - **books 记录**：`id, hash, title, author, publisher, published, language, isbn, cover(Blob), file(Blob), size, addedAt, lastOpen, progress, lastLoc(CFI), status, fav, tags[], group, chapters, words, indexed, layout?`。
 - **chunks**：`{ id: bookId:index, bookId, index, chapter, href, text, tokens[] }`，仅服务站内搜索。
-- **localStorage**：单 key `mw.settings`（theme / linkMode / chat / layout / privacyNoticeShown），远小于 100KB。
+- **localStorage**：设置**按模块分 key** —— 全局 `mw.shell`（theme / privacyNoticeShown）、`mw.module.library`（AI/排版/三栏/陪读）、`mw.module.notes`（列数/视图）。旧版单 key `mw.settings` 会在首次启动时一次性拆分迁移，旧 key 保留一个版本以便回滚。
 - 内存缓存：`storage` 内置写缓存（写入立即可见、异步落盘）；`search` 缓存 chunks 与 token 集合；`data.annotations` 按书缓存标注列表。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
 
 ### 三栏布局

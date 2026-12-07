@@ -1,5 +1,5 @@
 /* 全局主题：单一入口，切换时派发事件，iframe 同步器靠事件实时更新而不是轮询 */
-import { settings } from './settings.js';
+import { shellSettings as settings } from './settings.js';
 
 export const THEMES = [
   { id: 'chenwu', group: '恬淡', name: '晨雾' }, { id: 'ouhe', group: '恬淡', name: '藕荷' },

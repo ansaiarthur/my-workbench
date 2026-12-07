@@ -1,6 +1,6 @@
 /* AI 对话、技能模板、RAG 上下文组装、模块内设置 */
 import { storage } from '../../lib/storage.js';
-import { settings } from '../../lib/settings.js';
+import { librarySettings as settings } from './settings.js';
 import { llmClient, LLMError, friendlyError } from '../../lib/llmClient.js';
 import { $, esc, toast, modal, closeModal, setModalFoot, fmtTime, uid } from '../../lib/ui.js';
 import { state, bus, data, currentBookTitle } from './state.js';

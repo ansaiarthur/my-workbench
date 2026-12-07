@@ -1,7 +1,8 @@
 /* 抽象层 ③：llmClient
    业务只调 llmClient.chat() / test()；不出现 fetch 目标地址、不碰 AbortController 之外的传输细节。
    默认走同源 /api/ai/* 转发（无 CORS / 混合内容问题）；linkMode=direct 时前端直连用户配置的端点。 */
-import { settings } from './settings.js';
+/* 目前只有图书馆使用 LLM；等别的模块也要用时改成注入配置 */
+import { librarySettings as settings } from '../views/library/settings.js';
 
 const token = () => document.querySelector('meta[name="wb-token"]')?.content || '';
 

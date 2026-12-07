@@ -1,75 +1,109 @@
-/* 设置类小数据（单 key 远小于 100KB）走 localStorage；业务只调 settings 接口 */
-const KEY = 'mw.settings';
-const DEFAULT = {
+/* 设置总入口（全局外壳设置 + 兼容门面 + 旧数据迁移）
+   ────────────────────────────────────────────────────────────────
+   分层之后的位置：
+     · 全局设置：shellSettings（mw.shell）—— 主题、隐私提示等
+     · 图书馆：views/library/settings.js（mw.module.library）
+     · 随手记：views/notes/settings.js（mw.module.notes）
+
+   为什么还保留一个 `settings` 兼容门面：
+   项目里有大量既有调用点（阅读器、AI 设置、探针）按旧形状 `settings.get().layout`
+   使用。一次性全改风险高，先把存储拆开、让门面按 key 路由到正确的 store；
+   新代码应直接 import 对应模块的 settings。等所有调用点迁移完可删除门面。
+
+   迁移：旧版本把一切塞在 localStorage['mw.settings']。
+   这里做一次性拆分，旧 key 保留一个版本以便回滚（不删除）。 */
+import { createSettingsStore } from './settingsStore.js';
+import { librarySettings, LIBRARY_SETTINGS_KEY } from '../views/library/settings.js';
+import { notesSettings, NOTES_SETTINGS_KEY } from '../views/notes/settings.js';
+
+export const SHELL_SETTINGS_KEY = 'mw.shell';
+export const SHELL_SETTINGS_DEFAULTS = {
   theme: 'chenwu',
-  linkMode: 'proxy',              // proxy（默认，走 /api/ai/*） / direct（前端直连）
-  chat: { baseUrl: '', apiKey: '', model: '', temperature: 0.3, maxTokens: 2048, apiStyle: 'openai' },
-  /* indent：段落首行缩进的兜底值（em）。书自己声明了 text-indent 就以书为准，
-     这个值只在书没写时生效 —— 中文书普遍 2 字，英文书通常是 0。
-     overrideLayout：默认 false＝尊重原书排版；打开后才用本项目的字号/行距/缩进/段距
-     强制压过书里的声明（给「书排得太丑」的情况留一个出口）。
-     widthMode：页宽的单位。'px' 固定像素 / 'pct' 正文区可用宽度的百分比 / 'full' 占满。
-       pct 与 full 都是「相对可用空间」，这样拖动左右栏改变可用宽度时正文会自动跟着变，
-       不会出现「页宽 1140 但只剩 800 可用」的溢出。
-     width：px 模式下的宽度；widthPct：pct 模式下的百分比。两个值都保留，
-       切换单位时能回到上一次的设定，不会互相覆盖。 */
-  layout: {
-    fs: 17, lh: 1.9, font: 'serif', para: 10, indent: 2, columns: 1, mode: 'paginated',
-    overrideLayout: false,
-    widthMode: 'pct', width: 760, widthPct: 100
-  },
-  /* 三栏布局的用户状态：左栏 open/icon/hidden、左栏面板宽度、右栏宽度与开合、阅读模式。
-     leftWidth 只对 open 态生效（icon 是固定 56px 的图标条，hidden 是 0）。 */
-  ui: { left: 'open', leftWidth: 240, rightOpen: true, rightWidth: 380, reading: 'compare' },
-  webSearch: { enabled: true, tavilyKey: '', count: 5 },
-  /* 随手记自己的偏好。放在 settings 而不是 noteStore：
-     这是界面偏好不是便签数据，换机器/导入备份时不该跟着走。 */
-  notes: {
-    wallColumns: 4,      // 便签墙列数，4–7（用户要求最少 4 最多 7）
-    viewMode: 'wall'     // wall | list，记住上次用的视图
-  },
-  /* 学习模块的触发配置。strategy 单独抽出来，是为了以后换章节结束判据只改数据不改代码：
-     chapterEnd.js 的策略表按这个名字取判据，取不到就降级为 nextChapter。 */
-  study: {
-    trigger: {
-      chapterEnd: { enabled: true, count: 3 },   // 章节末提问，一次出 2-3 题
-      everyNSections: { enabled: false, n: 8 },  // 每 N 段（第三阶段未实现）
-      dwellTime: { enabled: false, ms: 90000 },  // 停留超时（第三阶段未实现）
-      strategy: 'nextChapter'                    // 当前判据，见 study/chapterEnd.js 的 STRATEGIES
-    }
-  },
   privacyNoticeShown: false
 };
-function merge(base, patch) {
-  const out = Array.isArray(base) ? base.slice() : { ...base };
-  for (const k of Object.keys(patch || {})) {
-    const v = patch[k];
-    out[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])
-      ? merge(base[k], v) : v;
+export const shellSettings = createSettingsStore(SHELL_SETTINGS_KEY, SHELL_SETTINGS_DEFAULTS);
+
+/* 旧 settings 里属于图书馆的键 */
+const LIBRARY_KEYS = ['linkMode', 'chat', 'layout', 'ui', 'webSearch', 'study'];
+const LEGACY_KEY = 'mw.settings';
+const MIGRATION_MARK = 'mw.settings.migrated';
+
+/* 一次性迁移。只在目标 key 还不存在时写，避免覆盖用户在新版本里已经改过的值。
+   可在探针里重复调用（有 mark 短路）。 */
+export function runSettingsMigration() {
+  if (localStorage.getItem(MIGRATION_MARK) === '2') return { migrated: false };
+  let old = null;
+  try { old = JSON.parse(localStorage.getItem(LEGACY_KEY) || 'null'); } catch { old = null; }
+
+  let migrated = false;
+  if (old && typeof old === 'object') {
+    if (!localStorage.getItem(SHELL_SETTINGS_KEY)) {
+      const p = {};
+      if (typeof old.theme === 'string') p.theme = old.theme;
+      if (typeof old.privacyNoticeShown === 'boolean') p.privacyNoticeShown = old.privacyNoticeShown;
+      shellSettings.replace(p);
+      migrated = true;
+    }
+    if (!localStorage.getItem(LIBRARY_SETTINGS_KEY)) {
+      const p = {};
+      for (const k of LIBRARY_KEYS) if (old[k] !== undefined) p[k] = old[k];
+      if (Object.keys(p).length) { librarySettings.replace(p); migrated = true; }
+    }
+    if (!localStorage.getItem(NOTES_SETTINGS_KEY) && old.notes && typeof old.notes === 'object') {
+      notesSettings.replace(old.notes);
+      migrated = true;
+    }
   }
-  return out;
+  localStorage.setItem(MIGRATION_MARK, '2');
+  return { migrated };
 }
-let cur = null;
-const listeners = new Set();
+
+runSettingsMigration();
+
+/* 按 key 拆分 patch，路由到各自 store */
+function splitPatch(patch) {
+  const shell = {}, lib = {}, note = {};
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (k === 'theme' || k === 'privacyNoticeShown') shell[k] = v;
+    else if (k === 'notes') Object.assign(note, v || {});
+    else if (LIBRARY_KEYS.includes(k)) lib[k] = v;
+  }
+  return { shell, lib, note };
+}
+
+/* 兼容门面：对外形状仍是旧版那个大对象，内部已经按模块落盘 */
 export const settings = {
   get() {
-    if (cur) return cur;
-    try { cur = merge(DEFAULT, JSON.parse(localStorage.getItem(KEY) || '{}')); }
-    catch { cur = merge(DEFAULT, {}); }
-    return cur;
+    return {
+      ...shellSettings.get(),
+      ...librarySettings.get(),
+      notes: { ...notesSettings.get() }
+    };
   },
   save(patch) {
-    cur = merge(this.get(), patch);
-    localStorage.setItem(KEY, JSON.stringify(cur));
-    for (const fn of listeners) fn(cur);
-    return cur;
+    const { shell, lib, note } = splitPatch(patch);
+    if (Object.keys(shell).length) shellSettings.save(shell);
+    if (Object.keys(lib).length) librarySettings.save(lib);
+    if (Object.keys(note).length) notesSettings.save(note);
+    return this.get();
   },
   replace(raw) {
-    cur = merge(DEFAULT, raw || {});
-    localStorage.setItem(KEY, JSON.stringify(cur));
-    for (const fn of listeners) fn(cur);
-    return cur;
+    const r = raw || {};
+    const shell = {}, lib = {};
+    for (const k of ['theme', 'privacyNoticeShown']) if (r[k] !== undefined) shell[k] = r[k];
+    for (const k of LIBRARY_KEYS) if (r[k] !== undefined) lib[k] = r[k];
+    shellSettings.replace(shell);
+    librarySettings.replace(lib);
+    notesSettings.replace(r.notes && typeof r.notes === 'object' ? r.notes : {});
+    return this.get();
   },
-  raw() { return JSON.parse(localStorage.getItem(KEY) || '{}'); },
-  onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+  raw() {
+    return { ...shellSettings.raw(), ...librarySettings.raw(), notes: notesSettings.raw() };
+  },
+  onChange(fn) {
+    const offs = [shellSettings.onChange(fn), librarySettings.onChange(fn), notesSettings.onChange(fn)];
+    return () => offs.forEach(off => { try { off(); } catch {} });
+  }
 };
+
+export { librarySettings, notesSettings };

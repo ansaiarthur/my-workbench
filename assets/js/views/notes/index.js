@@ -11,7 +11,7 @@
    —— 沿用项目既有约定「模块内切换不用 hash」。 */
 import { $, $$, esc, toast, modal, closeModal, download, confirmBox, uid } from '../../lib/ui.js';
 import { noteStore } from '../../lib/noteStore.js';
-import { settings } from '../../lib/settings.js';
+import { notesSettings } from './settings.js';
 import { effectiveColumns, columnBreaks } from './columns.js';
 import { renderNoteMarkdown, stripMarkdown } from './markdown.js';
 
@@ -209,8 +209,8 @@ async function loadNotes() {
 function render() {
   if (!root) return;
   /* 列数从设置读：用户改过要记住，切走再回来还是那个列数 */
-  view.columns = clampColumns(settings.get().notes?.wallColumns);
-  view.mode = settings.get().notes?.viewMode === 'list' ? 'list' : 'wall';
+  view.columns = clampColumns(notesSettings.get().wallColumns);
+  view.mode = notesSettings.get().viewMode === 'list' ? 'list' : 'wall';
 
   root.innerHTML = `
     <div class="notes-page">
@@ -461,7 +461,7 @@ function onClick(e) {
        注意「当前是列表时点墙按钮」只切换，不弹面板 —— 用户明确说了这个顺序。 */
     if (want === 'wall' && view.mode === 'wall') { toggleColumnPanel(t); return; }
     view.mode = want;
-    settings.save({ notes: { ...(settings.get().notes || {}), viewMode: want } });
+    notesSettings.save({ viewMode: want });
     colPanelOpen = false;
     render();
     return;
@@ -535,7 +535,7 @@ function clampColumns(n) {
 }
 function setColumns(n) {
   view.columns = clampColumns(n);
-  settings.save({ notes: { ...(settings.get().notes || {}), wallColumns: view.columns } });
+  notesSettings.save({ wallColumns: view.columns });
   /* 只重绘 body 与面板，不 render() 整个外壳 —— 否则面板自己会被销毁，
      用户点第二列时面板闪一下就没了，体验很差。 */
   renderBody();
