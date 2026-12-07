@@ -10,6 +10,8 @@
 > **P1 完成补记（2026-12-07 深夜）**：阅读计时写入 `studySessions`、AI 陪读写 `studySessions(kind:'companion')`、`reviewLogs` 读取聚合与统计页「学习与复习」区块完成；新增 `_probe76`（14 项）与 `reviewStats.test.mjs`（15 条）。当前基线 **24 个探针 597 条断言 + 单测 190 条**。
 >
 > **P2 完成补记（2026-12-07 深夜）**：`chapterEnd` 改用章内进度 `sectionFraction`（`foliate/view.js` 输出），保留旧整书 `prevFraction` 回退；补 `progressDone` / `dwellTime` 策略与 `chapterEnd.test.mjs`（14 条）。当前基线 **24 个探针 597 条断言 + 单测 204 条**。
+>
+> **P3 完成补记（2026-12-07 深夜）**：统计页扩展为「复习统计」面板（复习次数 / 正确率 / 平均耗时 / 卡片状态 / 近 14 天复习与学习柱状图 / 按书复习）；新增 `_probe77`（10 项），`reviewStats.test.mjs` 扩到 19 条。当前基线 **25 个探针 607 条断言 + 单测 208 条**。
 
 > **写给下一个接手开发的 Agent / 新会话。**
 > 生成时间：2026-12-07 晚
@@ -37,7 +39,7 @@
 | 项目 | `my-workbench` 本地优先工作台，零依赖原生 JS ESM + Node 静态服务 |
 | 端口 | 8761（8733 是旧的 personal-workbench，别混） |
 | 模块 | 首页 / 图书馆 / 随手记 / 任务管理 |
-| 测试基线 | **24 个回归探针 597 条断言 + 单测 204 条**（原 20/461/164；P2 新增 _probe73/_probe74 + taskStore 11；P0 新增 _probe75 39；P1 新增 _probe76 14 + reviewStats 15；P2 新增 chapterEnd 14） |
+| 测试基线 | **25 个回归探针 607 条断言 + 单测 208 条**（原 20/461/164；P2 新增 _probe73/_probe74 + taskStore 11；P0 新增 _probe75 39；P1 新增 _probe76 14 + reviewStats 15；P2 新增 chapterEnd 14；P3 新增 _probe77 10 + reviewStats +4） |
 | 服务 | `node server.js`（或双击 start.bat） |
 | 规模 | 业务 JS 约 8300 行，CSS 约 1800 行 |
 
@@ -326,7 +328,7 @@ P0-1 之前全项目 0 个 `unmount`。现在：
 
 ## 5. 测试体系现状
 
-### 5.1 回归探针（24 个，597 条断言）
+### 5.1 回归探针（25 个，607 条断言）
 
 | 探针 | 断言 | 覆盖 |
 |---|---|---|
@@ -345,6 +347,7 @@ P0-1 之前全项目 0 个 `unmount`。现在：
 | `_probe74` | 54 | **任务模块契约 / 独立 DB / 设置 / 备份 / 首页卡片** |
 | `_probe75` | 39 | **P0 备份端到端：图书馆 / 随手记 / 任务管理往返** |
 | `_probe76` | 14 | **P1 学习埋点：studySessions 写入 / reviewLogs 读取聚合 / 统计页区块** |
+| `_probe77` | 10 | **P3 复习统计面板：卡片状态 / 复习趋势 / 学习时长 / 按书复习** |
 
 ### 5.2 跑法
 
@@ -360,7 +363,7 @@ node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe72.html" 150000
 node assets/js/views/notes/columns.test.mjs    # 85
 node assets/js/views/notes/markdown.test.mjs   # 68
 node assets/js/views/library/study/scheduler.test.mjs   # 11
-node assets/js/views/library/study/reviewStats.test.mjs # 15
+node assets/js/views/library/study/reviewStats.test.mjs # 19
 node assets/js/views/library/study/chapterEnd.test.mjs  # 14
 node assets/js/views/tasks/taskStore.test.mjs  # 11
 ```
@@ -370,7 +373,7 @@ node assets/js/views/tasks/taskStore.test.mjs  # 11
 - 只改 `views/<模块>/` 内部代码、模块 CSS 或该模块 DB：跑该模块探针 + 模块单测；若模块接首页，再跑 `_probe71` 冒烟。
 - 改共享壳/公共库（`shell/`、`lib/`、`app.js`、`index.html`、`moduleBackup`、`settingsStore`、基础主题样式）：跑全量或至少 `_probe68`~`_probe72` 这组壳/设置/备份/首页/外观探针。
 - 改数据 schema 或备份格式：必须跑该模块「导出→清空→恢复」回归，并确认跨模块导入拒绝。
-- 发版本、打 tag、合并大改动前：跑全量 24 个探针。
+- 发版本、打 tag、合并大改动前：跑全量 25 个探针。
 
 ### 5.4 截图
 
@@ -458,7 +461,7 @@ assets/js/views/tasks/
 | P0 | 备份端到端回归 | ✅ 已完成（`_probe75`，图书馆 + 随手记 + 任务管理真实往返） |
 | P1 | 补学习埋点 | ✅ 已完成（阅读计时 + AI 陪读写 `studySessions`；`reviewLogs` 读取聚合进统计页） |
 | P2 | 修 `prevFraction` 近似 | ✅ 已完成（`sectionFraction` + 旧值回退；`progressDone` / `dwellTime` 策略补齐） |
-| P3 | 复习统计面板 | 等埋点有数据 |
+| P3 | 复习统计面板 | ✅ 已完成（统计页复习统计区块 + `_probe77`） |
 
 ### 开放问题（2026-12-07 已拍板）
 

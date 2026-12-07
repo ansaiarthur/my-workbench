@@ -2,9 +2,9 @@
    计时规则：页面可见且有交互才计；切到后台、或连续 60 秒无任何操作，暂停累计。
    每 10 秒结算一次，避免高频写库。 */
 import { storage } from '../../lib/storage.js';
-import { $, esc, dateAdd, today, uid } from '../../lib/ui.js';
+import { $, esc, dateAdd, today, uid, fmtTime } from '../../lib/ui.js';
 import { state, data } from './state.js';
-import { summarizeReviewLogs, summarizeStudySessions } from './study/reviewStats.js';
+import { summarizeReviewLogs, summarizeStudySessions, summarizeReviewsByBook, summarizeCardStates } from './study/reviewStats.js';
 
 let timer = null, lastActive = 0, statsCache = null;
 let session = null;
@@ -120,6 +120,56 @@ function barsSVG(daily) {
   return `<svg viewBox="0 0 240 108" width="100%" role="img" aria-label="近 7 天阅读时长">${bars}</svg>`;
 }
 
+/* P3 复习统计面板的小图。统一用 14 天窗口，和复习会话/学习会话的明细一起看。 */
+function pctText(rate) {
+  return rate == null ? '—' : `${Math.round(rate * 100)}%`;
+}
+function latencyText(ms) {
+  if (ms == null) return '—';
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} 秒`;
+}
+function dayBarsSVG(values, color, ariaLabel, titleOf) {
+  const days = Array.from({ length: 14 }, (_, i) => dateAdd(i - 13));
+  const max = Math.max(...values, 1);
+  const bars = values.map((v, i) => {
+    const h = Math.max(2, (v / max) * 78);
+    const fill = i === values.length - 1 ? color : 'var(--accent-line)';
+    return `<rect x="${i * 21 + 3}" y="${88 - h}" width="14" height="${h}" rx="2" style="fill:${fill};stroke:none"><title>${days[i]} · ${esc(titleOf(v, i))}</title></rect>
+      <text x="${i * 21 + 10}" y="102" text-anchor="middle" font-size="7.5" fill="var(--text-3)">${days[i].slice(8)}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 300 108" width="100%" role="img" aria-label="${esc(ariaLabel)}">${bars}</svg>`;
+}
+function reviewBarsSVG(review) {
+  const days = Array.from({ length: 14 }, (_, i) => dateAdd(i - 13));
+  return dayBarsSVG(days.map(d => review.byDay[d]?.total || 0), 'var(--accent)', '近 14 天复习次数',
+    v => `${v} 次`);
+}
+function studyBarsSVG(study) {
+  const days = Array.from({ length: 14 }, (_, i) => dateAdd(i - 13));
+  return dayBarsSVG(days.map(d => study.byDay[d]?.ms || 0), 'var(--green)', '近 14 天学习时长',
+    v => fmtMin(v / 1000));
+}
+function cardStateHTML(stats) {
+  const total = stats.total || 1;
+  const items = [
+    ['new', '新卡', 'var(--border-2)'],
+    ['learning', '学习中', 'var(--amber)'],
+    ['review', '复习中', 'var(--accent)'],
+    ['suspended', '暂停', 'var(--text-3)']
+  ];
+  const bar = items.filter(([k]) => stats[k] > 0).map(([k, , color]) =>
+    `<i class="rs-seg" style="width:${(stats[k] / total) * 100}%;background:${color}"></i>`).join('');
+  const legend = items.map(([k, label, color]) =>
+    `<span class="rs-legend-item"><i class="rs-dot" style="background:${color}"></i>${label} ${stats[k]}</span>`).join('');
+  return `<div class="rs-statebar" role="img" aria-label="卡片状态分布">${bar || '<i class="rs-seg" style="width:100%;background:var(--border)"></i>'}</div><div class="rs-legend">${legend}</div>`;
+}
+function reviewBookRowHTML(r) {
+  const reviewText = r.review
+    ? `复习 ${r.review.total} 次 · 正确率 ${pctText(r.review.correctRate)} · 最近 ${r.review.lastTs ? fmtTime(r.review.lastTs) : '—'}`
+    : '暂无复习';
+  return `<div class="kv"><span class="k">${esc(r.title)}</span><span>${reviewText} · 卡片 ${r.cards}</span></div>`;
+}
+
 export async function mountStats(root) {
   const s = await loadStats();
   const books = await data.books();
@@ -130,14 +180,23 @@ export async function mountStats(root) {
   const doneCount = books.filter(b => b.status === 'done').length;
   const per = state.bookId ? s.perBook[state.bookId] : null;
   const anns = state.bookId ? await data.annotations(state.bookId) : [];
-  const [reviewLogs, sessions] = await Promise.all([
+  const [reviewLogs, sessions, cards] = await Promise.all([
     storage.listReviewLogs(),
-    storage.listStudySessions()
+    storage.listStudySessions(),
+    storage.listCards()
   ]);
   const review = summarizeReviewLogs(reviewLogs);
   const study = summarizeStudySessions(sessions);
+  const cardStats = summarizeCardStates(cards);
+  const reviewByBook = summarizeReviewsByBook(reviewLogs, cards);
   const bookRows = Object.entries(s.perBook).sort((a, b) => b[1].sec - a[1].sec).slice(0, 6);
   const nameOf = id => books.find(b => b.id === id)?.title || '已删除的书';
+  const cardCountByBook = {};
+  for (const c of cards) if (c.bookId) cardCountByBook[c.bookId] = (cardCountByBook[c.bookId] || 0) + 1;
+  const reviewBookRows = Array.from(new Set([...Object.keys(cardCountByBook), ...Object.keys(reviewByBook)]))
+    .map(id => ({ id, title: nameOf(id), cards: cardCountByBook[id] || 0, review: reviewByBook[id] || null }))
+    .sort((a, b) => (b.review?.total || 0) - (a.review?.total || 0))
+    .slice(0, 8);
 
   root.innerHTML = `
     <div class="stat-cards">
@@ -148,14 +207,28 @@ export async function mountStats(root) {
       <div class="stat-card"><div class="n">${doneCount} 本</div><div class="l">已读完</div></div>
     </div>
     <div class="card">
-      <div class="card-title">学习与复习（近 30 天）</div>
+      <div class="card-title">复习统计（近 30 天）</div>
       <div class="stat-cards" style="margin-bottom:0">
-        <div class="stat-card"><div class="n">${study.count}</div><div class="l">学习会话</div></div>
-        <div class="stat-card"><div class="n">${fmtMin(study.totalMs / 1000)}</div><div class="l">学习时长</div></div>
         <div class="stat-card"><div class="n">${review.total}</div><div class="l">复习次数</div></div>
-        <div class="stat-card"><div class="n">${review.correctRate == null ? '—' : Math.round(review.correctRate * 100) + '%'}</div><div class="l">复习正确率</div></div>
+        <div class="stat-card"><div class="n">${pctText(review.correctRate)}</div><div class="l">正确率</div></div>
+        <div class="stat-card"><div class="n">${latencyText(review.avgLatencyMs)}</div><div class="l">平均耗时</div></div>
+        <div class="stat-card"><div class="n">${cardStats.total}</div><div class="l">卡片总数</div></div>
+        <div class="stat-card"><div class="n">${cardStats.due}</div><div class="l">待复习</div></div>
       </div>
-      <div class="hint mt12">学习会话来自阅读计时与 AI 陪读；复习次数来自 reviewLogs。没有数据时显示 0 或 —。</div>
+      <div class="grid grid-2 mt12">
+        <div><div class="card-title">近 14 天复习次数</div>${reviewBarsSVG(review)}</div>
+        <div><div class="card-title">卡片状态</div>${cardStateHTML(cardStats)}</div>
+      </div>
+      <div class="hint mt12">正确率按 grade ≥ 3 计算；平均耗时只统计带 latencyMs 的复习记录。</div>
+    </div>
+    <div class="card">
+      <div class="card-title">学习时长（近 14 天）</div>
+      ${studyBarsSVG(study)}
+      <div class="hint mt12">共 ${study.count} 次学习会话，累计 ${fmtMin(study.totalMs / 1000)}；包含阅读计时与 AI 陪读。</div>
+    </div>
+    <div class="card">
+      <div class="card-title">按书复习</div>
+      ${reviewBookRows.length ? reviewBookRows.map(reviewBookRowHTML).join('') : '<div class="empty">还没有复习记录或卡片</div>'}
     </div>
     <div class="grid grid-2">
       <div class="card"><div class="card-title">近 7 天时长</div>${barsSVG(daily)}</div>

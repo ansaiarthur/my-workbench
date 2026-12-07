@@ -77,6 +77,20 @@ export function summarizeStudySessions(sessions, { now = Date.now(), days = 30 }
   return { count: rows.length, totalMs, cardsGenerated, byDay, byKind };
 }
 
+/** 卡片状态分布（P3 复习统计面板用）。 */
+export function summarizeCardStates(cards, { now = Date.now() } = {}) {
+  const rows = Array.isArray(cards) ? cards : [];
+  const counts = { new: 0, learning: 0, review: 0, suspended: 0 };
+  let due = 0, mastered = 0;
+  for (const c of rows) {
+    const state = ['new', 'learning', 'review', 'suspended'].includes(c?.state) ? c.state : 'new';
+    counts[state]++;
+    if (state !== 'suspended' && Number(c?.due) <= now) due++;
+    if (state !== 'suspended' && Number(c?.interval) >= 21) mastered++;
+  }
+  return { total: rows.length, ...counts, due, mastered };
+}
+
 /* 给 P3 面板预留：按书的复习次数/正确率。
    cards 用于把 reviewLogs 的 cardId 映射到 bookId；没有映射的日志丢弃，
    不造「幽灵书」分组。 */
@@ -92,6 +106,10 @@ export function summarizeReviewsByBook(logs, cards, opts = {}) {
     groups.set(bookId, rows);
   }
   const result = {};
-  for (const [bookId, rows] of groups) result[bookId] = summarizeReviewLogs(rows, opts);
+  for (const [bookId, rows] of groups) {
+    const summary = summarizeReviewLogs(rows, opts);
+    summary.lastTs = rows.reduce((max, l) => Math.max(max, Number(l.ts) || 0), 0) || null;
+    result[bookId] = summary;
+  }
   return result;
 }

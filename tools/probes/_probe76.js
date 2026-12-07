@@ -64,7 +64,7 @@ try {
   await mountStats(root);
   const text = root.textContent || '';
   log('STATS=' + text.replace(/\s+/g, ' ').slice(0, 180));
-  check('stats-block', text.includes('学习与复习'));
+  check('stats-block', text.includes('复习统计'));
   check('stats-study-count', text.includes('学习会话') && text.includes('1'), text.slice(0, 100));
   check('stats-review-count', text.includes('复习次数') && text.includes('3'), text.slice(0, 100));
   check('stats-review-rate', text.includes('67%'), text.slice(0, 160));

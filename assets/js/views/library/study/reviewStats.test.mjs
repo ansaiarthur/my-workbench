@@ -1,6 +1,6 @@
 /* 学习与复习统计纯函数单测
    node assets/js/views/library/study/reviewStats.test.mjs */
-import { summarizeReviewLogs, summarizeStudySessions, summarizeReviewsByBook } from './reviewStats.js';
+import { summarizeReviewLogs, summarizeStudySessions, summarizeReviewsByBook, summarizeCardStates } from './reviewStats.js';
 
 let pass = 0, fail = 0;
 const eq = (name, got, want) => {
@@ -60,6 +60,20 @@ const byBook = summarizeReviewsByBook([
 ], cards, { now, days: 30 });
 eq('by-book-b1', [byBook.b1.total, byBook.b1.correct, byBook.b1.correctRate], [2, 2, 1]);
 eq('by-book-b2', [byBook.b2.total, byBook.b2.correct, byBook.b2.correctRate], [1, 0, 0]);
+ok('by-book-last-ts', byBook.b1.lastTs === now, byBook.b1.lastTs);
+
+/* ── 卡片状态分布 ── */
+const cardStates = summarizeCardStates([
+  { id: 'c1', state: 'new', due: now - 1, interval: 0 },
+  { id: 'c2', state: 'learning', due: now + 1000, interval: 1 },
+  { id: 'c3', state: 'review', due: now, interval: 21 },
+  { id: 'c4', state: 'suspended', due: now - 1, interval: 30 },
+  { id: 'c5', state: 'weird', due: now, interval: 2 }
+], { now });
+eq('card-state-counts', [cardStates.total, cardStates.new, cardStates.learning, cardStates.review, cardStates.suspended],
+  [5, 2, 1, 1, 1]);
+eq('card-state-due', cardStates.due, 3);
+eq('card-state-mastered', cardStates.mastered, 1);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
