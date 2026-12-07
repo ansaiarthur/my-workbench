@@ -18,8 +18,17 @@ import notesManifest from '../views/notes/manifest.js';
 
 const ENTRIES = [
   { manifest: homeManifest, load: () => import('../views/home/index.js') },
-  { manifest: libraryManifest, load: () => import('../views/library/index.js') },
-  { manifest: notesManifest, load: () => import('../views/notes/index.js') }
+  {
+    manifest: libraryManifest,
+    load: () => import('../views/library/index.js'),
+    /* 只读数据门面：首页汇总只调这里的 summary()，拿不到 store 句柄 */
+    loadData: () => import('../views/library/data.js')
+  },
+  {
+    manifest: notesManifest,
+    load: () => import('../views/notes/index.js'),
+    loadData: () => import('../views/notes/data.js')
+  }
 ];
 
 /* 返回按 order 排好序的条目（模块清单本身，不含已加载的模块实例） */

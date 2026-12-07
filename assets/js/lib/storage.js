@@ -432,6 +432,25 @@ export const storage = {
   getMeta: key => get('meta', key),
   putMeta: (key, value) => put('meta', { id: key, value }),
 
+  /* 首页汇总专用：只取各 store 的条数，不反序列化记录。
+     为什么不能用 listBooks().length：books 记录里带 file Blob（一本几十 MB），
+     首页为了显示「藏书 N 本」把整个书库读进内存，既慢又占内存。
+     IndexedDB 的 count() 走索引计数，不读取记录体。 */
+  async summaryStats() {
+    const d = await openDB();
+    const count = name => new Promise((ok, no) => {
+      try {
+        const rq = d.transaction(name, 'readonly').objectStore(name).count();
+        rq.onsuccess = () => ok(rq.result || 0);
+        rq.onerror = () => no(rq.error);
+      } catch (e) { no(e); }
+    });
+    const [books, annotations, bookmarks, cards] = await Promise.all([
+      count('books'), count('annotations'), count('bookmarks'), count('cards')
+    ]);
+    return { books, annotations, bookmarks, cards };
+  },
+
   /* 备份：只导出有业务价值的数据，不含运行时缓存 */
   async exportAll() {
     const out = { __app: 'my-workbench', version: 1, exportedAt: new Date().toISOString(), tables: {} };

@@ -6,7 +6,7 @@
 export default {
   key: 'home',
   title: '首页',
-  sub: '暂未规划',
+  sub: '模块总览',
   icon: 'home',
   version: '0.1.0',
   schemaVersion: 1,

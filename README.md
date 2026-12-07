@@ -102,7 +102,21 @@ export default {
 // index.js —— 模块入口
 export function mount(root) {}
 export function unmount() {}   // 必须清掉自己注册的全局监听与定时器
+
+// data.js —— 跨模块唯一只读入口（首页汇总用）
+export const data = {
+  async summary() {
+    return {
+      primary:   { label: '待办', value: '7 项' },   // 主指标
+      secondary: '今天到期 2 项',                      // 副信息
+      updatedAt: new Date().toISOString()              // 没有就返回 null
+    };
+  }
+};
 ```
+
+首页只调 `data.summary()` 渲染通用卡片。**新增模块只要提供 `data.js` 并在注册表加 `loadData`，
+首页一行都不用改。**
 
 模块自己的设置放 `views/<module>/settings.js`（`createSettingsStore('mw.module.<key>', 默认值)`），
 不要写进全局 settings。
