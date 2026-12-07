@@ -40,6 +40,7 @@
 | 16 | 全文无 TTS 入口 | ✅ | 已删 `foliate/tts.js` 与 `initTTS` |
 | 17 | 深色主题下 iframe 内外同步 | ✅ | 探针 17 + 截图 `preview-theme-dark.png` |
 | 18 | 学习埋点与复习统计前置 | ✅ | `_probe76`：阅读计时写 `studySessions`、`reviewLogs` 读取聚合、统计页区块；`reviewStats.test.mjs` 15 条 |
+| 19 | 章节结束判定用章内进度 | ✅ | `chapterEnd.test.mjs` 14 条：跳章漏触发 / 短书误触发 / 去重 / `progressDone` / `dwellTime`；`_probe43` 28 项通过 |
 
 ## 三、复现命令
 
@@ -135,6 +136,7 @@ node assets/js/views/notes/columns.test.mjs    # 85 条：断点覆盖性 / DP �
 node assets/js/views/notes/markdown.test.mjs   # 68 条：标题/粗斜体/列表/引用/箭头 / XSS 转义 / 搜索高亮
 node assets/js/views/library/study/scheduler.test.mjs # 11 条：SM-2 调度 / 边界
 node assets/js/views/library/study/reviewStats.test.mjs # 15 条：复习正确率 / 按天聚合 / 学习会话聚合
+node assets/js/views/library/study/chapterEnd.test.mjs # 14 条：章内进度 / 跳章 / 短书 / 去重 / 策略切换
 node assets/js/views/tasks/taskStore.test.mjs  # 11 条：任务字段收口 / 排序规则
 ```
 

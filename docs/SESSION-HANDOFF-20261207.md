@@ -8,6 +8,8 @@
 > **P0 完成补记（2026-12-07 深夜）**：新增 `_probe75`（39 项）完成图书馆 / 随手记 / 任务管理三模块备份端到端回归；当前基线 **23 个探针 583 条断言**。
 >
 > **P1 完成补记（2026-12-07 深夜）**：阅读计时写入 `studySessions`、AI 陪读写 `studySessions(kind:'companion')`、`reviewLogs` 读取聚合与统计页「学习与复习」区块完成；新增 `_probe76`（14 项）与 `reviewStats.test.mjs`（15 条）。当前基线 **24 个探针 597 条断言 + 单测 190 条**。
+>
+> **P2 完成补记（2026-12-07 深夜）**：`chapterEnd` 改用章内进度 `sectionFraction`（`foliate/view.js` 输出），保留旧整书 `prevFraction` 回退；补 `progressDone` / `dwellTime` 策略与 `chapterEnd.test.mjs`（14 条）。当前基线 **24 个探针 597 条断言 + 单测 204 条**。
 
 > **写给下一个接手开发的 Agent / 新会话。**
 > 生成时间：2026-12-07 晚
@@ -35,7 +37,7 @@
 | 项目 | `my-workbench` 本地优先工作台，零依赖原生 JS ESM + Node 静态服务 |
 | 端口 | 8761（8733 是旧的 personal-workbench，别混） |
 | 模块 | 首页 / 图书馆 / 随手记 / 任务管理 |
-| 测试基线 | **24 个回归探针 597 条断言 + 单测 190 条**（原 20/461/164；P2 新增 _probe73/_probe74 + taskStore 11；P0 新增 _probe75 39；P1 新增 _probe76 14 + reviewStats 15） |
+| 测试基线 | **24 个回归探针 597 条断言 + 单测 204 条**（原 20/461/164；P2 新增 _probe73/_probe74 + taskStore 11；P0 新增 _probe75 39；P1 新增 _probe76 14 + reviewStats 15；P2 新增 chapterEnd 14） |
 | 服务 | `node server.js`（或双击 start.bat） |
 | 规模 | 业务 JS 约 8300 行，CSS 约 1800 行 |
 
@@ -359,6 +361,7 @@ node assets/js/views/notes/columns.test.mjs    # 85
 node assets/js/views/notes/markdown.test.mjs   # 68
 node assets/js/views/library/study/scheduler.test.mjs   # 11
 node assets/js/views/library/study/reviewStats.test.mjs # 15
+node assets/js/views/library/study/chapterEnd.test.mjs  # 14
 node assets/js/views/tasks/taskStore.test.mjs  # 11
 ```
 
@@ -454,7 +457,7 @@ assets/js/views/tasks/
 |---|---|---|
 | P0 | 备份端到端回归 | ✅ 已完成（`_probe75`，图书馆 + 随手记 + 任务管理真实往返） |
 | P1 | 补学习埋点 | ✅ 已完成（阅读计时 + AI 陪读写 `studySessions`；`reviewLogs` 读取聚合进统计页） |
-| P2 | 修 `prevFraction` 近似 | 整书进度当单章用，跳章漏触发 / 短书后段误触发 |
+| P2 | 修 `prevFraction` 近似 | ✅ 已完成（`sectionFraction` + 旧值回退；`progressDone` / `dwellTime` 策略补齐） |
 | P3 | 复习统计面板 | 等埋点有数据 |
 
 ### 开放问题（2026-12-07 已拍板）

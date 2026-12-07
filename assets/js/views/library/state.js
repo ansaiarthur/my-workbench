@@ -8,7 +8,7 @@ import { cssVar, isDark, currentTheme } from '../../lib/theme.js';
 export const state = {
   screen: 'shelf',            // shelf | reader | stats | skills | settings
   bookId: null, book: null, view: null,
-  sectionIndex: 0, fraction: 0, chapter: '', lastCfi: null,
+  sectionIndex: 0, sectionFraction: 0, fraction: 0, chapter: '', lastCfi: null,
   leftTab: 'toc', rightTab: 'ai',
   leftMode: 'open', rightOpen: true, focus: false,
   /* 右栏宽度与阅读模式（从 settings.ui 恢复） */

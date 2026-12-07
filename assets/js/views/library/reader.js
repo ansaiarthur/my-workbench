@@ -173,6 +173,7 @@ function paneHead(tabs, active) {
 /* ---------- 打开 / 离开 ---------- */
 export async function enterReader(root, bookId) {
   state.screen = 'reader'; state.bookId = bookId;
+  state.sectionFraction = 0;
   state.book = await data.book(bookId);
   if (!state.book?.file) { toast('这本书的文件不见了，请重新导入', 'warn'); state.screen = 'shelf'; return false; }
   /* 这本书上次用的排版优先，没记过才用全局默认 */
@@ -267,14 +268,20 @@ export function leaveReader() {
 /* ---------- foliate 事件 ---------- */
 function onRelocate(e) {
   const d = e.detail;
-  /* 章节结束判定要拿到「上一次」的章节与进度，所以必须在覆盖 state 之前先记下来 */
+  /* 章节结束判定要拿到「上一次」的章节与进度，所以必须在覆盖 state 之前先记下来。
+     sectionFraction 是上一章的章内进度（foliate view 的 sectionFraction），
+     不能再拿 d.fraction（整书进度）代替——那会造成跳章漏触发/短书误触发。 */
   const prevIndex = state.sectionIndex;
   const prevFraction = state.fraction;
+  const prevSectionFraction = Number.isFinite(state.sectionFraction) ? state.sectionFraction : null;
   const prevDwellMs = Date.now() - (lastRelocateAt || Date.now());
   lastRelocateAt = Date.now();
 
   state.fraction = d.fraction || 0;
   state.sectionIndex = d.section?.current ?? 0;
+  state.sectionFraction = Number.isFinite(d.sectionFraction)
+    ? d.sectionFraction
+    : (Number.isFinite(d.section?.fraction) ? d.section.fraction : 0);
   state.chapter = d.tocItem?.label || state.chapter;
   state.lastCfi = d.cfi || state.lastCfi;
   noteChapterVisit(state.sectionIndex);
@@ -286,8 +293,8 @@ function onRelocate(e) {
        也会让 state.companionMarks 越积越多。这一步与是否触发提问无关。 */
     clearCompanionMarks();
     const r = onChapterRelocate({
-      prevIndex, currIndex, prevFraction, currFraction: state.fraction,
-      prevDwellMs, flow: state.layout?.mode, settings: settings.get()
+      prevIndex, currIndex, prevFraction, prevSectionFraction,
+      currFraction: state.fraction, prevDwellMs, flow: state.layout?.mode, settings: settings.get()
     });
     if (r?.ended) {
       /* 提问针对刚读完的那一章（r.chapterIndex），不是刚翻到的新章 */

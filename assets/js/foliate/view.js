@@ -330,7 +330,16 @@ export class View extends HTMLElement {
         const tocItem = this.#tocProgress?.getProgress(index, range)
         const pageItem = this.#pageProgress?.getProgress(index, range)
         const cfi = this.getCFI(index, range)
-        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range }
+        this.lastLocation = {
+            ...progress,
+            /* 章内进度（0–1）：上层用它判断「这一章是否读完」。
+               progress.fraction 是整书进度，不能替代章内进度；这里保留原始值，
+               数组/缺失时按 0 处理；两页章节的最后一页可能出现 Infinity，按 1 处理。 */
+            sectionFraction: Number.isFinite(fraction)
+                ? Math.min(1, Math.max(0, fraction))
+                : (fraction === Infinity ? 1 : 0),
+            tocItem, pageItem, cfi, range
+        }
         if (reason === 'snap' || reason === 'page' || reason === 'scroll')
             this.history.replaceState(cfi)
         this.#emit('relocate', this.lastLocation)
