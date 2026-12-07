@@ -1,0 +1,24 @@
+/* 工作台外壳样式（与具体模块无关）
+   ────────────────────────────────────────────────────────────────
+   为什么单独一个文件：main.css 是主题变量与基础样式（约定不手改），
+   模块样式在 library.css / notes.css。壳自己的少量样式放这里，
+   以后新增模块不会往 main.css 里堆东西。 */
+
+/* 侧栏分组标题：只在存在多个分组时显示（由 chrome.js 控制） */
+.nav-group {
+  font-size: 10.5px;
+  letter-spacing: .08em;
+  color: var(--text-3);
+  padding: 10px 10px 4px;
+  text-transform: uppercase;
+}
+
+/* 尚未实现的模块：灰色不可点，避免点进去是空页 */
+.nav-item.is-planned {
+  opacity: .45;
+  cursor: not-allowed;
+}
+.nav-item.is-planned:hover {
+  background: transparent;
+  color: inherit;
+}

@@ -47,10 +47,15 @@ my-workbench/
 │   ├── library.css          图书馆与阅读器样式
 │   └── notes.css            随手记样式（含主题感知的便签底色）
 ├── assets/js/
-│   ├── app.js               hash 路由（home/library/notes）、主题、备份按钮、Ctrl K
+│   ├── app.js               应用外壳：路由、主题、备份按钮、Ctrl K
+│   ├── shell/
+│   │   ├── registry.js      模块注册表（manifest 静态引入 + 业务代码懒加载）
+│   │   ├── chrome.js        侧栏导航 / 顶栏 / 徽标按 manifest 渲染
+│   │   └── icons.js         导航图标
 │   ├── lib/                 抽象层：storage / noteStore / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
 │   ├── foliate/             上游 MIT 库（已删 tts.js、裁掉 view.js 的 initTTS）
 │   ├── views/library/
+│   │   ├── manifest.js      模块元信息
 │   │   ├── index.js         模块入口：5 个 Tab + 全库搜索弹窗 + bus 事件
 │   │   ├── state.js         共享 state / bus / data 门面 / 主题同步 readerCSS / 标注缓存
 │   │   ├── shelf.js         书库：导入、去重、元数据、视图与筛选
@@ -62,6 +67,7 @@ my-workbench/
 │   │   ├── companionUI.js   陪读面板
 │   │   └── study/           纯函数层：scheduler / cardGen / cardManage / companion / chapterEnd / locate / anchor / quality
 │   └── views/notes/
+│       ├── manifest.js      模块元信息（key/title/icon/group/order/能力开关）
 │       ├── index.js         随手记：便签墙 / 列表 / 表单 / 设置
 │       ├── columns.js       便签墙分列（纯函数：列优先 + DP 最优断点）
 │       └── markdown.js      便签正文轻量 Markdown（标题/加粗/列表/箭头 + 搜索高亮）
@@ -78,6 +84,37 @@ my-workbench/
 ```
 
 ## 架构约定
+
+### 模块契约（新增模块只改两处）
+
+每个模块是一个目录，至少包含 `manifest.js` 与 `index.js`：
+
+```js
+// manifest.js —— 只放元信息，不要 import 业务代码
+export default {
+  key: 'tasks', title: '任务管理', sub: '待办与计划',
+  icon: 'task', group: '工作区', order: 40,
+  status: 'ready',          // ready | planned（planned 在侧栏显示为灰色不可点）
+  hideTopbarTitle: false,   // true = 内容区已有自己的大标题，顶栏不再重复
+  globalSearch: false       // true 才显示全局搜索并响应 Ctrl K
+};
+
+// index.js —— 模块入口
+export function mount(root) {}
+export function unmount() {}   // 必须清掉自己注册的全局监听与定时器
+```
+
+新增模块时只需要：① 建目录写这两个文件；② 在 `shell/registry.js` 的 `ENTRIES` 里加一行
+`{ manifest, load: () => import('../views/<module>/index.js') }`。**壳、侧栏、路由都不用改。**
+
+三条隔离铁律：
+
+1. **一模块一 DB**（`my-workbench-<module>`），不得读写别的模块的库；
+2. **模块之间零 import**，不得引用别的模块的 store / state / view；
+3. **跨模块只经只读投影**（`summary()`），不给数据句柄。
+
+> 为什么 manifest 静态引入、业务代码动态 import：侧栏只需要几行元信息，
+> 不该为了画一个导航项就把 EPUB 解析、图表这些重代码一起加载。
 
 ### 五个抽象层
 

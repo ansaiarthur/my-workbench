@@ -10,22 +10,42 @@ import { search } from './search.js';
 
 export const meta = { key: 'library', title: '图书馆', sub: '本地书库 · AI 可对话' };
 const TABS = [['shelf', '书库'], ['review', '复习'], ['stats', '统计'], ['skills', '技能'], ['settings', '设置']];
-let bound = false, gTimer = null, viewRoot = null;
+let gTimer = null, viewRoot = null;
+/* 模块级监听的解绑函数。空数组表示尚未绑定；mount 可被反复调用（探针），
+   所以绑定要幂等，unmount 后置空以便下次重绑。 */
+let offBus = [];
+
+function bindGlobalHandlers() {
+  if (offBus.length) return;
+  const onSearch = () => openGlobalSearch();
+  offBus = [
+    bus.on('open-book', id => { void enterReader(viewRoot, id); }),
+    bus.on('goto-shelf', () => { state.screen = 'shelf'; redraw(viewRoot); }),
+    bus.on('annotations-changed', () => { if (state.screen !== 'reader') redraw(viewRoot); }),
+    bus.on('skills-changed', () => redraw(viewRoot)),
+    () => window.removeEventListener('wb:global-search', onSearch)
+  ];
+  window.addEventListener('wb:global-search', onSearch);
+}
 
 export function mount(root) {
   viewRoot = root;   // bus 回调不能写死 #view：挂载根可能叫别的 id（探针/未来嵌壳）
-  if (!bound) {
-    bound = true;
-    bus.on('open-book', id => { void enterReader(viewRoot, id); });
-    bus.on('goto-shelf', () => { state.screen = 'shelf'; redraw(viewRoot); });
-    bus.on('annotations-changed', () => { if (state.screen !== 'reader') redraw(viewRoot); });
-    bus.on('skills-changed', () => redraw(viewRoot));
-    window.addEventListener('wb:global-search', openGlobalSearch);
-  }
+  bindGlobalHandlers();
   ensureSkills();
   ensureDemoBook();
   if (state.screen === 'reader' && state.bookId) { void enterReader(root, state.bookId); return; }
   redraw(root);
+}
+
+/* 模块契约：壳切走时调用。
+   阅读器必须关掉 foliate 的视图（它持有 iframe / 观察器），
+   否则切走再切回来会多一份实例。 */
+export function unmount() {
+  for (const off of offBus) { try { off(); } catch {} }
+  offBus = [];
+  clearTimeout(gTimer);
+  if (state.screen === 'reader') { try { leaveReader(); } catch {} }
+  viewRoot = null;
 }
 
 function redraw(root) {

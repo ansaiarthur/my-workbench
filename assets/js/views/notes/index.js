@@ -54,7 +54,6 @@ const view = {
 /* 列数面板是否展开（墙按钮二次点击） */
 let colPanelOpen = false;
 let root = null;
-let bound = false;
 /* 搜索防抖：每敲一个字都全量过滤在千条内没问题，但重绘 DOM 会卡输入 */
 let searchTimer = null;
 /* 表单自动保存的防抖计时器 */
@@ -125,40 +124,65 @@ function allTags() {
   return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh'));
 }
 
-/* ── 渲染 ── */
+/* ── 渲染 ──
+   全局监听只在第一次挂载时绑定（模块可能被反复 mount，比如探针）。
+   unmount() 会解绑并把 cleanup 置空，下次挂载重新绑——这样壳切走时不会留下
+   「页面上没有随手记，但按键还在响应」的幽灵监听。 */
+let globalCleanup = null;
+function bindGlobalHandlers() {
+  if (globalCleanup) return;
+  /* 快捷键：Ctrl+J 快速新建（规格 6.5 提到）。只在随手记页面内生效，
+     且输入框里不抢按键——否则在便签正文里按 Ctrl+J 会误触发。 */
+  const onKey = e => {
+    if (!root || !root.isConnected) return;
+    if (location.hash.replace(/^#\//, '') !== 'notes') return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      e.preventDefault();
+      openForm(null);
+    }
+  };
+  /* 窗口缩放要重新分列：列数是按可用宽度收敛的（effectiveColumns），
+     宽度变了断点就得重算。用防抖合并，避免拖动窗口时每像素都重排。 */
+  let resizeTimer = null;
+  const onResize = () => {
+    if (!root || !root.isConnected) return;
+    if (location.hash.replace(/^#\//, '') !== 'notes') return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (view.mode === 'wall' && view.tag !== noteStore.RECYCLE_TAG) layoutWall();
+    }, 120);
+  };
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('resize', onResize);
+  globalCleanup = () => {
+    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('resize', onResize);
+    clearTimeout(resizeTimer);
+  };
+}
+
 export function mount(el) {
   root = el;
   root.className = 'view';
-  if (!bound) {
-    bound = true;
-    /* 快捷键：Ctrl+J 快速新建（规格 6.5 提到）。只在随手记页面内生效，
-       且输入框里不抢按键——否则在便签正文里按 Ctrl+J 会误触发。 */
-    window.addEventListener('keydown', e => {
-      if (!root || !root.isConnected) return;
-      if (location.hash.replace(/^#\//, '') !== 'notes') return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
-        const tag = document.activeElement?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-        e.preventDefault();
-        openForm(null);
-      }
-    });
-    /* 窗口缩放要重新分列：列数是按可用宽度收敛的（effectiveColumns），
-       宽度变了断点就得重算。用 rAF 合并，避免拖动窗口时每像素都重排。 */
-    let resizeTimer = null;
-    window.addEventListener('resize', () => {
-      if (!root || !root.isConnected) return;
-      if (location.hash.replace(/^#\//, '') !== 'notes') return;
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        if (view.mode === 'wall' && view.tag !== noteStore.RECYCLE_TAG) layoutWall();
-      }, 120);
-    });
-  }
+  bindGlobalHandlers();
   render();
   /* 每次挂载都重新读库：切走再切回来时别的入口可能已经改过数据
      （比如设置页导入、或另一个标签页写入）。只 render 不重读会显示旧列表。 */
   void loadNotes();
+}
+
+/* 模块契约：壳切走时调用。清掉全局监听与所有在途定时器，
+   避免「已经离开随手记，Ctrl+J 还能弹表单」这类幽灵行为。 */
+export function unmount() {
+  if (globalCleanup) { globalCleanup(); globalCleanup = null; }
+  clearTimeout(searchTimer);
+  clearTimeout(saveTimer);
+  closeColumnPanel();
+  draft = null;
+  draftIsNew = false;
+  root = null;
 }
 
 async function loadNotes() {

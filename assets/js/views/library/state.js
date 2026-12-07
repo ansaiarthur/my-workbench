@@ -22,7 +22,13 @@ export const state = {
 
 export const bus = {
   emit(name, detail) { window.dispatchEvent(new CustomEvent('lib:' + name, { detail })); },
-  on(name, fn) { window.addEventListener('lib:' + name, e => fn(e.detail)); }
+  /* 返回解绑函数：模块 unmount 时必须能撤掉自己注册的监听，
+     否则切走再回来会重复叠加（模块契约要求）。 */
+  on(name, fn) {
+    const handler = e => fn(e.detail);
+    window.addEventListener('lib:' + name, handler);
+    return () => window.removeEventListener('lib:' + name, handler);
+  }
 };
 
 /* ---------- 主题 → 书页 iframe ---------- */

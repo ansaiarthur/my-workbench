@@ -1,50 +1,53 @@
-/* 应用外壳：路由、主题、备份、全局快捷键。只有首页与图书馆两个模块。 */
-import { $, $$, toast, modal, closeModal, download } from './lib/ui.js';
+/* 应用外壳：模块注册、路由、主题、备份、全局快捷键。
+   ────────────────────────────────────────────────────────────────
+   模块清单不再写死在这里，改由 shell/registry.js 提供（见该文件注释）。
+   本文件只负责：切路由、卸载旧模块、按 manifest 收敛顶栏、提供全局能力。 */
+import { $, esc, toast, modal, closeModal } from './lib/ui.js';
 import { THEMES, applyTheme } from './lib/theme.js';
 import { settings } from './lib/settings.js';
 import { fontProvider } from './lib/fontProvider.js';
 import { backupProvider } from './lib/backupProvider.js';
-import * as home from './views/home.js';
-import * as library from './views/library/index.js';
-import * as notes from './views/notes/index.js';
+import { find, defaultModule } from './shell/registry.js';
+import { renderNav, applyChrome } from './shell/chrome.js';
 
-const views = { home, library, notes };
-const NAV = {
-  home: ['首页', '暂未规划'],
-  library: ['图书馆', '本地书库 · AI 可对话'],
-  notes: ['随手记', '本地灵感便签 · 离线保存']
-};
+/* 当前已挂载的模块实例；unmount 必须在切换时调用，否则模块的定时器与
+   全局监听会一直活着（真实踩过：图书馆的 EPUB 拖入遮罩泄漏到随手记）。 */
+let current = null;
+/* 动态 import 是异步的，用户快速点两个导航时，先发起的加载可能后返回。
+   用自增 token 作废旧请求，只让最后一次挂载。 */
+let navToken = 0;
+/* 顶栏与快捷键需要知道「当前模块是否声明了全局搜索」 */
+let currentManifest = null;
 
-/* 顶栏按模块收敛。
-   随手记是独立模块，内容区已经有完整的大标题，顶栏再写一遍就是重复；
-   但它有主题选择器，所以顶栏不能整条去掉，只清空文字（保留右侧控件）。
-   全局搜索只属于图书馆：随手记有自己的模块内搜索框，再挂一个全局搜索
-   等于同一页面两个搜索入口（用户明确要求只留模块内的）。 */
-function syncChrome(key) {
-  const bare = key === 'notes';
-  $('#pageTitle').textContent = bare ? '' : (NAV[key]?.[0] || '首页');
-  $('#pageSub').textContent = bare ? '' : (NAV[key]?.[1] || '');
-  $('.topbar')?.classList.toggle('topbar-bare', bare);
-  const st = $('#searchTrigger');
-  if (st) st.style.display = key === 'library' ? '' : 'none';
-  /* 离线文案按模块给：图书馆的 AI 提问确实会联网，随手记全程不联网。
-     写死一句话必然在其中一边撒谎。 */
-  const badge = $('#safeBadge');
-  if (badge) badge.textContent = key === 'library' ? '本机存储 · 按需联网' : '本机存储 · 离线';
-}
+async function route() {
+  const raw = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
+  const entry = find(raw) || defaultModule();
+  const token = ++navToken;
 
-function route() {
-  const key = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
-  const view = views[key] || home;
-  $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.key === key));
-  syncChrome(key);
+  /* 先卸旧模块，再清 DOM：让模块在自己还持有有效节点时完成清理 */
+  if (current?.mod?.unmount) {
+    try { current.mod.unmount(); } catch (e) { console.error('模块卸载失败', e); }
+  }
+  current = null;
+  try { closeModal(); } catch {}
+
   const root = $('#view');
   root.className = 'view';
-  try { view.mount(root); }
-  catch (err) {
+  root.innerHTML = '';
+  applyChrome(entry.manifest);
+  currentManifest = entry.manifest;
+
+  try {
+    const mod = await entry.load();
+    if (token !== navToken) return;              // 已被更新的导航取代
+    if (typeof mod.mount !== 'function') throw new Error('模块缺少 mount() 导出');
+    current = { manifest: entry.manifest, mod };
+    mod.mount(root);
+  } catch (err) {
     console.error(err);
+    if (token !== navToken) return;
     root.innerHTML = `<div class="card"><div class="card-title">这个页面出了点问题</div>
-      <div class="hint mt6">${String(err.message || err)}</div></div>`;
+      <div class="hint mt6">${esc(String(err.message || err))}</div></div>`;
   }
 }
 
@@ -57,7 +60,7 @@ function initTheme() {
 }
 
 function initBackup() {
-  $('#backupBtn').addEventListener('click', () => {
+  $('#backupBtn')?.addEventListener('click', () => {
     const body = modal('备份与导出', `
       <div style="font-size:13px;line-height:1.8;color:var(--text-2)">
         把书籍文件、标注、书签、会话、技能模板、阅读统计和设置打包成一个 zip 存在本机。
@@ -88,14 +91,17 @@ function initBackup() {
 }
 
 function initGlobalKeys() {
-  $('#searchTrigger').addEventListener('click', () => window.dispatchEvent(new CustomEvent('wb:global-search')));
+  /* 全局搜索只属于声明了 globalSearch 的模块（当前只有图书馆）。
+     不能按 key 写死：以后别的模块也可能需要全库检索。 */
+  $('#searchTrigger').addEventListener('click', () => {
+    if (!currentManifest?.globalSearch) return;
+    window.dispatchEvent(new CustomEvent('wb:global-search'));
+  });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      /* 全局搜索只服务图书馆。随手记有自己的搜索框，
-         在这里再弹一个「全库搜索」会搜不到便签（两库隔离），等于骗人。 */
-      const key = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
-      if (key !== 'library') return;
-      e.preventDefault(); window.dispatchEvent(new CustomEvent('wb:global-search'));
+      if (!currentManifest?.globalSearch) return;
+      e.preventDefault();
+      window.dispatchEvent(new CustomEvent('wb:global-search'));
     }
   });
 }
@@ -103,6 +109,7 @@ function initGlobalKeys() {
 initTheme();
 initBackup();
 initGlobalKeys();
+renderNav();
 fontProvider.restore();
 window.addEventListener('hashchange', route);
-route();
+void route();

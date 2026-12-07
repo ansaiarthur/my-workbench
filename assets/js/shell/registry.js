@@ -1,0 +1,36 @@
+/* 模块注册表
+   ────────────────────────────────────────────────────────────────
+   这是「壳」唯一的模块清单。新增模块只需要：
+   ① 在 views/<module>/manifest.js 写一份元信息
+   ② 在下面 ENTRIES 里加一行 load 函数
+   壳（app.js / chrome.js）一行都不用改。
+
+   为什么 manifest 静态 import、业务代码动态 import：
+   manifest 只有几行字段，静态引入成本可以忽略；业务代码用 () => import()
+   延迟加载，首屏不会把 EPUB 解析、图表这些重代码一起拉下来。
+
+   为什么不让模块自己「注册」到全局数组：
+   模块若在顶层执行注册副作用，顺序就依赖 import 顺序，且无法在 Node 里做单测。
+   显式清单更笨但可预测。 */
+import homeManifest from '../views/home/manifest.js';
+import libraryManifest from '../views/library/manifest.js';
+import notesManifest from '../views/notes/manifest.js';
+
+const ENTRIES = [
+  { manifest: homeManifest, load: () => import('../views/home/index.js') },
+  { manifest: libraryManifest, load: () => import('../views/library/index.js') },
+  { manifest: notesManifest, load: () => import('../views/notes/index.js') }
+];
+
+/* 返回按 order 排好序的条目（模块清单本身，不含已加载的模块实例） */
+export function modules() {
+  return ENTRIES.slice().sort((a, b) => (a.manifest.order || 0) - (b.manifest.order || 0));
+}
+
+export function find(key) {
+  return ENTRIES.find(e => e.manifest.key === key) || null;
+}
+
+export function defaultModule() {
+  return find('home') || ENTRIES[0];
+}
