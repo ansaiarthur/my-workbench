@@ -5,6 +5,7 @@
    ③ 一个模块读取失败时只在它自己的卡片显示错误，其它卡片不受影响 */
 import { storage } from '../../assets/js/lib/storage.js';
 import { noteStore } from '../../assets/js/lib/noteStore.js';
+import { taskStore, todayStr } from '../../assets/js/views/tasks/taskStore.js';
 import { modules } from '../../assets/js/shell/registry.js';
 
 const out = [];
@@ -38,19 +39,26 @@ try {
   await noteStore.saveNote({ id: 'hn3', title: '待回收', content: '正文', color: 'teal', tags: [], pinned: false, order: 2, createdAt: new Date().toISOString(), updatedAt: new Date(Date.now() - 120000).toISOString(), fileName: '' });
   await noteStore.recycle('hn3');
 
+  /* 造任务数据：1 条今天到期待办 + 1 条已完成 */
+  await taskStore.replaceAll([]);
+  await taskStore.saveTask({ id: 'ht1', title: '今日任务', note: '', due: todayStr(), priority: 'high', done: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  await taskStore.saveTask({ id: 'ht2', title: '已完成任务', note: '', due: '', priority: 'normal', done: true, doneAt: new Date().toISOString(), createdAt: new Date(Date.now() - 60000).toISOString(), updatedAt: new Date(Date.now() - 60000).toISOString() });
+
   /* 回首页（先切走再回来，确保重新 mount） */
   await go('#/notes');
   await go('#/home');
 
   const cards = $$('.home-card');
   log('CARDS=' + cards.map(c => c.querySelector('.home-card-title')?.textContent + ':' + c.querySelector('.home-card-metric b')?.textContent).join(' | '));
-  check('card-count', cards.length === 2, cards.length);   // home 自己不出卡片
+  check('card-count', cards.length === 3, cards.length);   // home 自己不出卡片
   check('no-home-card', !cards.some(c => /首页/.test(c.querySelector('.home-card-title')?.textContent || '')), cards.map(c => c.textContent).join('|'));
 
   const libCard = cards.find(c => /图书馆/.test(c.querySelector('.home-card-title')?.textContent || ''));
   const notesCard = cards.find(c => /随手记/.test(c.querySelector('.home-card-title')?.textContent || ''));
+  const tasksCard = cards.find(c => /任务管理/.test(c.querySelector('.home-card-title')?.textContent || ''));
   check('library-card', !!libCard);
   check('notes-card', !!notesCard);
+  check('tasks-card', !!tasksCard);
 
   const libVal = libCard?.querySelector('.home-card-metric b')?.textContent || '';
   const libSec = libCard?.querySelector('.home-card-secondary')?.textContent || '';
@@ -62,6 +70,11 @@ try {
   check('notes-count', notesVal === '2 条', notesVal);
   check('notes-secondary', /置顶 1 条/.test(notesSec) && /回收站 1 条/.test(notesSec), notesSec);
   check('notes-time', /更新于/.test(notesCard?.querySelector('.home-card-time')?.textContent || ''), notesCard?.querySelector('.home-card-time')?.textContent);
+
+  const tasksVal = tasksCard?.querySelector('.home-card-metric b')?.textContent || '';
+  const tasksSec = tasksCard?.querySelector('.home-card-secondary')?.textContent || '';
+  check('tasks-count', tasksVal === '1 项', tasksVal);
+  check('tasks-secondary', /今天到期 1 项/.test(tasksSec) && /已完成 1 项/.test(tasksSec), tasksSec);
 
   /* 失败隔离：把随手记的 loadData 打坏，重新进首页 */
   const notesEntry = modules().find(e => e.manifest.key === 'notes');

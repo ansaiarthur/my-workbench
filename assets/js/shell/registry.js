@@ -15,6 +15,7 @@
 import homeManifest from '../views/home/manifest.js';
 import libraryManifest from '../views/library/manifest.js';
 import notesManifest from '../views/notes/manifest.js';
+import tasksManifest from '../views/tasks/manifest.js';
 
 const ENTRIES = [
   { manifest: homeManifest, load: () => import('../views/home/index.js') },
@@ -28,6 +29,11 @@ const ENTRIES = [
     manifest: notesManifest,
     load: () => import('../views/notes/index.js'),
     loadData: () => import('../views/notes/data.js')
+  },
+  {
+    manifest: tasksManifest,
+    load: () => import('../views/tasks/index.js'),
+    loadData: () => import('../views/tasks/data.js')
   }
 ];
 

@@ -18,10 +18,10 @@ try {
   /* 等 app.js 完成首次路由 */
   for (let i = 0; i < 40 && !$('.nav-item'); i++) await wait(100);
 
-  /* 侧边栏应有三个入口 */
+  /* 侧边栏应有四个入口 */
   const navs = $$('.nav-item');
   log('NAV=' + navs.map(n => n.dataset.key).join(','));
-  check('nav-count-3', navs.length === 3, navs.length);
+  check('nav-count-4', navs.length === 4, navs.length);
   check('nav-has-notes', navs.some(n => n.dataset.key === 'notes'), navs.map(n => n.dataset.key).join(','));
   check('nav-has-library', navs.some(n => n.dataset.key === 'library'));
   check('nav-has-home', navs.some(n => n.dataset.key === 'home'));

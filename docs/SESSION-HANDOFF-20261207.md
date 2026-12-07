@@ -1,5 +1,10 @@
 # 本会话交接 · 模块化底座（P0–P1）
 
+> **P2 完成补记（2026-12-07 晚）**：第 6 节的任务管理模块已按本计划从零实现并验收。
+> 新增 `_probe73`（26 项）/ `_probe74`（54 项），现有探针更新后仍全过；
+> 当前基线 **22 个探针 544 条断言 + 单测 175 条**（原 164 + 任务 `taskStore.test.mjs` 11）。
+> 实现与验收细节见 `README.md` 的「任务管理」节和 `变更说明.md` 的 P2 条目。
+
 > **写给下一个接手开发的 Agent / 新会话。**
 > 生成时间：2026-12-07 晚
 > 起点提交：`7a2b6b5`（随手记第四轮）
@@ -25,8 +30,8 @@
 |---|---|
 | 项目 | `my-workbench` 本地优先工作台，零依赖原生 JS ESM + Node 静态服务 |
 | 端口 | 8761（8733 是旧的 personal-workbench，别混） |
-| 模块 | 首页 / 图书馆 / 随手记（任务管理待建） |
-| 测试基线 | **20 个回归探针 461 条断言 + 单测 164 条（markdown 68 + columns 85 + scheduler 11）** |
+| 模块 | 首页 / 图书馆 / 随手记 / 任务管理 |
+| 测试基线 | **22 个回归探针 544 条断言 + 单测 175 条**（原 20/461/164；P2 新增 _probe73/_probe74 与 taskStore 单测 11 条） |
 | 服务 | `node server.js`（或双击 start.bat） |
 | 规模 | 业务 JS 约 8300 行，CSS 约 1800 行 |
 
@@ -315,7 +320,7 @@ P0-1 之前全项目 0 个 `unmount`。现在：
 
 ## 5. 测试体系现状
 
-### 5.1 回归探针（20 个，461 条断言）
+### 5.1 回归探针（22 个，544 条断言）
 
 | 探针 | 断言 | 覆盖 |
 |---|---|---|
@@ -328,8 +333,10 @@ P0-1 之前全项目 0 个 `unmount`。现在：
 | `_probe68` | 19 | **模块化壳契约**：导航、懒加载、unmount、监听解绑 |
 | `_probe69` | 33 | **设置分层与迁移** |
 | `_probe70` | 18 | **备份下沉 + 文件名 + 跨模块校验** |
-| `_probe71` | 13 | **首页汇总 + 失败隔离** |
+| `_probe71` | 16 | **首页汇总 + 失败隔离**（P2 后含任务管理卡片） |
 | `_probe72` | 15 | **左下角外观设置** |
+| `_probe73` | 26 | **任务管理 CRUD / 排序 / 筛选 / 完成切换 / 空状态** |
+| `_probe74` | 54 | **任务模块契约 / 独立 DB / 设置 / 备份 / 首页卡片** |
 
 ### 5.2 跑法
 
@@ -345,6 +352,7 @@ node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe72.html" 150000
 node assets/js/views/notes/columns.test.mjs    # 85
 node assets/js/views/notes/markdown.test.mjs   # 68
 node assets/js/views/library/study/scheduler.test.mjs   # 11
+node assets/js/views/tasks/taskStore.test.mjs  # 11
 ```
 
 ### 5.3 截图
@@ -417,12 +425,12 @@ assets/js/views/tasks/
 
 ### 6.6 验收清单
 
-- [ ] `_probe73`：CRUD / 排序 / 筛选 / 完成切换 / 空状态
-- [ ] `_probe74`：模块契约（mount/unmount、独立 DB、settings key `mw.module.tasks`）
-- [ ] 备份：文件名 `任务管理-v0.1.0-YYYYMMDD-HHmm.zip`，跨模块导入被拒
-- [ ] 首页卡片出现且数字正确
-- [ ] 侧栏出现「任务管理」，与图书馆/随手记互不影响
-- [ ] 全量回归（20 + 新增）
+- [x] `_probe73`：CRUD / 排序 / 筛选 / 完成切换 / 空状态
+- [x] `_probe74`：模块契约（mount/unmount、独立 DB、settings key `mw.module.tasks`）
+- [x] 备份：文件名 `任务管理-v0.1.0-YYYYMMDD-HHmm.zip`，跨模块导入被拒
+- [x] 首页卡片出现且数字正确
+- [x] 侧栏出现「任务管理」，与图书馆/随手记互不影响
+- [x] 全量回归（20 + 新增）
 
 ---
 

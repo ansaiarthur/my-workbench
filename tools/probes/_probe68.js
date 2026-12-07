@@ -25,8 +25,8 @@ try {
   /* ① 导航由注册表渲染 */
   const navs = $$('.nav-item');
   log('NAV=' + navs.map(n => n.dataset.key).join(','));
-  check('nav-count', navs.length === 3, navs.length);
-  check('nav-order', navs.map(n => n.dataset.key).join(',') === 'home,library,notes', navs.map(n => n.dataset.key).join(','));
+  check('nav-count', navs.length === 4, navs.length);
+  check('nav-order', navs.map(n => n.dataset.key).join(',') === 'home,library,notes,tasks', navs.map(n => n.dataset.key).join(','));
   check('nav-has-icon', navs.every(n => !!n.querySelector('.nav-icon svg')), navs.map(n => !!n.querySelector('.nav-icon svg')).join(','));
   check('nav-label-notes', /随手记/.test(navs.find(n => n.dataset.key === 'notes')?.textContent || ''));
 

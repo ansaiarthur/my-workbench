@@ -105,7 +105,7 @@ export async function exportBackup({ manifest, schemaVersion, payload, ext = 'zi
 
 /* 只用于报错文案：把模块 key 变成用户看得懂的名字。
    不引入注册表是为了避免 lib → shell 的反向依赖；新增模块时在这里补一行即可。 */
-const MODULE_LABELS = { home: '首页', library: '图书馆', notes: '随手记' };
+const MODULE_LABELS = { home: '首页', library: '图书馆', notes: '随手记', tasks: '任务管理' };
 
 /* 读备份并校验归属：不允许把「图书馆」的备份导进随手记 */
 export async function readBackupFile(file, manifest) {

@@ -1,19 +1,20 @@
 # my-workbench · 我的工作台
 
-个人自用的本地优先工作台，两个**完全独立**的一级模块：
+个人自用的本地优先工作台，三个**完全独立**的一级模块：
 
 - **图书馆**：EPUB 阅读 + 标注 + AI 对话 + 复习卡片 + AI 陪读。图书、标注、笔记、统计全部存在本机浏览器，AI 只在提问时联网。
 - **随手记**：本地灵感便签本，打开就写，不强制分类。数据与图书馆**完全隔离**（独立数据库、独立备份、独立搜索）。
+- **任务管理**：待办 / 到期日 / 优先级 / 完成状态。独立 `my-workbench-tasks` 数据库与 `mw.module.tasks` 设置，是 P2 模块契约试点。
 
 - 零依赖：原生 JS ESM + Node 静态服务，没有构建步骤，改完刷新即生效
 - EPUB 引擎：[foliate-js](https://github.com/johnfactotum/foliate-js)（MIT，已裁剪 TTS）
-- 当前阶段：书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计 / 复习 / 陪读 / 随手记已点测；备份恢复与性能大文件指标见 `SELF-TEST.md`
+- 当前阶段：书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计 / 复习 / 陪读 / 随手记 / 任务管理已点测；备份恢复与性能大文件指标见 `SELF-TEST.md`
 
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
-| **`docs/SESSION-HANDOFF-20261207.md`** | **最新交接**：模块化底座 P0–P1（模块契约 / 设置分层 / 备份下沉 / 首页汇总 / 左下角外观）+ 本会话踩坑 + 任务管理模块实施计划 |
+| **`docs/SESSION-HANDOFF-20261207.md`** | **最新交接**：模块化底座 P0–P1（模块契约 / 设置分层 / 备份下沉 / 首页汇总 / 左下角外观）+ P2 任务管理完成补记 + 本会话踩坑 |
 | `docs/ARCHITECTURE-MODULES.md` | 模块化架构评估与决策记录（每模块 data 门面、备份信封、版本策略） |
 | `docs/SESSION-HANDOFF-20261206.md` | 上一会话交接：阅读排版修复 + 随手记模块（6 个提交、18 条硬约束、6 次误判） |
 | `HANDOFF-20261206.md` | 项目全局进度与架构总览（截至随手记第四轮） |
@@ -32,9 +33,10 @@ node server.js            # 默认 http://127.0.0.1:8761
 
 - `http://127.0.0.1:8761/#/library` — 图书馆
 - `http://127.0.0.1:8761/#/notes` — 随手记
+- `http://127.0.0.1:8761/#/tasks` — 任务管理
 
 - **不能双击 `index.html` 用 `file://` 打开**：ES module、`fetch`、EPUB 解析都要求 http。
-- 默认 hash 是 `#/home`（占位页），直接开 `http://127.0.0.1:8761/` 会看到空首页。
+- 默认 hash 是 `#/home`（模块汇总），直接开 `http://127.0.0.1:8761/` 会看到各模块卡片。
 - 端口 8761 是本项目默认；8733 是原 personal-workbench 的端口，两者可同时运行。
 - 服务只监听 `127.0.0.1`，并校验同源与本机令牌。
 
@@ -43,13 +45,14 @@ node server.js            # 默认 http://127.0.0.1:8761
 ```
 my-workbench/
 ├── server.js                零依赖 Node：静态资源 + 本机令牌 + 唯一联网出口
-├── index.html               外壳：侧栏 / 顶栏 / #view / 主题下拉 / 备份按钮 / token meta
+├── index.html               外壳：侧栏 / 顶栏 / #view / token meta
 ├── assets/css/
 │   ├── main.css             16 套主题变量与工作台基础样式（勿手改）
 │   ├── library.css          图书馆与阅读器样式
-│   └── notes.css            随手记样式（含主题感知的便签底色）
+│   ├── notes.css            随手记样式（含主题感知的便签底色）
+│   └── tasks.css            任务管理样式
 ├── assets/js/
-│   ├── app.js               应用外壳：路由、主题、备份按钮、Ctrl K
+│   ├── app.js               应用外壳：路由、主题、Ctrl K
 │   ├── shell/
 │   │   ├── registry.js      模块注册表（manifest 静态引入 + 业务代码懒加载）
 │   │   ├── chrome.js        侧栏导航 / 顶栏 / 徽标按 manifest 渲染
@@ -68,11 +71,18 @@ my-workbench/
 │   │   ├── review.js        复习页（书架 / 卡片列表 / 复习队列）
 │   │   ├── companionUI.js   陪读面板
 │   │   └── study/           纯函数层：scheduler / cardGen / cardManage / companion / chapterEnd / locate / anchor / quality
-│   └── views/notes/
-│       ├── manifest.js      模块元信息（key/title/icon/group/order/能力开关）
-│       ├── index.js         随手记：便签墙 / 列表 / 表单 / 设置
-│       ├── columns.js       便签墙分列（纯函数：列优先 + DP 最优断点）
-│       └── markdown.js      便签正文轻量 Markdown（标题/加粗/列表/箭头 + 搜索高亮）
+│   ├── views/notes/
+│   │   ├── manifest.js      模块元信息（key/title/icon/group/order/能力开关）
+│   │   ├── index.js         随手记：便签墙 / 列表 / 表单 / 设置
+│   │   ├── columns.js       便签墙分列（纯函数：列优先 + DP 最优断点）
+│   │   └── markdown.js      便签正文轻量 Markdown（标题/加粗/列表/箭头 + 搜索高亮）
+│   └── views/tasks/
+│       ├── manifest.js      任务模块元信息（key/title/icon/group/order/version）
+│       ├── index.js         任务管理：列表 / 筛选 / 表单 / 设置
+│       ├── taskStore.js     独立 DB 门面（my-workbench-tasks）
+│       ├── data.js          summary() 只读投影
+│       ├── settings.js      mw.module.tasks 设置
+│       └── backup.js        任务模块独立备份
 ├── tools/
 │   ├── mock-llm.js          本地 mock 模型服务（测试连接 / SSE 流式 / 请求日志）
 │   ├── cdp-run.js           用 CDP 在真实时间下跑探针页
@@ -123,9 +133,10 @@ export const data = {
 模块自己的设置放 `views/<module>/settings.js`（`createSettingsStore('mw.module.<key>', 默认值)`），
 不要写进全局 settings。
 
-新增模块时只需要：① 建目录写 `manifest.js`、`index.js`（需要设置再加 `settings.js`）；
+新增模块时只需要：① 建目录写 `manifest.js`、`index.js`（需要设置/汇总/备份再补 `settings.js`/`data.js`/`backup.js`）；
 ② 在 `shell/registry.js` 的 `ENTRIES` 里加一行
 `{ manifest, load: () => import('../views/<module>/index.js') }`。**壳、侧栏、路由都不用改。**
+若模块自带独立 CSS，再在 `index.html` 加一行 `<link>`（只加载样式，不涉及路由/侧栏）。
 
 三条隔离铁律：
 
@@ -144,6 +155,7 @@ export const data = {
 |---|---|---|
 | 图书馆 | 设置 → 备份与恢复 | `.zip`（书籍文件/标注/书签/会话/技能/统计/设置） |
 | 随手记 | 设置 → 导出 | `.json`（完整数据）/ `.md`（人读） |
+| 任务管理 | 设置 → 备份与恢复 | `.zip`（任务 + 模块设置） |
 
 文件名统一为 **`模块名-v模块版本-YYYYMMDD-HHmm.扩展名`**，例如
 `图书馆-v1.0.0-20261207-1721.zip`。备份外壳带 `module / moduleVersion / schemaVersion`，
@@ -167,7 +179,7 @@ export const data = {
 - **IndexedDB**：库名 `my-workbench`，version 2，10 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta / cards / reviewLogs / studySessions`，`keyPath: 'id'`；索引按 store 分别声明（见 `storage.js` 的 `STORE_INDEXES`）。
 - **books 记录**：`id, hash, title, author, publisher, published, language, isbn, cover(Blob), file(Blob), size, addedAt, lastOpen, progress, lastLoc(CFI), status, fav, tags[], group, chapters, words, indexed, layout?`。
 - **chunks**：`{ id: bookId:index, bookId, index, chapter, href, text, tokens[] }`，仅服务站内搜索。
-- **localStorage**：设置**按模块分 key** —— 全局 `mw.shell`（theme / privacyNoticeShown）、`mw.module.library`（AI/排版/三栏/陪读）、`mw.module.notes`（列数/视图）。旧版单 key `mw.settings` 会在首次启动时一次性拆分迁移，旧 key 保留一个版本以便回滚。
+- **localStorage**：设置**按模块分 key** —— 全局 `mw.shell`（theme / privacyNoticeShown）、`mw.module.library`（AI/排版/三栏/陪读）、`mw.module.notes`（列数/视图）、`mw.module.tasks`（默认视图/隐藏已完成）。旧版单 key `mw.settings` 会在首次启动时一次性拆分迁移，旧 key 保留一个版本以便回滚。
 - 内存缓存：`storage` 内置写缓存（写入立即可见、异步落盘）；`search` 缓存 chunks 与 token 集合；`data.annotations` 按书缓存标注列表。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
 
 ### 三栏布局
@@ -211,6 +223,19 @@ export const data = {
 | 标签筛选 | 胶囊由真实标签生成；切换带 FLIP 位移动画。**标签过滤优先于置顶**：不含该标签的置顶便签不会显示 |
 | 回收站 | 页面底部居中的**弧形区**（半页宽），平时隐藏，拖拽接近（外扩 16px）才高亮；松手即回收，无确认框 |
 | 设置 | 入口在筛选行最右侧，内容只有「存储位置」段 + 导出/导入 |
+
+### 任务管理（P2 模块契约试点）
+
+| 项 | 行为 |
+|---|---|
+| 数据 | 独立 DB `my-workbench-tasks` v1，store `tasks`；设置 `mw.module.tasks` |
+| 模型 | `{ id, title, note, due, priority, done, doneAt, createdAt, updatedAt }` |
+| 排序 | 未完成在前 → `due` 升序（空排后）→ 优先级降序 → `updatedAt` 降序 |
+| 筛选 | 全部 / 今天 / 已完成；设置可在「全部」中隐藏已完成 |
+| 操作 | 勾选完成、新建/编辑弹窗、删除二次确认、空状态 |
+| 备份 | 设置 → 备份与恢复；文件名 `任务管理-v0.1.0-YYYYMMDD-HHmm.zip`，payload=`{tasks,settings}` |
+
+首页通过 `views/tasks/data.js` 的 `data.summary()` 自动出现「任务管理」卡片，首页代码零改动。
 
 ### 拖拽：为什么只有一个 dragover 监听
 
