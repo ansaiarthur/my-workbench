@@ -12,9 +12,7 @@
 /* 随手记页面是回收弧的定位基准（弧要贴在「这个界面的最下方」，不是便签墙下方） */
 .notes-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 18px 22px 0; }
 
-/* 随手记页的顶栏：内容区已有完整大标题，顶栏只留主题选择器。
-   高度收窄，避免一条 58px 的空白条压在标题上方。 */
-.topbar-bare { height: 44px; flex: 0 0 44px; border-bottom-color: transparent; }
+/* 顶栏收窄（.topbar-bare）属于壳样式，已移到 shell.css */
 
 /* ── 顶部行 ── */
 .notes-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 12px; }

@@ -23,6 +23,10 @@
   color: inherit;
 }
 
+/* 顶栏收起：内容区已有大标题的模块（随手记）不再重复标题，顶栏只留右侧控件。
+   高度从 58px 收到 44px，避免一条空白条压在内容上方。 */
+.topbar-bare { height: 44px; flex: 0 0 44px; border-bottom-color: transparent; }
+
 /* ── 首页模块汇总 ── */
 .home-page { padding: 6px 4px 28px; max-width: 1120px; }
 .home-hero-title { font-size: 20px; font-weight: 600; color: var(--text); margin: 0 0 6px; }
