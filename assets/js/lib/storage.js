@@ -462,10 +462,27 @@ export const storage = {
   },
   async importAll(data) {
     if (!data || data.__app !== 'my-workbench' || !data.tables) throw new Error('不是本工作台的备份文件');
-    for (const s of STORES) {
-      const rows = data.tables[s] || [];
-      for (const r of rows) if (r && r.id != null) await put(s, r);
-    }
+    /* 单事务写完全部 store：导入要么整体成功，要么整体失败回滚。
+       旧实现逐条 put 且 put 内部吞掉事务错误，导入可能“返回成功”但实际没写全；
+       另外必须等事务 complete 后再清缓存，否则紧接着 listBooks 可能读在落盘前。 */
+    const d = await openDB();
+    await new Promise((ok, no) => {
+      const t = d.transaction(STORES, 'readwrite');
+      try {
+        for (const s of STORES) {
+          const rows = data.tables[s] || [];
+          const os = t.objectStore(s);
+          for (const r of rows) if (r && r.id != null) os.put(r);
+        }
+      } catch (e) {
+        try { t.abort(); } catch {}
+        no(e);
+        return;
+      }
+      t.oncomplete = () => ok();
+      t.onerror = () => no(t.error);
+      t.onabort = () => no(t.error);
+    });
     cache.clear();
     return true;
   }
