@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- 探针 67：两个用户反馈 bug 的复现
+     ① 进过图书馆后，随手记拖拽便签会弹出「松手把 EPUB 放进书架」遮罩
+     ② 编辑已有便签加标签后，筛选栏不出现新标签 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/library.css">
+<link rel="stylesheet" href="/assets/css/notes.css">
+</head>
+<body>
+<div class="app"><main class="main"><div class="view" id="view"></div></main></div>
+<input type="file" id="fileInput" accept=".epub" multiple hidden>
+<div id="dropHint" class="drop-hint" hidden><div class="box">松手把 EPUB 放进书架（支持多选批量导入）</div></div>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="selBar" class="sel-bar" hidden></div>
+<div id="out">start</div>
+<script type="module" src="_probe67.js"></script>
+</body>
+</html>

@@ -189,14 +189,30 @@ async function render() {
   const hint = $('#dropHint');
   if (hint && !hint.__bound) {
     hint.__bound = true;
+    /* 这些监听挂在 document 上，图书馆卸载时不会自动解绑。
+       所以每个处理器都必须自己判断「当前是不是图书馆路由」——
+       否则在随手记里拖便签也会弹出「松手把 EPUB 放进书架」全屏遮罩，
+       把拖拽整个挡住（用户实测：进过图书馆再回随手记就会出现）。
+       刷新后直接落在 #/notes 时不弹，正是因为图书馆从没挂载过。 */
+    const inLibrary = () => (location.hash.replace(/^#\//, '') || 'home').startsWith('library');
     let depth = 0;
-    document.addEventListener('dragenter', e => { e.preventDefault(); if (++depth === 1) hint.hidden = false; });
-    document.addEventListener('dragleave', e => { e.preventDefault(); if (--depth <= 0) { depth = 0; hint.hidden = true; } });
-    document.addEventListener('dragover', e => e.preventDefault());
+    const resetHint = () => { depth = 0; hint.hidden = true; };
+    document.addEventListener('dragenter', e => {
+      if (!inLibrary()) return;
+      e.preventDefault(); if (++depth === 1) hint.hidden = false;
+    });
+    document.addEventListener('dragleave', e => {
+      if (!inLibrary()) return;
+      e.preventDefault(); if (--depth <= 0) resetHint();
+    });
+    document.addEventListener('dragover', e => { if (inLibrary()) e.preventDefault(); });
     document.addEventListener('drop', e => {
-      e.preventDefault(); depth = 0; hint.hidden = true;
+      if (!inLibrary()) return;
+      e.preventDefault(); resetHint();
       if (e.dataTransfer?.files?.length) importFiles(e.dataTransfer.files);
     });
+    /* 离开图书馆时把可能已经弹出的遮罩收掉，否则它会一直盖在随手记上 */
+    window.addEventListener('hashchange', () => { if (!inLibrary()) resetHint(); });
   }
 }
 

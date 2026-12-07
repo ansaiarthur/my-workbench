@@ -1025,7 +1025,9 @@ function showUndo(note) {
     el.remove();
     try {
       await noteStore.saveNote(note);
-      view.notes = await noteStore.listNotes();
+      const all = await noteStore.listNotes();
+      view.notes = noteStore.filterRecycled(all);
+      view.trash = noteStore.filterTrash(all);
       renderFilter();
       renderBody();
       toast('已恢复', 'ok');
@@ -1041,6 +1043,19 @@ function openForm(id) {
   draft = src
     ? { ...src, tags: [...src.tags] }
     : { id: uid(), title: '', content: '', color: 'moss', tags: [], pinned: false, createdAt: now, updatedAt: now, fileName: '' };
+
+  /* 表单可能被三种方式关掉：完成、取消、✕/点遮罩。
+     前两种自己会刷新列表；第三种只走全局 closeModal，必须靠 onClose 兜底。
+     否则用户加完标签点 ✕ 关掉，数据其实已自动保存，但筛选栏仍是旧数据
+     （真实反馈：加上的标签不出现）。 */
+  let finalized = false;
+  const settleOnClose = () => {
+    if (finalized) return;
+    finalized = true;
+    clearTimeout(saveTimer);
+    /* ✕ 关闭时可能还有未落盘的输入，先补一次保存再刷新 */
+    void Promise.resolve(persistDraft()).then(() => refreshAfterForm());
+  };
 
   const body = modal(src ? '编辑便签' : '写便签', `
     <label class="field"><span>标题（可选）</span>
@@ -1060,7 +1075,7 @@ function openForm(id) {
       <span>置顶这条便签</span>
     </label>
     <div class="hint" id="nfHint">自动保存已开启 —— 输入即落盘，关掉窗口不会丢。</div>`,
-    `<button class="btn sm" data-act="nf-cancel">取消</button><button class="btn sm primary" data-act="nf-done">完成</button>`);
+    `<button class="btn sm" data-act="nf-cancel">取消</button><button class="btn sm primary" data-act="nf-done">完成</button>`, { onClose: settleOnClose });
 
   const mask = body.closest('.modal-mask');
   const markDirty = () => {
@@ -1090,8 +1105,10 @@ function openForm(id) {
       $$('.note-color').forEach(b => { if (b.dataset.v === draft.color) b.setAttribute('data-on', '1'); else b.removeAttribute('data-on'); });
       markDirty();
     } else if (act === 'nf-cancel') {
+      finalized = true;
       await cancelForm();
     } else if (act === 'nf-done') {
+      finalized = true;
       clearTimeout(saveTimer);
       await persistDraft();
       closeModal();
@@ -1141,7 +1158,12 @@ async function cancelForm() {
 
 async function refreshAfterForm() {
   draft = null;
-  view.notes = await noteStore.listNotes();
+  const all = await noteStore.listNotes();
+  /* 必须过 filterRecycled：listNotes 返回全部（含回收站），直接塞给 view.notes
+     会让回收站里的便签重新出现在主列表，还会让 #已回收 变成一个普通标签胶囊
+     （用户截图里同时出现「#已回收」和「🗑 已回收 1」就是这个 bug）。 */
+  view.notes = noteStore.filterRecycled(all);
+  view.trash = noteStore.filterTrash(all);
   renderFilter();
   renderBody();
 }
@@ -1195,7 +1217,9 @@ async function openSettings() {
         try {
           const text = await inp.files[0].text();
           const n = await noteStore.importJSON(text);
-          view.notes = await noteStore.listNotes();
+          const all = await noteStore.listNotes();
+          view.notes = noteStore.filterRecycled(all);
+          view.trash = noteStore.filterTrash(all);
           closeModal();
           renderFilter();
           renderBody();

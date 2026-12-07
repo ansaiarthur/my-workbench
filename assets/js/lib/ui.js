@@ -24,16 +24,30 @@ export function toast(msg, kind) {
 
 /* modal 返回 body 元素，调用方自行绑定事件；closeModal 统一收口
    注意：CSP 的 script-src 不含 'unsafe-inline'，模板里写内联 onclick 会被静默禁用，
-   所以「点弹窗内部不误关」必须在下方 document 级监听里判断，不能靠 stopPropagation。 */
-export function modal(title, bodyHTML, footHTML = '<button class="btn sm" data-act="close-modal">关闭</button>') {
+   所以「点弹窗内部不误关」必须在下方 document 级监听里判断，不能靠 stopPropagation。
+
+   opts.onClose：任何方式关闭都会回调（✕ / 点遮罩 / 调 closeModal）。
+   为什么需要：全局处理器会直接关掉弹窗，调用方「点完成才刷新」的假设不成立——
+   用户点 ✕ 关闭时表单数据已自动保存，但列表不会刷新（真实 bug）。 */
+export function modal(title, bodyHTML, footHTML = '<button class="btn sm" data-act="close-modal">关闭</button>', opts = {}) {
   $('#modalWrap').innerHTML = `<div class="modal-mask" data-act="close-modal"><div class="modal" style="width:640px">
     <div class="modal-head"><div class="modal-title">${esc(title)}</div><button class="icon-btn" data-act="close-modal">✕</button></div>
     <div class="modal-body" id="modalBody">${bodyHTML}</div>
     <div class="modal-foot" id="modalFoot">${footHTML}</div>
   </div></div>`;
+  /* 回调挂在当前遮罩元素上而不是模块变量：打开新弹窗会整体替换 innerHTML，
+     旧回调随旧元素一起消失，不会误触发到下一个弹窗。 */
+  const mask = $('#modalWrap .modal-mask');
+  if (mask && typeof opts.onClose === 'function') mask.__onClose = opts.onClose;
   return $('#modalBody');
 }
-export function closeModal() { $('#modalWrap').innerHTML = ''; }
+export function closeModal() {
+  const mask = $('#modalWrap .modal-mask');
+  const cb = mask && mask.__onClose;
+  $('#modalWrap').innerHTML = '';
+  /* 先清 DOM 再回调：回调里可能会再开一个弹窗，顺序反了会把新弹窗内容一起清掉。 */
+  if (typeof cb === 'function') { try { cb(); } catch (e) { console.error(e); } }
+}
 export function setModalFoot(html) { const f = $('#modalFoot'); if (f) f.innerHTML = html; }
 document.addEventListener('click', e => {
   /* 点弹窗内部时 closest 会一路找到遮罩，不能据此关闭；
