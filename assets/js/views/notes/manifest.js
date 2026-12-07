@@ -4,6 +4,8 @@ export default {
   title: '随手记',
   sub: '本地灵感便签 · 离线保存',
   icon: 'note',
+  version: '1.0.0',
+  schemaVersion: 1,   // 随手记 DB v1（notes store）
   group: '工作区',
   order: 30,
   status: 'ready',

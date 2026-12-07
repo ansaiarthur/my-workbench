@@ -8,6 +8,8 @@ export default {
   title: '首页',
   sub: '暂未规划',
   icon: 'home',
+  version: '0.1.0',
+  schemaVersion: 1,
   group: '',
   order: 10,
   status: 'ready',

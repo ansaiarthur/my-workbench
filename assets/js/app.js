@@ -1,12 +1,12 @@
-/* 应用外壳：模块注册、路由、主题、备份、全局快捷键。
+/* 应用外壳：模块注册、路由、主题、全局快捷键。
    ────────────────────────────────────────────────────────────────
    模块清单不再写死在这里，改由 shell/registry.js 提供（见该文件注释）。
-   本文件只负责：切路由、卸载旧模块、按 manifest 收敛顶栏、提供全局能力。 */
-import { $, esc, toast, modal, closeModal } from './lib/ui.js';
+   本文件只负责：切路由、卸载旧模块、按 manifest 收敛顶栏、提供全局能力。
+   备份已下沉到各模块自己的设置里（P0-3），这里不再有全局备份入口。 */
+import { $, esc, closeModal } from './lib/ui.js';
 import { THEMES, applyTheme } from './lib/theme.js';
 import { shellSettings as settings } from './lib/settings.js';
 import { fontProvider } from './lib/fontProvider.js';
-import { backupProvider } from './lib/backupProvider.js';
 import { find, defaultModule } from './shell/registry.js';
 import { renderNav, applyChrome } from './shell/chrome.js';
 
@@ -59,37 +59,6 @@ function initTheme() {
   sel.addEventListener('change', () => applyTheme(sel.value));
 }
 
-function initBackup() {
-  $('#backupBtn')?.addEventListener('click', () => {
-    const body = modal('备份与导出', `
-      <div style="font-size:13px;line-height:1.8;color:var(--text-2)">
-        把书籍文件、标注、书签、会话、技能模板、阅读统计和设置打包成一个 zip 存在本机。
-        向量索引不进备份（可由原文重建）。恢复时会覆盖同名数据。
-      </div>
-      <div class="mt12"><button class="btn primary sm" data-act="do-export">导出备份 zip</button>
-      <button class="btn sm" data-act="do-import">从备份恢复</button></div>
-      <div class="hint mt12" id="backupMsg"></div>`);
-    body.closest('.modal-mask').addEventListener('click', async e => {
-      const act = e.target.closest('[data-act]')?.dataset.act;
-      if (act === 'do-export') {
-        const msg = $('#backupMsg'); msg.textContent = '正在打包…';
-        try { const r = await backupProvider.export(); msg.textContent = `已导出 ${r.books} 本书`; toast('备份已下载', 'ok'); }
-        catch (err) { msg.textContent = '导出失败：' + err.message; }
-      } else if (act === 'do-import') {
-        const inp = document.createElement('input');
-        inp.type = 'file'; inp.accept = '.zip,.json';
-        inp.onchange = async () => {
-          if (!inp.files[0]) return;
-          const msg = $('#backupMsg'); msg.textContent = '正在恢复…';
-          try { const r = await backupProvider.import(inp.files[0]); closeModal(); toast(`已恢复 ${r.books} 本书，刷新后生效`, 'ok'); setTimeout(() => location.reload(), 800); }
-          catch (err) { msg.textContent = '恢复失败：' + err.message; }
-        };
-        inp.click();
-      }
-    });
-  });
-}
-
 function initGlobalKeys() {
   /* 全局搜索只属于声明了 globalSearch 的模块（当前只有图书馆）。
      不能按 key 写死：以后别的模块也可能需要全库检索。 */
@@ -107,7 +76,6 @@ function initGlobalKeys() {
 }
 
 initTheme();
-initBackup();
 initGlobalKeys();
 renderNav();
 fontProvider.restore();

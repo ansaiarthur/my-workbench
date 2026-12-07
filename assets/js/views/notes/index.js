@@ -12,6 +12,8 @@
 import { $, $$, esc, toast, modal, closeModal, download, confirmBox, uid } from '../../lib/ui.js';
 import { noteStore } from '../../lib/noteStore.js';
 import { notesSettings } from './settings.js';
+import notesManifest from './manifest.js';
+import { backupFileName } from '../../lib/moduleBackup.js';
 import { effectiveColumns, columnBreaks } from './columns.js';
 import { renderNoteMarkdown, stripMarkdown } from './markdown.js';
 
@@ -1230,7 +1232,8 @@ async function openSettings() {
       const fmt = act === 'notes-export-json' ? 'json' : 'md';
       try {
         const r = await noteStore.exportAll(fmt);
-        download(r.fileName, r.content, r.mime);
+        /* 文件名统一规则：模块名-v模块版本-YYYYMMDD-HHmm（P0-3） */
+        download(backupFileName(notesManifest, fmt === 'json' ? 'json' : 'md'), r.content, r.mime);
         toast(`已导出 ${info.count} 条便签`, 'ok');
       } catch (err) { toast('导出失败：' + (err && err.message ? err.message : err), 'warn'); }
     } else if (act === 'notes-import') {

@@ -3,6 +3,7 @@ import { storage } from '../../lib/storage.js';
 import { librarySettings as settings } from './settings.js';
 import { llmClient, LLMError, friendlyError } from '../../lib/llmClient.js';
 import { $, esc, toast, modal, closeModal, setModalFoot, fmtTime, uid } from '../../lib/ui.js';
+import { backupProvider } from '../../lib/backupProvider.js';
 import { state, bus, data, currentBookTitle } from './state.js';
 
 /* 默认只有两个技能：阅读向导（系统提示词）+ 生成思维导图（可启用/关闭）。
@@ -637,6 +638,20 @@ export function mountSettings(root) {
     <div class="card">
       <div class="card-head"><div><div class="card-title">索引与隐私</div><div class="hint mt6">导入时建立关键词索引，仅用于本书库内的全文搜索；AI 提问不再检索书籍，问题会直接发送给你配置的模型。</div></div></div>
       <div class="hint mt12">首次提问前，AI 面板会明确提示「本次将把书籍片段 N 段 + 你的问题发送到你所配置的模型端点」。API Key 只存在本机浏览器，不写入服务端日志。</div>
+    </div>
+
+    <!-- P0-3：备份从全局侧栏下沉到图书馆自己的设置里。
+         只备份图书馆的数据，不包含随手记等其它模块。 -->
+    <div class="card">
+      <div class="card-head"><div>
+        <div class="card-title">备份与恢复</div>
+        <div class="hint mt6">只备份<b>图书馆模块</b>自己的数据：书籍文件、标注、书签、会话、技能模板、阅读统计与图书馆设置。不包含随手记等其它模块。</div>
+      </div></div>
+      <div class="mt12" style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary sm" data-act="bk-export">导出图书馆备份</button>
+        <button class="btn sm" data-act="bk-import">从备份恢复</button>
+      </div>
+      <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip</div>
     </div>`;
   root.onclick = async e => {
     const el = e.target.closest('[data-act]'); if (!el) return;
@@ -658,6 +673,30 @@ export function mountSettings(root) {
         const extra = r.detail && r.kind !== 'network' ? '（' + String(r.detail).slice(0, 80) + '）' : '';
         msg.textContent = r.ok ? `✓ ${r.message}` : `✗ ${r.message}${extra}`;
       } catch (err) { msg.textContent = '✗ ' + friendlyError(err); }
+    }
+    if (act === 'bk-export') {
+      const msg = $('#bkMsg');
+      msg.innerHTML = '<span class="spin"></span> 正在打包…';
+      try {
+        const r = await backupProvider.export();
+        msg.textContent = `已导出 ${r.books} 本书 · ${r.fileName}`;
+        toast('图书馆备份已下载', 'ok');
+      } catch (err) { msg.textContent = '导出失败：' + (err && err.message ? err.message : err); }
+    }
+    if (act === 'bk-import') {
+      const inp = document.createElement('input');
+      inp.type = 'file'; inp.accept = '.zip,.json';
+      inp.onchange = async () => {
+        if (!inp.files[0]) return;
+        const msg = $('#bkMsg');
+        msg.textContent = '正在恢复…';
+        try {
+          const r = await backupProvider.import(inp.files[0]);
+          toast(`已恢复 ${r.books} 本书，刷新后生效`, 'ok');
+          setTimeout(() => location.reload(), 800);
+        } catch (err) { msg.textContent = '恢复失败：' + (err && err.message ? err.message : err); }
+      };
+      inp.click();
     }
   };
   root.onchange = () => collectSettings();

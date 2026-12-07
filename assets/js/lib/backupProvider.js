@@ -1,66 +1,21 @@
-/* 抽象层 ⑤：backupProvider
-   零依赖手写 ZIP（store 模式，无压缩）：现在打包成 zip 下载，将来桌面壳可直接写目录。
-   书籍 Blob 转 base64 才能进 JSON；向量不进备份（可由原文重建），避免备份体积膨胀。 */
-import { storage } from './storage.js';
-import { settings } from './settings.js';
-import { download, today } from './ui.js';
+/* 图书馆模块的备份与恢复（P0-3：从全局按钮下沉到模块设置）
+   ────────────────────────────────────────────────────────────────
+   备份格式（新）：
+     { __app:'my-workbench', module:'library', moduleVersion, schemaVersion, exportedAt,
+       payload: { tables, settings } }
+   导入只接受 module='library' 的备份；别的模块的备份会被拒绝。
 
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-function crc32(bytes) {
-  let c = 0xFFFFFFFF;
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
-  return (c ^ 0xFFFFFFFF) >>> 0;
-}
-function pushU16(a, n) { a.push(n & 255, (n >>> 8) & 255); }
-function pushU32(a, n) { a.push(n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255); }
-function makeZip(name, data) {
-  const fn = new TextEncoder().encode(name), crc = crc32(data);
-  const local = [];
-  pushU32(local, 0x04034b50); pushU16(local, 20); pushU16(local, 0); pushU16(local, 0);
-  pushU16(local, 0); pushU16(local, 0); pushU32(local, crc);
-  pushU32(local, data.length); pushU32(local, data.length);
-  pushU16(local, fn.length); pushU16(local, 0);
-  const head = new Uint8Array(local), lh = new Uint8Array(head.length + fn.length + data.length);
-  lh.set(head); lh.set(fn, head.length); lh.set(data, head.length + fn.length);
-  const central = [];
-  pushU32(central, 0x02014b50); pushU16(central, 20); pushU16(central, 20);
-  pushU16(central, 0); pushU16(central, 0); pushU16(central, 0); pushU16(central, 0);
-  pushU32(central, crc); pushU32(central, data.length); pushU32(central, data.length);
-  pushU16(central, fn.length); pushU16(central, 0); pushU16(central, 0);
-  pushU16(central, 0); pushU16(central, 0); pushU32(central, 0); pushU32(central, 0);
-  const ch = new Uint8Array(central), cd = new Uint8Array(ch.length + fn.length);
-  cd.set(ch); cd.set(fn, ch.length);
-  const end = [];
-  pushU32(end, 0x06054b50); pushU16(end, 0); pushU16(end, 0);
-  pushU16(end, 1); pushU16(end, 1); pushU32(end, cd.length); pushU32(end, lh.length); pushU16(end, 0);
-  const eo = new Uint8Array(end);
-  const out = new Uint8Array(lh.length + cd.length + eo.length);
-  out.set(lh); out.set(cd, lh.length); out.set(eo, lh.length + cd.length);
-  return new Blob([out], { type: 'application/zip' });
-}
-function readZip(buf) {
-  const dv = new DataView(buf), u8 = new Uint8Array(buf);
-  let eocd = -1;
-  for (let i = u8.length - 22; i >= 0 && i > u8.length - 65558; i--) {
-    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error('不是有效的 zip 备份文件');
-  const cdOff = dv.getUint32(eocd + 16, true);
-  if (dv.getUint32(cdOff, true) !== 0x02014b50) throw new Error('备份文件目录损坏');
-  const size = dv.getUint32(cdOff + 20, true);
-  const localOff = dv.getUint32(cdOff + 42, true);
-  const fnLen = dv.getUint16(localOff + 26, true), exLen = dv.getUint16(localOff + 28, true);
-  const start = localOff + 30 + fnLen + exLen;
-  return u8.slice(start, start + size);
-}
+   旧备份兼容：老版本导出的 zip 里是 { __app:'my-workbench', tables, settings }，
+   没有 module 字段。这里识别并当作图书馆备份处理，避免用户手上的旧备份作废。 */
+import { storage } from './storage.js';
+import { librarySettings } from '../views/library/settings.js';
+import libraryManifest from '../views/library/manifest.js';
+import { exportBackup, readBackupFile, readZip } from './moduleBackup.js';
+
+/* 图书馆 DB 当前版本：v2（10 个 store）。
+   这是「数据 schema 版本」，不是功能版本；manifest.version 才是功能版本。 */
+const LIBRARY_SCHEMA_VERSION = 2;
+
 function b64(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -81,30 +36,58 @@ function objToBlob(o) {
 }
 
 export const backupProvider = {
-  async export() {
+  /* 组装备份数据（不含下载动作，方便探针直接验证内容） */
+  async buildPayload() {
     const data = await storage.exportAll();
-    data.settings = settings.raw();
     for (const b of (data.tables.books || [])) {
       b.file = await blobToObj(b.file);
       if (b.cover) b.cover = await blobToObj(b.cover);
     }
+    /* 向量不进备份：可由原文重建，带上会让备份体积膨胀 */
     for (const c of (data.tables.chunks || [])) delete c.vector;
-    const json = new TextEncoder().encode(JSON.stringify(data));
-    download(`我的工作台-备份-${today()}.zip`, makeZip('workbench-backup.json', json), 'application/zip');
-    return { books: (data.tables.books || []).length, bytes: json.length };
+    /* 用 get() 而不是 raw()：raw 只返回用户改过的字段，新装环境是空对象；
+       备份应当带上完整设置（含默认值），恢复后行为才一致。 */
+    return { tables: data.tables, settings: librarySettings.get() };
   },
+
+  async export() {
+    const payload = await this.buildPayload();
+    const r = await exportBackup({
+      manifest: libraryManifest,
+      schemaVersion: LIBRARY_SCHEMA_VERSION,
+      payload,
+      ext: 'zip'
+    });
+    return { books: (payload.tables.books || []).length, bytes: r.bytes, fileName: r.fileName };
+  },
+
   async import(file) {
-    const buf = await file.arrayBuffer();
-    const bytes = file.name.toLowerCase().endsWith('.json') ? new Uint8Array(buf) : readZip(buf);
-    const data = JSON.parse(new TextDecoder().decode(bytes));
-    if (data.__app !== 'my-workbench') throw new Error('不是本工作台的备份文件');
-    for (const b of (data.tables.books || [])) {
+    let obj;
+    try {
+      obj = await readBackupFile(file, libraryManifest);
+    } catch (err) {
+      /* 旧备份兜底：没有 module 字段、tables 直接在顶层 */
+      const buf = await file.arrayBuffer();
+      const bytes = file.name.toLowerCase().endsWith('.json') ? new Uint8Array(buf) : readZip(buf);
+      let raw = null;
+      try { raw = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
+      if (!raw || raw.__app !== 'my-workbench' || !raw.tables) throw err;
+      obj = { payload: { tables: raw.tables, settings: raw.settings } };
+    }
+    return this.importObject(obj);
+  },
+
+  /* 核心恢复逻辑：探针可直接传一个 envelope 验证，不需要真的下载文件 */
+  async importObject(obj) {
+    const payload = obj?.payload || {};
+    const tables = payload.tables || {};
+    for (const b of (tables.books || [])) {
       b.file = objToBlob(b.file);
       if (b.cover) b.cover = objToBlob(b.cover);
     }
-    await storage.importAll(data);
-    window.dispatchEvent(new CustomEvent('wb:data-restored'));   // 让各模块清掉内存缓存
-    if (data.settings) settings.replace(data.settings);
-    return { books: (data.tables.books || []).length };
+    await storage.importAll({ __app: 'my-workbench', tables });
+    window.dispatchEvent(new CustomEvent('wb:data-restored'));
+    if (payload.settings) librarySettings.replace(payload.settings);
+    return { books: (tables.books || []).length };
   }
 };

@@ -4,6 +4,8 @@ export default {
   title: '图书馆',
   sub: '本地书库 · AI 可对话',
   icon: 'library',
+  version: '1.0.0',
+  schemaVersion: 2,   // 图书馆 DB v2（10 个 store）
   group: '工作区',
   order: 20,
   status: 'ready',
