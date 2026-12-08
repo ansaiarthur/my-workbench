@@ -144,6 +144,14 @@ async function main() {
   eq('filter 多条件 AND', (await raw('GET', '/api/data/library/annotations?filter=text:n1,updatedAt:2026-12-02T00:00:00Z')).json.total, 1);
   eq('filter 值不存在 → 0', (await raw('GET', '/api/data/library/annotations?filter=text:不存在')).json.total, 0);
   eq('filter 格式错误 → 400', (await raw('GET', '/api/data/library/annotations?filter=bad')).status, 400);
+  /* 数值范围比较：卡片到期队列依赖 due <= now */
+  await raw('PUT', '/api/data/library/cards/c1', { body: { due: 100 } });
+  await raw('PUT', '/api/data/library/cards/c2', { body: { due: 200 } });
+  await raw('PUT', '/api/data/library/cards/c3', { body: { due: 300 } });
+  eq('filter <= 数值', (await raw('GET', '/api/data/library/cards?filter=due:%3C%3D200')).json.total, 2);
+  eq('filter > 数值', (await raw('GET', '/api/data/library/cards?filter=due:%3E150')).json.total, 2);
+  eq('filter >= 数值', (await raw('GET', '/api/data/library/cards?filter=due:%3E%3D200')).json.total, 2);
+  for (const id of ['c1', 'c2', 'c3']) await raw('DELETE', '/api/data/library/cards/' + id);
 
   /* ---------- 迁移导入（分批 + 替换语义 + 幂等） ---------- */
   const batch = (records, i, n) => raw('POST', '/api/data/migration/import', {

@@ -264,19 +264,34 @@ async function handleCollection(req, res, parts, ctx, query) {
       });
     }
     /* filter=done:false,due:2026-12-08 —— 多条件是 AND。
-       只支持「字段等于字面量」，够首页汇总用（待办数 / 今天到期数）；
-       复杂查询应当由模块自己在服务端加专用接口，不要把这里做成半个查询语言。 */
+       值支持数值比较前缀 <= >= < >（卡片到期是「due <= now」这种范围查询，
+       JSON 文件没有索引，服务端线性扫一遍比把整表传给前端再筛仍划算）。
+       只支持「单字段与字面量比较」，够现有模块用；复杂查询应由模块加专用接口，
+       不要把这里做成半个查询语言。 */
     if (filter) {
       const conds = filter.split(',').map(s => s.trim()).filter(Boolean).map(s => {
         const i = s.indexOf(':');
         if (i <= 0) throw new HttpError(400, `filter 格式应为 字段:值 —— ${s}`);
-        return [s.slice(0, i), s.slice(i + 1)];
+        const key = s.slice(0, i);
+        let op = '=', val = s.slice(i + 1);
+        for (const cand of ['<=', '>=', '<', '>']) {
+          if (val.startsWith(cand)) { op = cand; val = val.slice(cand.length); break; }
+        }
+        return { key, op, val };
       });
-      filtered = filtered.filter(r => conds.every(([k, v]) => {
+      filtered = filtered.filter(r => conds.every(({ key, op, val }) => {
         if (!r) return false;
-        const actual = r[k];
-        if (typeof actual === 'boolean' || typeof actual === 'number') return String(actual) === v;
-        return String(actual == null ? '' : actual) === v;
+        const actual = r[key];
+        if (op === '=') {
+          if (typeof actual === 'boolean' || typeof actual === 'number') return String(actual) === val;
+          return String(actual == null ? '' : actual) === val;
+        }
+        const a = Number(actual), b = Number(val);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+        if (op === '<=') return a <= b;
+        if (op === '>=') return a >= b;
+        if (op === '<') return a < b;
+        return a > b;
       }));
     }
     /* countOnly=1 只回总数：首页只要一个数字，没必要把整表序列化给前端 */

@@ -544,5 +544,66 @@ Stage 3 要迁移 `my-workbench-tasks` 的存量数据，而 `migration/import` 
 
 ---
 
-**一句话**：main 在 P3 基线上完成了迁移 Stage 0–4——`server.js` 导出化、`dataStore.js`、`dataApi.js`（含 migration 分批导入）、
-`zipStore.js`、`settingsSync.js`、任务模块与随手记双适配器；504 条单测 + 350 条探针断言全绿。下一步 Stage 5（图书馆元数据与小集合）。
+## 16. 2026-12-08 20:45 数据迁移 Stage 5 完成（图书馆 8 个小集合）
+
+### 1. 范围调整（用户确认）
+
+原计划 Stage 5 要把 `books` 元数据也拆出来（`file/cover` 留空 + 打开书时从 IDB 合并 Blob，即「双读」）。
+**实际只迁 8 个小集合，`books` 与 `chunks` 整体留到 Stage 6 跟文件一起搬。**
+
+理由：拆开一本书的记录会让 `getBook`/`putBook`/`exportAll`/`importAll` 全都要写双源合并，
+Stage 6 搬文件时还要再改一遍，是明确返工。整体搬一次更简单，也不会有「哪份是权威」的模糊状态。
+
+### 2. 备份的折中（用户确认，但请留意风险）
+
+`ServerAdapter.exportAll()` **只导 IndexedDB 部分**，不聚合服务端集合。
+结果带 `__partial: true` 与中文 `__notice`，明确说明「已迁移到服务端的 8 个集合不在其中」。
+
+**Stage 6 必须补上这块**，否则用户会以为备份是完整的。当前阶段的备份只能当「浏览器本地部分」用。
+
+### 3. 改动
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `assets/js/lib/storage.js` | 改 | 双适配器；facade 按方法名自动生成；`ServerAdapter` 覆盖 8 个集合，`books`/`chunks` 转调 IDB |
+| `dataApi.js` | 改 | `filter` 增加数值比较 `<= >= < >`（卡片 `due <= now` 用） |
+| `tools/probes/_probe81.html` / `.js` | 新建 | 40 条断言，自带集合快照与恢复 |
+
+### 4. 关键实现点（踩坑提醒）
+
+1. **facade 自动生成**：`Object.keys(IndexedDBAdapter)` 过滤出函数名，不手抄 30 个方法名。
+   手抄漏一个只会在特定操作时才炸。
+2. **`listAll()` 必须分页**：服务端 `limit` 上限 1000，卡片/复习日志可能上万；
+   只取第一页会让「按书聚合」「导出」静默漏数据。
+3. **`setCardsState` 先取回完整记录再改 state**：只 PUT `{id,state}` 会把
+   `due/interval/ease/reps/lapses` 整条洗掉，复习进度全丢。
+4. **到期队列不能全表拉回前端筛**：用服务端 `filter=due:<=<now>`，否则卡片上万时会明显卡顿（C1）。
+
+### 5. 验证
+
+| 项 | 结果 |
+|---|---|
+| `_probe81`（Stage 5） | ✅ 40 / 40 |
+| `_probe14` 标注闭环 | ✅ 输出与改动前**逐字一致** |
+| `_probe52` / `_probe77` / `_probe71` | ✅ 27 / 10 / 16 |
+| `_probe19` 搜索全链路 | ✅ 通过 |
+| 全量单测 10 个文件 | ✅ **507 条**（`dataApi` 80→83） |
+
+### 6. ⚠ 现场状态：`data/` 里已经有你的真实数据
+
+本轮跑探针时发现 `data/settings/`、`data/notes/`、`data/tasks/` 里有**真实配置与便签/任务**
+（AI baseUrl、主题 `moye`、一条「理解社会…」的便签、一条「测试」任务），时间戳 20:32——
+是浏览器打开应用后自动迁移上来的。**这些是真实数据，不要再清空 `data/`**。
+
+探针 78/79/80/81 都自带「开头快照、结尾恢复」，理论上不会破坏；但**不要在应用运行中手动删 `data/`**。
+
+### 7. 下一步：Stage 6
+
+范围比原计划大：`books` 元数据 + 文件 + 封面 + `chunks` + 字体 + **补全备份**。
+这是最后一块硬骨头，涉及流式上传（接口已有）、Blob 与元数据分离、以及 `fileSource` 改造。
+建议顺序：先 `books` 元数据（不含 Blob）→ 再文件/封面流式上传 → 再 `chunks` → 最后字体与备份补全。
+
+---
+
+**一句话**：main 在 P3 基线上完成了迁移 Stage 0–5——`server.js` 导出化、`dataStore.js`、`dataApi.js`（含 migration 与范围过滤）、
+`zipStore.js`、`settingsSync.js`、任务/随手记/图书馆小集合双适配器；507 条单测 + 168 条本阶段探针断言全绿。下一步 Stage 6。

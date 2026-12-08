@@ -283,8 +283,8 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 | Stage 2 | 切换设置（localStorage 缓存 + 服务端写透） | ✅ **2026-12-08 完成**（`settingsSync.js`，`_probe78` 15 条） |
 | Stage 3 | 任务管理 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe79` 20 条） |
 | Stage 4 | 随手记 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe80` 28 条） |
-| Stage 5 | 图书馆元数据与小集合 | ⬜ 下一步 |
-| Stage 6 | 书籍文件 / 封面 / 全文索引 | ⬜ |
+| Stage 5 | 图书馆元数据与小集合 | ✅ **2026-12-08 完成**（8 个小集合；books/chunks 改到 Stage 6，`_probe81` 40 条） |
+| Stage 6 | 书籍元数据 / 文件 / 封面 / 索引 / 字体 | ⬜ 下一步 |
 | Stage 7 | 收尾、释放旧数据 | ⬜ |
 
 ### Stage 0：准备（不改数据）✅ 已完成（2026-12-08）
@@ -475,22 +475,69 @@ IndexedDB 两条旧任务整批迁移且 id 保留、服务端非空时不重复
 导出 JSON/MD 形状、导入回环与拒绝异种备份、IndexedDB 存量整批迁移且 id 保留——全部通过。
 另复跑随手记全套回归：`_probe58`(56) / `58b`(22) / `59`(56) / `63`(33) / `64`(11) / `65`(6) / `67`(13) 全绿。
 
-### Stage 5：图书馆元数据与小集合
+### Stage 5：图书馆元数据与小集合 ✅ 已完成（2026-12-08）
 
 - 迁移 `annotations / bookmarks / sessions / skills / cards / reviewLogs / studySessions / meta`。
-- `books.json` 先写入不含 Blob 的记录，`file/cover` 字段暂为空。
-- 字体：`meta.fonts` 的 `ArrayBuffer` 写成 `data/fonts/<name>.woff2`，`fonts.json` 只留文件名。
+- ~~`books.json` 先写入不含 Blob 的记录，`file/cover` 字段暂为空。~~
+- ~~字体：`meta.fonts` 的 `ArrayBuffer` 写成 `data/fonts/<name>.woff2`，`fonts.json` 只留文件名。~~
 - 验证：各集合条数一致；打开书时标注、书签、复习队列正常（书文件仍从旧库读，本阶段为**双读**过渡）。
-- `【校准】` **前置项（✅ 2026-12-08 已完成）**：`search.js` 的 `chunkCache` 与 `state.js` 的 `annCache`
-  已换成 `lib/lruCache.js` 的 `createLruCache(20)`。原计划是「迁移前先做掉，避免迁移期间两个无上限 `Map`
-  同时放大内存」，现已提前完成，Stage 5 可以直接开始。
 
-### Stage 6：书籍文件、封面、全文索引
+> ### 范围调整（2026-12-08 20:40 决定，用户确认）
+>
+> 原计划要在 Stage 5 就把 `books` 元数据拆出来（`file/cover` 留空、打开书时从 IDB 合并 Blob，即「双读」）。
+> **实际改成：本阶段只迁 8 个小集合，`books` 与 `chunks` 整体留到 Stage 6，跟书籍文件一起搬。**
+>
+> 理由：拆开一本书的记录会让 `getBook` / `putBook` / `exportAll` / `importAll` 全部要写「双源合并」，
+> 而 Stage 6 搬文件时这些代码又要再改一遍，是明确的返工。整体搬一次更简单，也不会出现
+> 「元数据在服务端、Blob 在浏览器、哪份是权威」的模糊状态。
+>
+> 字体（`meta.fonts` 的 `ArrayBuffer`）也一并在 Stage 6 处理——它是 Blob，不该混在 Stage 5 的 JSON 迁移里。
 
+**已落地**：`storage.js` 改成双适配器，对外 facade 的方法签名完全一致，`views/library/*` 零改动。
+
+| 适配器 | 负责 |
+|---|---|
+| `IndexedDBAdapter` | 原实现，全部 10 个 store（回滚路径） |
+| `ServerAdapter` | 8 个小集合走 `/api/data/library/*`；**`books` / `chunks` 转调 IndexedDBAdapter** |
+
+关键实现点：
+
+1. **facade 按方法名自动生成**（`Object.keys(IndexedDBAdapter)`），不手抄 30 个方法名——
+   漏一个只会在特定操作时才炸，自动生成保证两套实现的方法集合永远一致。
+2. **`listAll()` 分页读全量**：服务端 `limit` 上限 1000，卡片/复习日志可能上万，
+   只取第一页会让「按书聚合」「导出」静默漏数据。
+3. **到期队列走服务端数值范围过滤**（`filter=due:<=<now>`），不在前端全表筛。为此给 `dataApi` 的
+   `filter` 加了 `<= >= < >` 数值比较。
+4. **`setCardsState` 先批量取完整记录再改 state**，不能只 PUT `{id, state}`——
+   那会把 `due/interval/ease/reps/lapses` 等 SM-2 调度状态整条洗掉。
+5. **`summaryStats()`**：`books` 仍数 IndexedDB，其余三项走服务端 `countOnly`，不读整表。
+
+**备份：本阶段是「部分备份」**（用户确认的折中）。`ServerAdapter.exportAll()` 只导 IndexedDB 部分，
+结果带 `__partial: true` 和中文 `__notice` 说明「已迁移到服务端的 8 个集合不在其中」。
+`importAll` 同样只写回 IndexedDB。**Stage 6 必须补上这部分**，否则用户会拿到一份不完整的备份。
+
+**验收**（`_probe81`，40 条断言）：适配器 server；8 个集合增删改查；卡片到期队列（排除未来/暂停、排序）、
+按书队列、批量改状态保留 SM-2 字段、批量取、按书聚合；`reviewLogs` 按 cardId；`meta` 键值形状；
+`summaryStats` 四个数字；**`books`/`chunks` 确认仍在 IndexedDB 且服务端未生成对应文件**；
+`exportAll` 带 `__partial`；IndexedDB 存量标注整批迁移——全部通过。
+
+另复跑图书馆回归：`_probe14`（输出与改动前**逐字一致**）、`_probe52`(27)、`_probe77`(10)、`_probe71`(16)、
+`_probe19`（全链路）全部通过。
+
+### Stage 6：书籍元数据、文件、封面、全文索引、字体（下一步）
+
+> Stage 5 范围调整后，这一阶段变重了：原本只搬文件与索引，现在还包含 `books` 元数据与字体。
+
+- `books.json`：写入不含 Blob 的记录，`file` / `cover` 改为相对路径（`books/<id>.epub`、`covers/<id>.jpg`）。
 - 逐本把 `file`/`cover` Blob 流式上传到 `/api/data/library/books/:id/file|cover`，写入后校验大小与哈希。
-- `chunks` 按书上传到 `/api/data/library/index/:bookId`。
+- 打开书时 `getBook` 做「元数据来自服务端 + Blob 由 `fileSource` 从服务端取」的合并；不再回 IDB 兜底。
+- `chunks` 按书上传到 `/api/data/library/index/:bookId`；`chunkCache` 的失效事件保持不变。
+- 字体：`meta.fonts` 的 `ArrayBuffer` 写成 `data/fonts/<name>.woff2`，`meta.json` 只留文件名。
+- **补上 Stage 5 留下的缺口**：`storage.exportAll()` / `importAll()` 要覆盖服务端集合与书籍文件，
+  去掉 `__partial` 标记；否则用户拿到的备份始终缺一半数据。
 - 全部成功后写 `manifest.lastMigration`，并在设置页显示「迁移完成，旧数据占用 X MB，可释放」。
-- 验证：打开 2000 章测试书，解析与搜索正常；删除一本书后，`books/`、`covers/`、`index/` 三处文件同步消失。
+- 验证：打开 2000 章测试书，解析与搜索正常；删除一本书后，`books/`、`covers/`、`index/` 三处文件同步消失；
+  **备份 → 清空 → 恢复** 后 8 个小集合 + 书籍元数据 + 文件全部一致。
 
 ### Stage 7：收尾
 

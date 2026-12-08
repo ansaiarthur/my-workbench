@@ -1,6 +1,20 @@
 /* 抽象层 ①：storage
    业务只调 storage.listBooks() 这类函数；IndexedDB 字样只出现在实现内部。
-   内存缓存 + 异步落盘：翻书 / 打开书走内存秒开，落盘失败也不阻塞本次使用。 */
+   内存缓存 + 异步落盘：翻书 / 打开书走内存秒开，落盘失败也不阻塞本次使用。
+
+   ── 数据迁移 Stage 5 后的结构 ──
+   两套适配器，对外 facade 的方法签名完全一致：
+     · IndexedDBAdapter —— 浏览器本地库 my-workbench（原实现，也是回滚路径）
+     · ServerAdapter    —— 服务端 data/library/collections/*.json
+   本阶段只把 8 个小集合（annotations / bookmarks / sessions / skills / cards /
+   reviewLogs / studySessions / meta）搬到服务端；**books 与 chunks 仍走 IndexedDB**，
+   因为它们的 file/cover/chunks 是 Blob 或大对象，属 Stage 6 范围。
+   所以 ServerAdapter 里 listBooks/putBook/listChunks 等是**转调 IndexedDBAdapter** 的。
+
+   为什么保留 IndexedDB 的写缓存 cache：它是 IndexedDB 路径「已写未落盘也要能读到」的
+   正确性保证（自动保存、生成卡片后立刻打开队列都依赖它）。服务端路径不需要它——
+   PUT 是 await 完才返回的，天然「写完即读得到」。 */
+import { isIdbMode, isProbePage, setDataMode } from './runtimeMode.js';
 const DB_NAME = 'my-workbench';
 /* 版本 2 加入 AI 陪读与复习的三个 store；顺序即导出顺序，备份按此遍历 */
 const DB_VERSION = 2;
@@ -224,8 +238,8 @@ function isMasteredCard(card) {
 
 /* 文件夹列表必须「一次遍历聚合」：书的数量远小于卡片数，全表读一次在内存里分组，
    比逐本查 bookId 索引（N+1 次事务）快一个量级，也不会随书变多线性变慢 */
-async function cardsByBook(now) {
-  const cards = await all('cards');
+async function cardsByBook(now, fetchCards, fetchLogs) {
+  const cards = fetchCards ? await fetchCards() : await all('cards');
   /* cardId → bookId 映射顺手建好：reviewLogs 只存 cardId，没有 bookId，
      不先建这张表就只能逐本去查日志，又回到 N+1 */
   const bookOfCard = new Map();
@@ -251,7 +265,7 @@ async function cardsByBook(now) {
     if (isMasteredCard(c)) row.masteredCount++;
   }
   if (!agg.size) return [];
-  const logs = await all('reviewLogs');
+  const logs = fetchLogs ? await fetchLogs() : await all('reviewLogs');
   for (const l of logs) {
     const bookId = bookOfCard.get(l.cardId);
     /* 卡片已被删掉的残留日志归不了书，跳过而不是伪造一个分组 */
@@ -366,7 +380,8 @@ async function getCardsBulk(ids) {
   return Array.from(merged.values());
 }
 
-export const storage = {
+const IndexedDBAdapter = {
+  name: 'idb',
   listBooks: () => all('books'),
   getBook: id => get('books', id),
   putBook: rec => put('books', rec),
@@ -487,3 +502,221 @@ export const storage = {
     return true;
   }
 };
+
+/* ══════════════ 服务端适配器（数据迁移 Stage 5） ══════════════
+   覆盖 8 个小集合。books / chunks 仍然转调 IndexedDBAdapter——
+   它们的大对象迁移是 Stage 6 的事，现在混进来只会把「哪份数据在哪」搞乱。 */
+
+/* 搬到服务端的集合清单。顺序无关，但必须与 dataApi 的 COLLECTIONS.library 对得上。 */
+const SERVER_COLLECTIONS = ['annotations', 'bookmarks', 'sessions', 'skills', 'cards', 'reviewLogs', 'studySessions', 'meta'];
+
+const token = () => document.querySelector('meta[name="wb-token"]')?.content || '';
+
+async function request(method, url, body) {
+  const headers = { 'x-wb-token': token() };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch(url, {
+    method, headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store'
+  });
+  if (!r.ok) {
+    let msg = `图书馆数据服务返回 ${r.status}`;
+    try { const j = await r.json(); if (j && j.error) msg = j.error; } catch { /* 非 JSON 用状态码 */ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+const colUrl = (col, q) => `/api/data/library/${col}${q || ''}`;
+
+/* 分页读全量。不能只发一次 limit=1000——卡片/复习日志可能上万，
+   只取第一页会让「按书聚合」「导出」这类操作静默漏数据。 */
+async function listAll(col, filter) {
+  const out = [];
+  let offset = 0;
+  for (;;) {
+    const q = `?limit=1000&offset=${offset}` + (filter ? '&filter=' + encodeURIComponent(filter) : '');
+    const r = await request('GET', colUrl(col, q));
+    const items = r.items || [];
+    out.push(...items);
+    if (!items.length || out.length >= (r.total || 0)) break;
+    offset += items.length;
+    /* 防御：total 异常时不至于无限循环 */
+    if (offset > 200000) break;
+  }
+  return out;
+}
+const countCol = async (col, filter) => (await request('GET', colUrl(col, '?countOnly=1' + (filter ? '&filter=' + encodeURIComponent(filter) : '')))).total;
+
+async function putCol(col, rec) {
+  if (!rec || rec.id == null) throw new Error('记录缺少 id');
+  const r = await request('PUT', colUrl(col, '/' + encodeURIComponent(rec.id)), rec);
+  return r.item || rec;
+}
+async function delCol(col, id) {
+  await request('DELETE', colUrl(col, '/' + encodeURIComponent(id)));
+  return true;
+}
+async function byIds(col, ids) {
+  const list = Array.isArray(ids) ? Array.from(new Set(ids.filter(id => id != null))) : [];
+  const out = [];
+  /* 分块：URL 太长会被中间层截断，40 个 id 一段约几百字符，安全 */
+  for (let i = 0; i < list.length; i += 40) {
+    const chunk = list.slice(i, i + 40);
+    const r = await request('GET', colUrl(col, '?ids=' + chunk.map(encodeURIComponent).join(',')));
+    out.push(...(r.items || []));
+  }
+  return out;
+}
+
+const ServerAdapter = {
+  name: 'server',
+
+  /* 首次接管：服务端某集合为空而浏览器旧库有数据时，整批搬上去。
+     逐集合判断——用户可以只迁一部分，不会因为某一个集合服务端已有数据就整体跳过。
+     分批导入（每批 1000）避免单请求过大。读旧库失败按「没有旧数据」处理。 */
+  async init() {
+    for (const col of SERVER_COLLECTIONS) {
+      const serverCount = await countCol(col);
+      if (serverCount > 0) continue;
+      let legacy = [];
+      try { legacy = await all(col); } catch { legacy = []; }
+      if (!legacy.length) continue;
+      const BATCH = 1000;
+      const totalBatches = Math.ceil(legacy.length / BATCH);
+      for (let i = 0; i < totalBatches; i++) {
+        await request('POST', '/api/data/migration/import', {
+          module: 'library', collection: col,
+          records: legacy.slice(i * BATCH, (i + 1) * BATCH),
+          batchIndex: i, totalBatches
+        });
+      }
+    }
+    return true;
+  },
+
+  /* ── books / chunks：仍走 IndexedDB（Stage 6 再搬） ── */
+  listBooks: () => IndexedDBAdapter.listBooks(),
+  getBook: id => IndexedDBAdapter.getBook(id),
+  putBook: rec => IndexedDBAdapter.putBook(rec),
+  deleteBook: id => IndexedDBAdapter.deleteBook(id),
+  listChunks: bookId => IndexedDBAdapter.listChunks(bookId),
+  putChunks: (bookId, chunks) => IndexedDBAdapter.putChunks(bookId, chunks),
+  clearChunks: bookId => IndexedDBAdapter.clearChunks(bookId),
+
+  /* ── 八个集合 ── */
+  listAnnotations: bookId => listAll('annotations', 'bookId:' + bookId),
+  putAnnotation: rec => putCol('annotations', rec),
+  deleteAnnotation: id => delCol('annotations', id),
+
+  listBookmarks: bookId => listAll('bookmarks', 'bookId:' + bookId),
+  putBookmark: rec => putCol('bookmarks', rec),
+  deleteBookmark: id => delCol('bookmarks', id),
+
+  listSessions: bookId => listAll('sessions', 'bookId:' + bookId),
+  putSession: rec => putCol('sessions', rec),
+  deleteSession: id => delCol('sessions', id),
+
+  listSkills: () => listAll('skills'),
+  putSkill: rec => putCol('skills', rec),
+  deleteSkill: id => delCol('skills', id),
+
+  listCards: bookId => (bookId ? listAll('cards', 'bookId:' + bookId) : listAll('cards')),
+  getCard: async id => (await byIds('cards', [id]))[0] || null,
+  putCard: rec => putCol('cards', rec),
+  deleteCard: id => delCol('cards', id),
+
+  /* 到期队列：服务端按 due 数值范围过滤，再在本地排掉 suspended。
+     为什么不用「全表拉回来筛」：卡片上万时那是最典型的卡顿来源（C1）。 */
+  async listDueCards(now, limit) {
+    const rows = await listAll('cards', `due:<=${now}`);
+    const list = rows
+      .filter(r => r.state !== 'suspended' && typeof r.due === 'number' && r.due <= now)
+      .sort((a, b) => a.due - b.due);
+    return Number.isFinite(limit) && limit > 0 ? list.slice(0, limit) : list;
+  },
+  async countDueCards(now) { return (await this.listDueCards(now)).length; },
+
+  listCardsByBook: () => cardsByBook(Date.now(), () => listAll('cards'), () => listAll('reviewLogs')),
+
+  async listDueCardsByBook(bookId, now, limit) {
+    const rows = await listAll('cards', 'bookId:' + bookId);
+    const list = rows
+      .filter(r => r.state !== 'suspended' && typeof r.due === 'number' && r.due <= now)
+      .sort((a, b) => a.due - b.due);
+    return Number.isFinite(limit) && limit > 0 ? list.slice(0, limit) : list;
+  },
+  async countDueCardsByBook(bookId, now) { return (await this.listDueCardsByBook(bookId, now)).length; },
+
+  /* 批量改状态：先批量取回完整记录再逐条改。
+     不能只 PUT 一个 {id, state}——那会把 due/interval/ease 等 SM-2 状态整条洗掉。 */
+  async setCardsState(ids, state) {
+    const list = Array.isArray(ids) ? Array.from(new Set(ids.filter(id => id != null))) : [];
+    if (!list.length) return { updated: 0 };
+    const rows = await byIds('cards', list);
+    let updated = 0;
+    for (const rec of rows) { await putCol('cards', { ...rec, state }); updated++; }
+    return { updated };
+  },
+  getCards: ids => byIds('cards', ids),
+
+  listReviewLogs: cardId => listAll('reviewLogs', 'cardId:' + cardId),
+  putReviewLog: rec => putCol('reviewLogs', rec),
+  deleteReviewLog: id => delCol('reviewLogs', id),
+
+  listStudySessions: bookId => listAll('studySessions', 'bookId:' + bookId),
+  putStudySession: rec => putCol('studySessions', rec),
+  deleteStudySession: id => delCol('studySessions', id),
+
+  getMeta: async key => (await byIds('meta', [key]))[0] || null,
+  putMeta: (key, value) => putCol('meta', { id: key, value }),
+
+  /* 首页汇总：books 仍数 IndexedDB，其余三个走服务端 countOnly（不读整表）。 */
+  async summaryStats() {
+    const idb = await IndexedDBAdapter.summaryStats();
+    const [annotations, bookmarks, cards] = await Promise.all([
+      countCol('annotations'), countCol('bookmarks'), countCol('cards')
+    ]);
+    return { books: idb.books, annotations, bookmarks, cards };
+  },
+
+  /* 备份：**本阶段只导 IndexedDB 部分**（用户已确认的折中）。
+     注意这意味着已迁到服务端的 8 个集合不会进备份——所以结果里带 __partial 标记，
+     调用方应当在界面上明确告知用户，而不是让它看起来像一份完整备份。 */
+  async exportAll() {
+    const out = await IndexedDBAdapter.exportAll();
+    out.__partial = true;
+    out.__notice = '本备份只包含浏览器本地部分；已迁移到服务端的标注/书签/会话/技能/卡片/复习日志/学习记录/元信息不在其中（Stage 6 完成后修复）。';
+    return out;
+  },
+  /* 导入同理：只写回 IndexedDB。与服务端集合的一致性由 Stage 6 的完整方案处理。 */
+  importAll: data => IndexedDBAdapter.importAll(data)
+};
+
+/* ── 适配器选择与对外门面 ── */
+let activePromise = null;
+function pickAdapter() {
+  if (activePromise) return activePromise;
+  activePromise = (async () => {
+    if (isProbePage() || isIdbMode()) return IndexedDBAdapter;
+    try {
+      await ServerAdapter.init();
+      setDataMode('server');
+      return ServerAdapter;
+    } catch (e) {
+      console.warn('图书馆数据服务不可用，回退到浏览器本地库：', e && e.message || e);
+      return IndexedDBAdapter;
+    }
+  })();
+  return activePromise;
+}
+
+/* 按 IndexedDBAdapter 的方法名自动生成 facade，保证两种实现的方法集合永远一致——
+   手抄 30 个方法名迟早漏一个，而漏掉的那个只会在特定操作时才炸。 */
+const METHODS = Object.keys(IndexedDBAdapter).filter(k => typeof IndexedDBAdapter[k] === 'function');
+export const storage = {};
+for (const m of METHODS) {
+  storage[m] = (...args) => pickAdapter().then(a => a[m](...args));
+}
+/* 给探针/诊断用：当前实际选中的适配器名。不参与业务逻辑。 */
+storage.activeAdapter = async () => (await pickAdapter()).name;
