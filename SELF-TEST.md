@@ -167,7 +167,12 @@ node assets/js/views/library/study/scheduler.test.mjs # 11 条：SM-2 调度 / �
 node assets/js/views/library/study/reviewStats.test.mjs # 19 条：复习正确率 / 按天聚合 / 学习会话聚合 / 卡片状态
 node assets/js/views/library/study/chapterEnd.test.mjs # 14 条：章内进度 / 跳章 / 短书 / 去重 / 策略切换
 node assets/js/views/tasks/taskStore.test.mjs  # 11 条：任务字段收口 / 排序规则
+node assets/js/lib/lruCache.test.mjs           # 56 条：LRU 淘汰顺序 / has 不续命 / 容量边界 / 非法容量
+node tools/dataStore.test.mjs                  # 91 条：路径越界拒绝 / 原子写 / manifest 幂等 / 损坏拒绝
 ```
+
+> 合计 **355 条**单测（P3 基线 208 + 本轮新增 147）。服务端数据层用例 `tools/dataStore.test.mjs`
+> 全部使用系统临时目录，跑完自清理，不会在项目里留下 `data/`。
 
 ### 随手记截图
 

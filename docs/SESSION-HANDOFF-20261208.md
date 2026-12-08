@@ -189,4 +189,73 @@
 
 ---
 
-**一句话**：main 仍在 P3 的干净基线，`docs/` 只保留 4 份最新文档（交接 + 迁移方案 + 性能契约 + 模块架构），其余 19 个历史文件归档到不入库的 `过期文件/`，代码一行未改。
+## 10. 2026-12-08 17:55 本轮代码改动（迁移 Stage 0 + C3 缓存）
+
+本轮**第一次动代码**。工作区从「只有文档」变成有实现，但仍未接线到 HTTP 业务接口。
+
+### 改动清单
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `assets/js/lib/lruCache.js` | 新建 | 零依赖 LRU 容器（`createLruCache(maxEntries)`，Map 子集接口） |
+| `assets/js/lib/lruCache.test.mjs` | 新建 | 56 条断言 |
+| `assets/js/views/library/search.js` | 改 | `chunkCache` 裸 `Map` → `createLruCache(20)` |
+| `assets/js/views/library/state.js` | 改 | `annCache` 裸 `Map` → `createLruCache(20)` |
+| `server.js` | 改 | 导出化：`startServer({port, dataDir})` + `createRequestHandler()`；修端口 0 被 `\|\| 8761` 吞掉的 bug |
+| `dataStore.js` | 新建 | 服务端数据底座：`ensureDataDir` / `inDataRoot` / `atomicWrite` / `readJson` |
+| `tools/dataStore.test.mjs` | 新建 | 91 条断言 |
+| `.gitignore` | 改 | 加 `data/` |
+
+### 验证结果
+
+| 项 | 结果 |
+|---|---|
+| `node server.js` 命令行启动 | ✅ ping 200，行为与改动前一致 |
+| `require('./server.js')` 不产生监听副作用 | ✅ |
+| `startServer({port:0})` 系统分配端口 | ✅（修复了一个真实 bug，见下） |
+| 令牌注入 `<meta name="wb-token">` | ✅ |
+| 无令牌访问 `/api/*` → 401 | ✅ |
+| 伪造 Host / 端口错 → 403 | ✅ |
+| 重复 `startServer` → 抛错 | ✅ |
+| `data/` 与 `manifest.json` 自动建立且被 git 忽略 | ✅ |
+| `lruCache.test.mjs` | ✅ 56 / 56 |
+| `dataStore.test.mjs` | ✅ 91 / 91 |
+| 探针 `_probe68` | ✅ 19 / 19 |
+| 探针 `_probe71` | ✅ 16 / 16 |
+| 探针 `_probe72` | ✅ 15 / 15 |
+| 探针 `_probe77` | ✅ 10 / 10 |
+| 探针 `_probe52` | ✅ 27 / 27 |
+| 探针 `_probe14`（标注闭环） | ✅ 输出与改动前**逐字一致** |
+
+### 踩到的真实 bug
+
+`startServer({ port: 0 })` 最初写成 `PORT = Number(port) || 8761`——**`0` 是合法端口但 falsy**，
+被静默改成 8761，于是测试连到了别的进程占着的 8761 上，报 `EADDRINUSE`。
+改成显式判断 `Number.isInteger && >= 0`。这类「用 `||` 给数字兜底」的写法在端口/条数/页大小上都会犯，以后注意。
+
+### 顺带发现的既存问题（不是本轮引入）
+
+`_probe19`（全库搜索弹窗）报 `ERR=Cannot set properties of null (setting 'value')`——
+`window.dispatchEvent('wb:global-search')` 后 `#gSearch` 不存在。
+**已用 `git stash` 回退到基线复跑，输出完全一样**，确认是既有问题。
+怀疑与 P0 模块壳改造后「全局搜索只在当前模块挂载时注册」有关（`_probe68` 明确断言「离开后全局搜索不再响应」），
+即该探针本身没跟上新语义。`SELF-TEST.md` 第 12 节第 9 项仍标着它 ✅，与实际不符，需要单独核一下。
+
+### 有意没做的
+
+- **没有把 `dataStore` 接到 HTTP 路由**——那是 Stage 1。
+- **没有加 `mw.data.mode` 开关**——属 Stage 2。
+- `storage.js` / `noteStore.js` 的写缓存、`study/anchor.js` 的 `CHAR_CACHE` 仍是 `Map`，
+  未趁手一起改：前两者承担「已写未落盘必须能立刻读到」的正确性职责，换 LRU 需要先设计「未落盘写入」怎么保活。
+
+### 下一步
+
+**Stage 1：服务端数据层**。按 `docs/DATA-MIGRATION.md` 3.4 节的接口表实现
+（除 `migration/*` 外），配套 Node 侧用例覆盖增删改查 / 分页 / 二进制流式读写 / 备份恢复往返。
+注意 Stage 0 留下的几个约定：`inDataRoot(root, relPath)` 显式收 root；`atomicWrite` 内部会补 `ensureDataDir`；
+JSON 接口继续用 8MB `readBody`，二进制走流式不经过它。
+
+---
+
+**一句话**：main 在 P3 基线上新增了「迁移 Stage 0 底座」（`server.js` 导出化 + `dataStore.js` + `data/` 骨架）
+与「C3 缓存 LRU 化」，147 条新单测 + 87 条探针断言全绿，`_probe19` 的报错经基线对比确认是既有问题。

@@ -6,11 +6,20 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dataStore = require('./dataStore.js');
 
 const ROOT = __dirname;
-/* 默认避开原工作台常用的 8733，两个工作台可以同时开着 */
-const PORT = Number(process.argv[2]) || 8761;
-const TOKEN = crypto.randomBytes(18).toString('hex');
+/* 以下四项由 startServer() 赋值，不再在模块顶层直接定死：
+   桌面壳要先决定端口与数据目录再启动，顶层就 listen 会让「require 本文件」自带副作用。
+   默认端口 8761 避开原工作台常用的 8733，两个工作台可以同时开着。 */
+let PORT = 8761;
+/* 每次启动随机生成：页面从服务端注入的 <meta name="wb-token"> 拿到它，接口靠它挡住其它本机进程 */
+let TOKEN = '';
+/* 数据目录：开发期是 <项目>/data/，打包期由桌面壳传入用户数据目录（代码目录在 asar 内只读）。
+   startServer 会在启动时建好目录与 manifest；具体读写接口在数据迁移 Stage 1 接上。 */
+let DATA_DIR = '';
+/* http.Server 实例；boundPort() 要靠它拿到真实绑定端口（端口传 0 时由系统分配） */
+let server = null;
 const MAX_BODY = 8 * 1024 * 1024;
 
 const MIME = {
@@ -82,7 +91,7 @@ function readBody(req) {
   });
 }
 function boundPort() {
-  try { const a = server.address(); return a ? String(a.port) : String(PORT); } catch { return String(PORT); }
+  try { const a = server && server.address(); return a ? String(a.port) : String(PORT); } catch { return String(PORT); }
 }
 function isLocalHost(req) {
   const m = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(String(req.headers.host || ''));
@@ -374,38 +383,75 @@ function serveStatic(res, rel) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
-  const u = new URL(req.url, 'http://127.0.0.1').pathname;
-  if (!isLocalHost(req)) return send(res, 403, { error: '只接受本机访问' });
-  if (req.method === 'POST' && !isSameOrigin(req)) return send(res, 403, { error: '拒绝跨站调用' });
-  if (u.startsWith('/api/') && u !== '/api/ping') {
-    const got = String(req.headers['x-wb-token'] || '');
-    const valid = got.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(TOKEN));
-    if (!valid) return send(res, 401, { error: '本机令牌无效，请刷新页面' });
-  }
-  if (req.method === 'POST' && u === '/api/ai/chat') {
-    try { return await handleChat(req, res, await readBody(req)); }
-    catch (e) { return send(res, 400, { error: e.message }); }
-  }
-  if (req.method === 'POST' && u === '/api/ai/test') {
-    try { return await handleTest(req, res, await readBody(req)); }
-    catch (e) { return send(res, 400, { error: e.message }); }
-  }
-  if (req.method === 'POST' && u === '/api/web/search') {
-    try { return await handleWebSearch(req, res, await readBody(req)); }
-    catch (e) { return send(res, 400, { error: e.message }); }
-  }
-  if (req.method === 'POST' && u === '/api/web/fetch') {
-    try { return await handleWebFetch(req, res, await readBody(req)); }
-    catch (e) { return send(res, 400, { error: e.message }); }
-  }
-  if (u === '/api/ping') return send(res, 200, { app: 'my-workbench', version: 1 });
-  if (u === '/api/' || u.startsWith('/api/')) return send(res, 404, { error: '接口不存在' });
-  const rel = decodeURIComponent(u === '/' ? '/index.html' : u).replace(/^\/+/, '');
-  serveStatic(res, rel);
-});
+/* 请求分发：抽成函数是为了让 startServer 能反复构造（测试里可能起多个实例），
+   且 handler 本身不再依赖「模块顶层已经 listen 过」这个前提。 */
+function createRequestHandler() {
+  return async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (!isLocalHost(req)) return send(res, 403, { error: '只接受本机访问' });
+    if (req.method === 'POST' && !isSameOrigin(req)) return send(res, 403, { error: '拒绝跨站调用' });
+    if (u.startsWith('/api/') && u !== '/api/ping') {
+      const got = String(req.headers['x-wb-token'] || '');
+      const valid = got.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(TOKEN));
+      if (!valid) return send(res, 401, { error: '本机令牌无效，请刷新页面' });
+    }
+    if (req.method === 'POST' && u === '/api/ai/chat') {
+      try { return await handleChat(req, res, await readBody(req)); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    if (req.method === 'POST' && u === '/api/ai/test') {
+      try { return await handleTest(req, res, await readBody(req)); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    if (req.method === 'POST' && u === '/api/web/search') {
+      try { return await handleWebSearch(req, res, await readBody(req)); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    if (req.method === 'POST' && u === '/api/web/fetch') {
+      try { return await handleWebFetch(req, res, await readBody(req)); }
+      catch (e) { return send(res, 400, { error: e.message }); }
+    }
+    if (u === '/api/ping') return send(res, 200, { app: 'my-workbench', version: 1 });
+    if (u === '/api/' || u.startsWith('/api/')) return send(res, 404, { error: '接口不存在' });
+    const rel = decodeURIComponent(u === '/' ? '/index.html' : u).replace(/^\/+/, '');
+    serveStatic(res, rel);
+  };
+}
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`我的工作台已启动：http://127.0.0.1:${PORT}/`);
-  console.log('联网出口：/api/ai/chat（SSE / 工具透传） · /api/ai/test · /api/web/search · /api/web/fetch');
-});
+/* 启动服务。返回 http.Server；端口传 0 时由系统分配，调用方读 server.address().port。
+   只允许启动一次：重复调用会抛错而不是静默返回旧实例——
+   静默返回会掩盖「以为换了端口/数据目录其实没生效」这类问题。 */
+function startServer({ port, dataDir } = {}) {
+  if (server) throw new Error('服务已启动：startServer() 只应调用一次');
+  /* 端口允许显式传 0（交给系统分配，测试与多实例用得上）。
+     这里不能用 `Number(port) || 8761`：0 是合法端口但 falsy，会被静默改成 8761。 */
+  const asked = port === undefined || port === null || port === '' ? NaN : Number(port);
+  PORT = Number.isInteger(asked) && asked >= 0 && asked < 65536 ? asked : 8761;
+  TOKEN = crypto.randomBytes(18).toString('hex');
+  /* dataDir 优先级：显式参数 > 环境变量 > 项目内 data/（开发期默认）。
+     桌面打包后代码目录在 asar 内只读，必须由壳传入 userData 下的可写目录。 */
+  DATA_DIR = path.resolve(dataDir || process.env.MW_DATA_DIR || path.join(ROOT, 'data'));
+  /* 数据目录与 manifest 在启动时建好，不等第一个数据请求。
+     失败只记日志、不阻止服务启动：静态页与 AI 转发仍可用，只有数据功能不可用；
+     反过来「数据目录建不出来就整个打不开」会让排查变得困难。 */
+  dataStore.ensureDataDir(DATA_DIR)
+    .then(m => console.log(`数据目录：${DATA_DIR}（dataVersion ${m.dataVersion}）`))
+    .catch(e => console.error(`数据目录初始化失败：${DATA_DIR}\n  ${e.message}`));
+  server = http.createServer(createRequestHandler());
+  server.listen(PORT, '127.0.0.1', () => {
+    /* 打真实绑定端口而不是入参：传 0 时两者不同，日志必须能告诉用户该开哪个地址 */
+    const actual = boundPort();
+    console.log(`我的工作台已启动：http://127.0.0.1:${actual}/`);
+    console.log('联网出口：/api/ai/chat（SSE / 工具透传） · /api/ai/test · /api/web/search · /api/web/fetch');
+  });
+  return server;
+}
+
+/* 两种启动方式共存：
+     node server.js [端口]   → 直接跑（保持原有命令行习惯）
+     require('./server').startServer({ port, dataDir }) → 桌面壳复用（见 docs/PERF-CONTRACT.md 第 7 节） */
+if (require.main === module) {
+  startServer({ port: process.argv[2] });
+}
+
+module.exports = { startServer };

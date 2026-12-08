@@ -191,9 +191,14 @@ export const data = {
 - **字体**：自定义字体以 `ArrayBuffer` 存在 `my-workbench` 库的 `meta` store，key 为 `fonts`（`lib/fontProvider.js`）。
 - 内存缓存：`storage` 内置写缓存（写入立即可见、异步落盘）；`search` 缓存 chunks 与 token 集合；`data.annotations` 按书缓存标注列表。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
 
-> **规划中**：以上数据将来整体迁到由 `server.js` 托管的 `data/` 目录，页面改走 `/api/data/*`。
+> **迁移进行中**：以上数据将来整体迁到由 `server.js` 托管的 `data/` 目录，页面改走 `/api/data/*`。
 > 方案、阶段划分与验收标准见 `docs/DATA-MIGRATION.md`；性能与桌面化约束见 `docs/PERF-CONTRACT.md`。
 > 迁移完成后「换端口 / 换浏览器 / 换桌面壳都不丢数据」。
+>
+> **当前进度**：数据迁移 Stage 0 已完成——`server.js` 已导出 `startServer({ port, dataDir })`，
+> 启动时自动建 `data/`（含 `manifest.json`、`tmp/`、`backups/`，已加入 `.gitignore`），
+> 路径越界校验与原子写入在 `dataStore.js`（91 条单测）。
+> **浏览器数据目前仍存在 IndexedDB**，`/api/data/*` 接口属 Stage 1，尚未实现。
 
 ### 三栏布局
 

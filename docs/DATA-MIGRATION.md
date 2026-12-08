@@ -95,8 +95,8 @@
 
 - **内存缓存**（迁移后保留这层语义，只换落盘目标）：
   - `storage` 写缓存（`storage.js` 第 24 行 `cache`，`Map`）；
-  - `search` 的 `chunkCache`（`Map`，**无上限**）、`tokenSets` / `lowerText`（`WeakMap` 挂在 chunk 上）；
-  - `data.annotations` 的 `annCache`（`views/library/state.js` 第 121 行 `Map`，**无上限**）。
+  - `search` 的 `chunkCache`（2026-12-08 起是 `createLruCache(20)`）、`tokenSets` / `lowerText`（`WeakMap` 挂在 chunk 上）；
+  - `data.annotations` 的 `annCache`（`views/library/state.js`，2026-12-08 起是 `createLruCache(20)`）。
   - 三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效——迁移后这两个事件必须继续派发。
 - **字体** `【校准：已核对，不再是待定项】`：
   `views/library` 的字体由 `lib/fontProvider.js` 管理，自定义字体以 **`ArrayBuffer` 存在 IndexedDB `my-workbench` 的 `meta` store**，
@@ -274,17 +274,47 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 
 每个阶段都满足：改动可独立提交、有验证探针、失败可回滚。
 
-### Stage 0：准备（不改数据）
+**实施进度**：
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| Stage 0 | 启动入口导出化 + 数据底座 + `data/` 骨架 + 安全边界 | ✅ **2026-12-08 完成** |
+| Stage 1 | 服务端数据层（`/api/data/*` 接口） | ⬜ 下一步 |
+| Stage 2 | 切换设置（启动预载） | ⬜ |
+| Stage 3 | 任务管理 | ⬜ |
+| Stage 4 | 随手记 | ⬜ |
+| Stage 5 | 图书馆元数据与小集合 | ⬜ |
+| Stage 6 | 书籍文件 / 封面 / 全文索引 | ⬜ |
+| Stage 7 | 收尾、释放旧数据 | ⬜ |
+
+### Stage 0：准备（不改数据）✅ 已完成（2026-12-08）
 
 - 在 `server.js` 增加 `startServer({ port, dataDir })` 导出，并在 `require.main === module` 时自启（为桌面壳预留）。
   `【校准】` **当前 `server.js` 做不到**：第 377 行直接 `http.createServer(...)`，第 408 行直接 `server.listen(...)`，
   没有 `module.exports`。需要把这两个顶层语句整体搬进函数，属于**结构性改动**，不是「加一行导出」。
+  **已落地**：请求分发抽成 `createRequestHandler()`，`startServer()` 负责端口/令牌/数据目录并 `listen`；
+  `require` 本文件不再产生监听副作用；重复调用抛错而不是静默返回旧实例。
 - 建立 `data/` 目录与 `manifest.json`（`dataVersion: 1`），并**在 `.gitignore` 加 `data/`**。
-- localStorage 增加 `mw.data.mode = 'idb'`（默认仍是旧实现）。
+  **已落地**：`dataStore.ensureDataDir()` 在启动时执行，失败只记日志不阻止服务启动。
+- localStorage 增加 `mw.data.mode = 'idb'`（默认仍是旧实现）。**未做**——属 Stage 2，本阶段不动前端。
 - 实现 `inDataRoot()`、原子写入；数据接口不经过 `readBody()` 的 8MB 限制（二进制走流式）。
+  **已落地安全底座**：`dataStore.js`（`inDataRoot` / `atomicWrite` / `readJson` / `ensureDataDir`），
+  但**尚未接到 HTTP 路由**——那是 Stage 1。
 - 验证：`node server.js` 行为与现在完全一致；新增 Node 侧用例覆盖路径越界被拒。
-- `【校准】` 验证手段：项目**没有 `npm run selfcheck`**，用例写成 `node tools/dataRoot.test.mjs` 直接跑
-  （与现有 `*.test.mjs` 风格一致：零依赖、`node xxx.test.mjs` 即执行）。
+- `【校准】` 验证手段：项目**没有 `npm run selfcheck`**，用例写成 `node tools/dataStore.test.mjs` 直接跑
+  （与现有 `*.test.mjs` 风格一致：零依赖、`node xxx.test.mjs` 即执行）。**91 条全绿。**
+
+> **Stage 0 的实际产出与本文原描述的差异**（下次改动前先读）：
+> 1. 用例文件名是 **`tools/dataStore.test.mjs`**，不是 `tools/dataRoot.test.mjs`。
+> 2. `inDataRoot(root, relPath)` **显式接收 root**，比 3.5 节「以 `data/` 开头」的措辞更准确——
+>    因为 3.2 校准 D3 已允许 `MW_DATA_DIR` 覆盖，根目录不必然是项目内的 `data/`。
+> 3. `atomicWrite` 在 rename 前多做了 **`fsync`**：只靠 rename 时，极端断电可能留下「rename 已生效
+>    但内容还在页缓存」的 0 字节文件。Windows 下目录 fsync 返回 EPERM，已跳过。
+> 4. manifest 初始字段只有 `dataVersion / createdAt / migrations`，**没有 `lastMigration`**——
+>    按本文 3.2 注释，它由 Stage 6 迁移完成后写入；Stage 2 读它时要容忍字段缺失。
+> 5. 实现比本文更严格：额外拒绝「不逃逸但含 `..` 的路径」、NTFS 备用数据流（段内含冒号）、
+>    Windows 保留设备名（`CON`/`NUL.json` 等）、末尾点/空格段名、NUL 字符，以及指向根目录本身。
+> 6. 已知挡不住：TOCTOU、硬链接（都需要本机文件系统写权限，HTTP 参数造不出来）。
 
 ### Stage 1：服务端数据层（页面仍用旧存储）
 
@@ -320,8 +350,9 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 - `books.json` 先写入不含 Blob 的记录，`file/cover` 字段暂为空。
 - 字体：`meta.fonts` 的 `ArrayBuffer` 写成 `data/fonts/<name>.woff2`，`fonts.json` 只留文件名。
 - 验证：各集合条数一致；打开书时标注、书签、复习队列正常（书文件仍从旧库读，本阶段为**双读**过渡）。
-- `【校准】` **前置项**：先把 `search.js` 的 `chunkCache` 与 `state.js` 的 `annCache` 换成带上限的 LRU
-  （性能契约 C3）。否则迁移期间两个无上限 `Map` 会同时放大内存，出问题时分不清是迁移还是缓存导致的。
+- `【校准】` **前置项（✅ 2026-12-08 已完成）**：`search.js` 的 `chunkCache` 与 `state.js` 的 `annCache`
+  已换成 `lib/lruCache.js` 的 `createLruCache(20)`。原计划是「迁移前先做掉，避免迁移期间两个无上限 `Map`
+  同时放大内存」，现已提前完成，Stage 5 可以直接开始。
 
 ### Stage 6：书籍文件、封面、全文索引
 
