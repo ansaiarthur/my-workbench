@@ -281,8 +281,8 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 | Stage 0 | 启动入口导出化 + 数据底座 + `data/` 骨架 + 安全边界 | ✅ **2026-12-08 完成** |
 | Stage 1 | 服务端数据层（`/api/data/*` 接口） | ✅ **2026-12-08 完成**（`dataApi.js` + `zipStore.js`，132 条用例） |
 | Stage 2 | 切换设置（localStorage 缓存 + 服务端写透） | ✅ **2026-12-08 完成**（`settingsSync.js`，`_probe78` 15 条） |
-| Stage 3 | 任务管理 | ⬜ 下一步 |
-| Stage 4 | 随手记 | ⬜ |
+| Stage 3 | 任务管理 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe79` 20 条） |
+| Stage 4 | 随手记 | ⬜ 下一步 |
 | Stage 5 | 图书馆元数据与小集合 | ⬜ |
 | Stage 6 | 书籍文件 / 封面 / 全文索引 | ⬜ |
 | Stage 7 | 收尾、释放旧数据 | ⬜ |
@@ -400,11 +400,45 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 另用真实首页（非探针页）验证过：`mw.data.mode` 变 `server`、导航渲染 4 个模块、
 调 `shellSettings.save()` 后 `data/settings/shell.json` 立即出现对应内容。
 
-### Stage 3：任务管理
+### Stage 3：任务管理 ✅ 已完成（2026-12-08）
 
 - `views/tasks/taskStore.js` 改走 `/api/data/tasks/tasks`；`data.summary()` 用服务端 `count`，不拉全表。
 - 迁移：读 `my-workbench-tasks` → `POST /api/data/migration/import`。
 - 验证：条数一致；勾选/新增/删除/备份恢复往返；首页卡片正常。
+
+**已落地**：`taskStore.js` 改成双适配器（`IndexedDBAdapter` / `ServerAdapter`），对外接口一字未改，
+调用点（`views/tasks/index.js`、`backup.js`、`data.js`）零改动。选择规则：
+
+| 条件 | 用哪个 |
+|---|---|
+| `mw.data.mode === 'idb'` | IndexedDB（回滚） |
+| 探针页 `/tools/probes/` | IndexedDB（测试隔离，见下） |
+| 连不上服务端 | 回退 IndexedDB + warn（服务没开时应用仍可用，只是数据在本机） |
+| 其余 | ServerAdapter |
+
+**首次接管**：`ServerAdapter.init()` 先 `GET ?countOnly=1`；若服务端为空，把浏览器
+`my-workbench-tasks` 里的旧任务整批 `POST /api/data/migration/import` 上去（一批覆盖）。
+服务端非空就跳过——重复打开不会覆盖、不会翻倍。
+
+**首页汇总**：新增 `taskStore.summaryCounts()`，服务端实现是三次 `?countOnly=1` 查询
+（总计 / `filter=done:false` / `filter=done:false,due:<今天>`），**不把任务表拉到浏览器**。
+`updatedAt` 返回 `null`（首页隐藏时间行），避免为求最大值扫全表。
+
+**为此提前实现的接口**（原属 Stage 5–6，因为 Stage 3 就要用，提前做了）：
+
+| 接口 | 说明 |
+|---|---|
+| `POST /api/data/migration/import` | 分批导入，`{module, collection, records, batchIndex, totalBatches}`；收到最后一批才原子覆盖目标文件，中途失败目标不变；`batchIndex=0` 重置暂存区使重复执行幂等；完成时追加 `manifest.migrations[]` 与 `lastMigration` |
+| `POST/GET /api/data/migration/verify` | 返回各集合实际条数，供迁移后比对 |
+| `GET .../collection?countOnly=1` | 只回 `{total}`，不序列化整表 |
+| `GET .../collection?filter=k:v,k2:v2` | 单字段等值 AND 过滤，首页计数用 |
+
+**探针隔离**：探针页强制走 IndexedDB，否则一个探针写的任务会污染下一个探针的基线。
+服务端路径由 `_probe79` 显式测试（它先 `history.replaceState(null,'','/')` 绕开探针判定）。
+
+**验收**（`_probe79`，20 条断言）：适配器选中 server、增删改查落盘、同 id 更新不重复、
+`summaryCounts` 四个数字正确、列表排序、删除、`replaceAll` 整体替换、
+IndexedDB 两条旧任务整批迁移且 id 保留、服务端非空时不重复导入——全部通过。
 
 ### Stage 4：随手记
 

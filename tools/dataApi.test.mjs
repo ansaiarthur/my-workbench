@@ -138,6 +138,40 @@ async function main() {
   eq('id 含 %2F → 400', (await raw('PUT', '/api/data/library/annotations/a%2Fb', { body: {} })).status, 400);
   eq('id 是 CON → 400', (await raw('PUT', '/api/data/library/annotations/CON', { body: {} })).status, 400);
 
+  /* ---------- countOnly / filter ---------- */
+  eq('countOnly 只回总数', (await raw('GET', '/api/data/library/annotations?countOnly=1')).json, { total: 5 });
+  eq('filter 单字段', (await raw('GET', '/api/data/library/annotations?filter=text:n1')).json.total, 1);
+  eq('filter 多条件 AND', (await raw('GET', '/api/data/library/annotations?filter=text:n1,updatedAt:2026-12-02T00:00:00Z')).json.total, 1);
+  eq('filter 值不存在 → 0', (await raw('GET', '/api/data/library/annotations?filter=text:不存在')).json.total, 0);
+  eq('filter 格式错误 → 400', (await raw('GET', '/api/data/library/annotations?filter=bad')).status, 400);
+
+  /* ---------- 迁移导入（分批 + 替换语义 + 幂等） ---------- */
+  const batch = (records, i, n) => raw('POST', '/api/data/migration/import', {
+    body: { module: 'tasks', collection: 'tasks', records, batchIndex: i, totalBatches: n }
+  });
+  const b0 = await batch([{ id: 't1', title: 'A' }, { id: 't2', title: 'B' }], 0, 2);
+  eq('第 1 批未完成', b0.json.done, false);
+  eq('中途批次 target 未写入', (await raw('GET', '/api/data/tasks/tasks?countOnly=1')).json.total, 0);
+  const b1 = await batch([{ id: 't3', title: 'C' }], 1, 2);
+  eq('最后一批完成', b1.json, { ok: true, done: true, count: 3 });
+  eq('导入后条数', (await raw('GET', '/api/data/tasks/tasks?countOnly=1')).json.total, 3);
+  eq('导入后顺序保持', (await raw('GET', '/api/data/tasks/tasks')).json.items.map(x => x.id), ['t1', 't2', 't3']);
+  eq('verify 计数', (await raw('POST', '/api/data/migration/verify')).json.counts.tasks.tasks, 3);
+  const man2 = (await raw('GET', '/api/data/manifest')).json;
+  ok('manifest 记录了迁移', Array.isArray(man2.migrations) && man2.migrations.length >= 1);
+  eq('manifest.lastMigration', man2.lastMigration?.collection, 'tasks');
+  /* 替换语义：重跑单批应当整体覆盖，而不是追加 */
+  await batch([{ id: 'only', title: '只剩一条' }], 0, 1);
+  eq('重跑是替换不是追加', (await raw('GET', '/api/data/tasks/tasks?countOnly=1')).json.total, 1);
+  /* 中途批次没有起始批次 → 409 */
+  eq('缺少起始批 → 409', (await batch([{ id: 'x' }], 1, 2)).status, 409);
+  eq('记录缺 id → 400', (await batch([{ title: '无 id' }], 0, 1)).status, 400);
+  eq('未知集合 → 400', (await raw('POST', '/api/data/migration/import', {
+    body: { module: 'tasks', collection: 'nope', records: [], batchIndex: 0, totalBatches: 1 }
+  })).status, 400);
+  /* 清理，避免影响后面的备份/恢复断言 */
+  await batch([], 0, 1);
+
   /* ---------- 书籍二进制 + Range ---------- */
   const epub = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x10, 0x20, 0x30, 0x40]);
   eq('上传书籍文件', (await raw('PUT', '/api/data/library/books/bk1/file', { body: epub, headers: { 'Content-Type': 'application/octet-stream' } })).status, 200);

@@ -18,8 +18,8 @@
    不能让「本地服务没开」把整个界面卡住——设置读不到就用默认值，这是原有行为。 */
 
 import { SETTINGS_SCOPES } from './settings.js';
+import { dataMode, setDataMode, isIdbMode } from './runtimeMode.js';
 
-const MODE_KEY = 'mw.data.mode';          // 'idb' | 'server' | 缺失（从未决定）
 const PUSH_DELAY = 200;                   // 防抖：改字号滑块会连发多次，不能每次都 PUT
 
 const token = () => document.querySelector('meta[name="wb-token"]')?.content || '';
@@ -66,7 +66,7 @@ async function pushLocal(scope, store) {
  * 返回 { mode, adopted, uploaded, failed }，方便探针断言。
  */
 export async function hydrateSettings() {
-  const mode = localStorage.getItem(MODE_KEY);
+  const mode = dataMode();
   if (mode === 'idb') return { mode: 'idb', adopted: 0, uploaded: 0, failed: 0 };
 
   let adopted = 0, uploaded = 0, failed = 0;
@@ -97,10 +97,10 @@ export async function hydrateSettings() {
   }
   /* 至少有一个 scope 成功，才认为服务端接管；全失败（服务没开）就保持原模式，
      下次启动再试——不写死 'idb'，否则以后再也不会尝试连服务端。 */
-  if (failed < SETTINGS_SCOPES.length && localStorage.getItem(MODE_KEY) !== 'server') {
-    localStorage.setItem(MODE_KEY, 'server');
+  if (failed < SETTINGS_SCOPES.length && dataMode() !== 'server') {
+    setDataMode('server');
   }
-  return { mode: localStorage.getItem(MODE_KEY) || 'idb', adopted, uploaded, failed };
+  return { mode: dataMode() || 'idb', adopted, uploaded, failed };
 }
 
 /* 订阅各 store 的变化，写透到服务端。重复调用安全（onChange 返回的解绑函数没保留，
@@ -114,7 +114,7 @@ export function installSettingsSync() {
       if (hydrating) return;
       /* 回滚到 idb 模式后必须真的停止写服务端，否则「回滚」只回滚了读、写还在继续，
          服务端会继续被覆盖，等于没回滚。 */
-      if (settingsMode() === 'idb') return;
+      if (isIdbMode()) return;
       dirty.set(s.scope, value);
       clearTimeout(timers.get(s.scope));
       timers.set(s.scope, setTimeout(() => {
@@ -138,5 +138,5 @@ export function installSettingsSync() {
 }
 
 export function settingsMode() {
-  return localStorage.getItem(MODE_KEY) || 'idb';
+  return dataMode() || 'idb';
 }

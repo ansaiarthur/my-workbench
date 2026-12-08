@@ -7,6 +7,7 @@ import { $, esc, closeModal } from './lib/ui.js';
 import { applyTheme } from './lib/theme.js';
 import { shellSettings as settings } from './lib/settings.js';
 import { hydrateSettings, installSettingsSync } from './lib/settingsSync.js';
+import { isProbePage } from './lib/runtimeMode.js';
 import { fontProvider } from './lib/fontProvider.js';
 import { find, defaultModule } from './shell/registry.js';
 import { renderNav, applyChrome } from './shell/chrome.js';
@@ -80,7 +81,7 @@ function initGlobalKeys() {
    探针页面不参与同步：一个探针写进去的主题/布局会污染下一个探针的基线，
    探针需要测同步时自己调 hydrateSettings()（见 _probe78）。 */
 async function boot() {
-  const isProbe = location.pathname.includes('/tools/probes/');
+  const isProbe = isProbePage();
   if (!isProbe) {
     try {
       const r = await hydrateSettings();

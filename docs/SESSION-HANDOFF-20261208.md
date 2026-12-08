@@ -415,6 +415,77 @@ JSON 接口继续用 8MB `readBody`，二进制走流式不经过它。
 
 ---
 
-**一句话**：main 在 P3 基线上完成了迁移 Stage 0–2——`server.js` 导出化、`dataStore.js` 数据底座、
-`dataApi.js` 全部 `/api/data/*`、`zipStore.js` 备份打包、`settingsSync.js` 设置服务端化（localStorage 缓存 + 写透 + 首屏主题注入）；
-487 条单测 + 102 条探针断言全绿，8761 已跑最终代码。下一步 Stage 3（任务管理）。
+## 14. 2026-12-08 20:05 迁移接口提前 + Stage 3（任务管理）完成
+
+### 1. 提前实现的 `migration/*`
+
+Stage 3 要迁移 `my-workbench-tasks` 的存量数据，而 `migration/import` 原属 Stage 5–6。
+按计划提前做掉（后面 Level 5/6 直接复用）：
+
+| 接口 | 行为 |
+|---|---|
+| `POST /api/data/migration/import` | `{module, collection, records, batchIndex, totalBatches}`；**最后一批才原子覆盖**，中途失败目标文件不变；`batchIndex=0` 重置暂存区 → 重复执行幂等；完成时写 `manifest.migrations[]` 与 `lastMigration` |
+| `POST/GET /api/data/migration/verify` | 返回各集合实际条数 |
+| `GET ...?countOnly=1` | 只回 `{total}`，不序列化整表 |
+| `GET ...?filter=k:v,k2:v2` | 单字段等值 AND 过滤 |
+
+暂存区在服务端内存（`MIGRATION_BUFFERS`），进程重启会丢 —— 迁移从 `batchIndex=0` 重来即可，幂等。
+
+### 2. 顺手修的一个真实竞态
+
+`dataApi` 测试偶发 `manifest dataVersion undefined`：`ensureDataDir` 是 `startServer` 里
+`fire-and-forget` 的异步调用，而 `server.listen` 是同步的，紧接着到达的 `/api/data/*`
+可能在 `manifest.json` 落盘前就进了接口。
+修法：`startServer` 把初始化 promise 存进 `dataReady`，请求处理器在进数据接口前 `await dataReady`。
+这类「启动期异步初始化 + 立即接请求」的竞态，本地跑十次九次不出现，测试里才暴露。
+
+### 3. Stage 3：任务管理
+
+`views/tasks/taskStore.js` 改成**双适配器**，对外接口一字未改，调用点（`index.js` / `backup.js` / `data.js`）零改动：
+
+| 条件 | 适配器 |
+|---|---|
+| `mw.data.mode === 'idb'` | IndexedDB（回滚） |
+| 探针页 | IndexedDB（测试隔离） |
+| 连不上服务端 | IndexedDB + warn |
+| 其余 | ServerAdapter |
+
+- **首次接管**：服务端任务集合为空时，把 `my-workbench-tasks` 里的旧任务整批 `migration/import` 上去；非空则跳过（不覆盖、不翻倍）。
+- **首页汇总**：新增 `taskStore.summaryCounts()`，服务端实现是三次 `?countOnly=1`（总计 / 待办 / 今天到期），**不拉全表**；`updatedAt` 返回 `null` 让首页隐藏时间行。
+- **探针隔离**：探针页强制 IndexedDB，否则一个探针写的任务会污染下一个。
+  服务端路径由 `_probe79` 显式测：它先 `history.replaceState(null,'','/')` 把 pathname 改成 `/`，
+  绕过 `isProbePage()` 判定，再调 `taskStore`。这是个取巧但干净的办法，不需要给生产代码加测试开关。
+
+### 4. 新增文件与验证
+
+| 文件 | 说明 |
+|---|---|
+| `assets/js/lib/runtimeMode.js` | 新建：`dataMode` / `setDataMode` / `isIdbMode` / `isProbePage`，`mw.data.mode` 与探针判定只此一份 |
+| `assets/js/views/tasks/taskStore.js` | 改为双适配器 + `summaryCounts()` + `activeAdapter()` |
+| `assets/js/views/tasks/data.js` | `summary()` 改走 `summaryCounts()` |
+| `tools/probes/_probe79.html` / `.js` | 新建，20 条断言，自带任务快照与恢复 |
+
+| 项 | 结果 |
+|---|---|
+| `_probe79` | ✅ 20 / 20 |
+| `_probe73` / `_probe74` 任务模块回归 | ✅ 26 / 54 |
+| `_probe71` 首页汇总 | ✅ 16 / 16 |
+| `_probe78` 设置（runtimeMode 重构后复跑） | ✅ 15 / 15 |
+| `_probe68` 模块壳 | ✅ 19 / 19 |
+| 全量单测 10 个文件 | ✅ **504 条**，退出码 0（`dataApi` 从 63 增至 80） |
+
+### 5. 下一步：Stage 4（随手记）
+
+`lib/noteStore.js` 改走 `/api/data/notes/notes`，同样用双适配器 + 首次接管迁移。
+两个必须保留的语义（写错会坏功能）：
+
+- `order` 是**主排序键**（手动拖拽位置），不是 `updatedAt`；
+- `recycledAt` 非空 = 在回收站，`#已回收` 标签由写入侧自动补。
+
+回收站/标签筛选改成服务端 `filter` 参数；`replaceAll` 同样用 `migration/import` 的替换语义。
+探针 `_probe58` / `_probe58b` / `_probe59` / `_probe63/64/65/67` 覆盖随手记，改完必须全部复跑。
+
+---
+
+**一句话**：main 在 P3 基线上完成了迁移 Stage 0–3——`server.js` 导出化、`dataStore.js`、`dataApi.js`（含 migration 分批导入）、
+`zipStore.js`、`settingsSync.js`、任务模块双适配器；504 条单测 + 122 条探针断言全绿。下一步 Stage 4（随手记）。

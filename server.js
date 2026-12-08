@@ -22,6 +22,10 @@ let TOKEN = '';
 let DATA_DIR = '';
 /* http.Server 实例；boundPort() 要靠它拿到真实绑定端口（端口传 0 时由系统分配） */
 let server = null;
+/* 数据目录初始化完成的栅栏。ensureDataDir 是异步的，而 listen 是同步的：
+   不做这个栅栏，紧接着发来的 /api/data/* 请求可能在 manifest.json 还没落盘时到达，
+   GET manifest 会返回 404/缺字段——测试里真的踩到过（偶发）。 */
+let dataReady = null;
 const MAX_BODY = 8 * 1024 * 1024;
 
 const MIME = {
@@ -427,6 +431,8 @@ function createRequestHandler() {
        处理完直接 return，不会和 /api/ai/* 混在一起。 */
     if (u.startsWith('/api/data/')) {
       try {
+        /* 等数据目录就绪再进数据接口，见 dataReady 的说明 */
+        await dataReady;
         const handled = await dataApi.handle(req, res, u, {
           dataDir: DATA_DIR, send, readBody, query: url.searchParams
         });
@@ -478,9 +484,9 @@ function startServer({ port, dataDir } = {}) {
   /* 数据目录与 manifest 在启动时建好，不等第一个数据请求。
      失败只记日志、不阻止服务启动：静态页与 AI 转发仍可用，只有数据功能不可用；
      反过来「数据目录建不出来就整个打不开」会让排查变得困难。 */
-  dataStore.ensureDataDir(DATA_DIR)
-    .then(m => console.log(`数据目录：${DATA_DIR}（dataVersion ${m.dataVersion}）`))
-    .catch(e => console.error(`数据目录初始化失败：${DATA_DIR}\n  ${e.message}`));
+  dataReady = dataStore.ensureDataDir(DATA_DIR)
+    .then(m => { console.log(`数据目录：${DATA_DIR}（dataVersion ${m.dataVersion}）`); return m; })
+    .catch(e => { console.error(`数据目录初始化失败：${DATA_DIR}\n  ${e.message}`); return null; });
   server = http.createServer(createRequestHandler());
   server.listen(PORT, '127.0.0.1', () => {
     /* 打真实绑定端口而不是入参：传 0 时两者不同，日志必须能告诉用户该开哪个地址 */

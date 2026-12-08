@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- 探针 79：任务管理走服务端（数据迁移 Stage 3）
+     探针页默认强制 IndexedDB；本探针在 JS 里把 pathname 改成 '/' 再调用 taskStore，
+     让 pickAdapter 走「非探针页」分支，从而真正测到服务端适配器。 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/tasks.css">
+</head>
+<body>
+<div class="app"><main class="main"><div class="view" id="view"></div></main></div>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="out">start</div>
+<script type="module" src="_probe79.js"></script>
+</body>
+</html>

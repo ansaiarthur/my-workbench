@@ -1,8 +1,14 @@
 /* 任务管理 · 存储门面
    ────────────────────────────────────────────────────────────────
-   独立 DB：my-workbench-tasks（不复用图书馆或随手记的库）。
+   两套实现，对外接口完全一致：
+     · IndexedDBAdapter —— 浏览器本地库 my-workbench-tasks（迁移前的实现，也是回滚路径）
+     · ServerAdapter    —— 服务端 data/tasks/tasks.json（数据迁移 Stage 3 之后的默认实现）
+
    业务代码只 import 这个文件，不出现 indexedDB 字样——
-   与 noteStore / storage 同款分层：视图 → 门面 → IndexedDBAdapter。
+   与 noteStore / storage 同款分层：视图 → 门面 → 适配器。
+
+   选择规则（pickAdapter）：探针页或 mw.data.mode='idb' → IndexedDB；
+   否则先连服务端，连不上退回 IndexedDB 并 warn（服务没开时应用仍可用，只是数据在本机）。
 
    数据模型：
      { id, title, note, due, priority, done, doneAt, createdAt, updatedAt }
@@ -13,6 +19,8 @@
    排序（交接文档 6.3）：
      未完成在前 → due 升序（空的排后）→ 优先级降序 → updatedAt 降序。
    */
+
+import { isIdbMode, isProbePage, setDataMode } from '../../lib/runtimeMode.js';
 
 const DB_NAME = 'my-workbench-tasks';
 /* 独立 DB 从 1 开始；将来加字段在 onupgradeneeded 里按版本迁移 */
@@ -132,6 +140,7 @@ export function sortTasks(list) {
 }
 
 const IndexedDBAdapter = {
+  name: 'idb',
   async init() { await openDB(); return true; },
 
   async listTasks() { return sortTasks(await readAll()); },
@@ -185,22 +194,173 @@ const IndexedDBAdapter = {
       bytes,
       location: '浏览器本地数据库（IndexedDB）'
     };
+  },
+
+  /* 首页汇总专用：一次读全部再算。IndexedDB 没有 count 语义，
+     而任务量本来就在内存里，和 listTasks 成本一样。 */
+  async summaryCounts() {
+    const rows = await readAll();
+    const today = todayStr();
+    const pending = rows.filter(t => !t.done);
+    let latest = null;
+    for (const t of rows) if (!latest || String(t.updatedAt) > latest) latest = t.updatedAt;
+    return {
+      total: rows.length,
+      pending: pending.length,
+      done: rows.length - pending.length,
+      dueToday: pending.filter(t => t.due === today).length,
+      updatedAt: latest
+    };
   }
 };
 
-const ADAPTERS = [IndexedDBAdapter];
-const active = IndexedDBAdapter;
+/* ---------- 服务端适配器 ---------- */
+
+const token = () => document.querySelector('meta[name="wb-token"]')?.content || '';
+
+/* 统一请求封装。错误信息优先取服务端返回的中文 error，否则给状态码——
+   「任务服务返回 500」比不上「任务标题不能为空」对用户有用。 */
+async function request(method, url, body) {
+  const headers = { 'x-wb-token': token() };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch(url, {
+    method, headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store'
+  });
+  if (!r.ok) {
+    let msg = `任务服务返回 ${r.status}`;
+    try { const j = await r.json(); if (j && j.error) msg = j.error; } catch { /* 非 JSON 就用状态码 */ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+const tasksUrl = q => '/api/data/tasks/tasks' + (q || '');
+
+const ServerAdapter = {
+  name: 'server',
+
+  /* 首次接管：服务端集合为空而浏览器里有旧任务时，把它们整批搬上去。
+     这一步只做一次（服务端非空就跳过），重复打开不会覆盖。读旧库失败按「没有旧数据」处理，
+     不能让一个坏掉的 IndexedDB 挡住整个任务模块。 */
+  async init() {
+    const r = await request('GET', tasksUrl('?countOnly=1'));
+    if (r.total === 0) {
+      let legacy = [];
+      try { legacy = await readAll(); } catch { legacy = []; }
+      const rows = legacy.map(normalizeTask).filter(t => t.id && t.title);
+      if (rows.length) {
+        await request('POST', '/api/data/migration/import', {
+          module: 'tasks', collection: 'tasks', records: rows, batchIndex: 0, totalBatches: 1
+        });
+      }
+    }
+    return true;
+  },
+
+  async listTasks() {
+    const r = await request('GET', tasksUrl('?limit=1000'));
+    return sortTasks(r.items || []);
+  },
+
+  async getTask(id) {
+    const r = await request('GET', tasksUrl('?ids=' + encodeURIComponent(id)));
+    return (r.items && r.items[0]) || null;
+  },
+
+  async saveTask(task) {
+    const rec = normalizeTask(task);
+    if (!rec.id) throw new Error('任务缺少 id');
+    if (!rec.title) throw new Error('任务标题不能为空');
+    const r = await request('PUT', tasksUrl('/' + encodeURIComponent(rec.id)), rec);
+    return r.item || rec;
+  },
+
+  async deleteTask(id) {
+    await request('DELETE', tasksUrl('/' + encodeURIComponent(id)));
+    return true;
+  },
+
+  /* 用备份整体替换：走迁移导入的「替换语义」，一批覆盖整个集合。
+     不能循环 delete 再逐条 put——中途失败会留下半套数据。 */
+  async replaceAll(tasks) {
+    const list = (Array.isArray(tasks) ? tasks : []).map(normalizeTask).filter(t => t.id && t.title);
+    await request('POST', '/api/data/migration/import', {
+      module: 'tasks', collection: 'tasks', records: list, batchIndex: 0, totalBatches: 1
+    });
+    return list.length;
+  },
+
+  async info() {
+    const total = (await request('GET', tasksUrl('?countOnly=1'))).total;
+    const pending = (await request('GET', tasksUrl('?countOnly=1&filter=done:false'))).total;
+    return {
+      adapter: 'server',
+      label: '本地服务数据目录',
+      count: total,
+      pending,
+      done: total - pending,
+      bytes: 0,
+      location: 'data/tasks/tasks.json（由本地服务托管）'
+    };
+  },
+
+  /* 首页汇总：全部走服务端 count，不把整表拉下来。
+     updatedAt 返回 null 而不是扫全表求最大值——首页会隐藏时间行，
+     这比为了一个「最近更新」把几千条任务传到浏览器划算。 */
+  async summaryCounts() {
+    const today = todayStr();
+    const [total, pending, dueToday] = await Promise.all([
+      request('GET', tasksUrl('?countOnly=1')),
+      request('GET', tasksUrl('?countOnly=1&filter=done:false')),
+      request('GET', tasksUrl('?countOnly=1&filter=done:false,due:' + encodeURIComponent(today)))
+    ]);
+    return {
+      total: total.total,
+      pending: pending.total,
+      done: total.total - pending.total,
+      dueToday: dueToday.total,
+      updatedAt: null
+    };
+  }
+};
+
+/* ---------- 适配器选择 ---------- */
+
+let activePromise = null;
+
+/* 只判定一次并缓存：每次调用都去探测服务端会让 UI 每个动作都多一次往返。
+   探针页强制走 IndexedDB——探针要测服务端路径时自己显式调用
+   （见 tools/probes/_probe79.js），否则一个探针写的任务会污染下一个探针。 */
+function pickAdapter() {
+  if (activePromise) return activePromise;
+  activePromise = (async () => {
+    if (isProbePage() || isIdbMode()) return IndexedDBAdapter;
+    try {
+      await ServerAdapter.init();
+      setDataMode('server');
+      return ServerAdapter;
+    } catch (e) {
+      console.warn('任务服务不可用，回退到浏览器本地库：', e && e.message || e);
+      return IndexedDBAdapter;
+    }
+  })();
+  return activePromise;
+}
 
 export const taskStore = {
   TASK_PRIORITIES,
   todayStr,
   normalizeTask,
 
-  async init() { return active.init(); },
-  async listTasks() { return active.listTasks(); },
-  async getTask(id) { return active.getTask(id); },
-  async saveTask(task) { return active.saveTask(task); },
-  async deleteTask(id) { return active.deleteTask(id); },
-  async replaceAll(tasks) { return active.replaceAll(tasks); },
-  async info() { return active.info(); }
+  async init() { return (await pickAdapter()).init(); },
+  async listTasks() { return (await pickAdapter()).listTasks(); },
+  async getTask(id) { return (await pickAdapter()).getTask(id); },
+  async saveTask(task) { return (await pickAdapter()).saveTask(task); },
+  async deleteTask(id) { return (await pickAdapter()).deleteTask(id); },
+  async replaceAll(tasks) { return (await pickAdapter()).replaceAll(tasks); },
+  async info() { return (await pickAdapter()).info(); },
+  async summaryCounts() { return (await pickAdapter()).summaryCounts(); },
+  /* 给探针/诊断用：当前实际选中的适配器名。不参与业务逻辑。 */
+  async activeAdapter() { return (await pickAdapter()).name; }
 };

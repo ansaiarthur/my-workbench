@@ -205,18 +205,23 @@ function readRawBody(req, max = MAX_RAW_BODY) {
 
 /* ---------- 各接口实现 ---------- */
 
-async function getManifest(res, ctx) {
-  const m = await dataStore.readJson(ctx.dataDir, 'manifest.json', null);
+/* 各集合的记录数。manifest 与 migration/verify 共用。
+   注意这是「逐集合读文件数长度」——JSON 没有索引，是 C1 的已知例外，
+   数据变大后要加 counts 缓存或 index 文件（已记在 DATA-MIGRATION Stage 1）。 */
+async function collectCounts(dataDir) {
   const counts = {};
   for (const [mod, set] of Object.entries(COLLECTIONS)) {
     counts[mod] = {};
     for (const col of set) {
-      /* 计数要把集合读出来数长度——JSON 文件没有索引。
-         这是 C1「summary 不得读全表」的已知例外：Stage 1 先用正确性换性能，
-         等集合真的变大再按模块加 counts 缓存或 index 文件（已在 DATA-MIGRATION 记录）。 */
-      counts[mod][col] = (await readCollection(ctx.dataDir, mod, col)).length;
+      counts[mod][col] = (await readCollection(dataDir, mod, col)).length;
     }
   }
+  return counts;
+}
+
+async function getManifest(res, ctx) {
+  const m = await dataStore.readJson(ctx.dataDir, 'manifest.json', null);
+  const counts = await collectCounts(ctx.dataDir);
   ctx.send(res, 200, { ...(m || {}), counts });
 }
 
@@ -246,6 +251,7 @@ async function handleCollection(req, res, parts, ctx, query) {
     const rows = await readCollection(ctx.dataDir, module, collection);
     const ids = query.get('ids');
     const since = query.get('since');
+    const filter = query.get('filter');
     let filtered = rows;
     if (ids) {
       const want = new Set(ids.split(',').map(s => s.trim()).filter(Boolean));
@@ -257,6 +263,24 @@ async function handleCollection(req, res, parts, ctx, query) {
         return t && t >= since;
       });
     }
+    /* filter=done:false,due:2026-12-08 —— 多条件是 AND。
+       只支持「字段等于字面量」，够首页汇总用（待办数 / 今天到期数）；
+       复杂查询应当由模块自己在服务端加专用接口，不要把这里做成半个查询语言。 */
+    if (filter) {
+      const conds = filter.split(',').map(s => s.trim()).filter(Boolean).map(s => {
+        const i = s.indexOf(':');
+        if (i <= 0) throw new HttpError(400, `filter 格式应为 字段:值 —— ${s}`);
+        return [s.slice(0, i), s.slice(i + 1)];
+      });
+      filtered = filtered.filter(r => conds.every(([k, v]) => {
+        if (!r) return false;
+        const actual = r[k];
+        if (typeof actual === 'boolean' || typeof actual === 'number') return String(actual) === v;
+        return String(actual == null ? '' : actual) === v;
+      }));
+    }
+    /* countOnly=1 只回总数：首页只要一个数字，没必要把整表序列化给前端 */
+    if (query.get('countOnly') === '1') return ctx.send(res, 200, { total: filtered.length });
     const { offset, limit } = parseOffsetLimit(query);
     return ctx.send(res, 200, {
       items: filtered.slice(offset, offset + limit),
@@ -348,6 +372,81 @@ async function handleFonts(req, res, parts, ctx) {
     return ctx.send(res, 200, { ok: true, path: rel, size: r.size });
   }
   throw new HttpError(405, '字体接口只支持 GET / PUT');
+}
+
+/* ---------- 迁移导入 ---------- */
+
+/* 分批导入的暂存区：key = module/collection。
+   为什么暂存在服务端内存：外部方案要求「收到最后一批时才原子覆盖」——
+   中途失败时目标文件必须保持原样。分批先攒、最后一次性写，正好满足这个语义。
+   进程重启会丢暂存区，迁移可以从 batchIndex=0 重来（幂等，见下）。 */
+const MIGRATION_BUFFERS = new Map();
+
+async function logMigration(dataDir, module, collection, count, durationMs) {
+  const man = (await dataStore.readJson(dataDir, 'manifest.json', {})) || {};
+  const at = new Date().toISOString();
+  man.migrations = Array.isArray(man.migrations) ? man.migrations : [];
+  man.migrations.push({ at, module, collection, count, durationMs });
+  /* lastMigration 是「最近一次完成的迁移」，Stage 6 完成后设置页要读它显示「可释放旧数据」 */
+  man.lastMigration = { at, module, collection, count };
+  await dataStore.atomicWrite(dataDir, 'manifest.json', man);
+}
+
+async function handleMigrationImport(req, res, ctx) {
+  if (req.method !== 'POST') throw new HttpError(405, '迁移导入只支持 POST');
+  const body = await ctx.readBody(req);
+  const module = String(body && body.module || '');
+  const collection = String(body && body.collection || '');
+  if (!COLLECTIONS[module] || !COLLECTIONS[module].has(collection)) {
+    throw new HttpError(400, `未知的数据集合：${module}/${collection}`);
+  }
+  if (!Array.isArray(body.records)) throw new HttpError(400, 'records 必须是数组');
+  const totalBatches = Number(body.totalBatches);
+  const batchIndex = Number(body.batchIndex);
+  if (!Number.isInteger(totalBatches) || totalBatches < 1 || totalBatches > 10000) {
+    throw new HttpError(400, 'totalBatches 必须是 1–10000 的整数');
+  }
+  if (!Number.isInteger(batchIndex) || batchIndex < 0 || batchIndex >= totalBatches) {
+    throw new HttpError(400, 'batchIndex 必须是 0 到 totalBatches-1 的整数');
+  }
+  if (body.records.length > 5000) throw new HttpError(413, '单批最多 5000 条，请减小批次');
+
+  const key = `${module}/${collection}`;
+  /* batchIndex=0 表示「从头开始」：直接重置暂存区，使重复执行安全（幂等）。 */
+  if (batchIndex === 0) MIGRATION_BUFFERS.set(key, { total: totalBatches, batches: new Map(), startedAt: Date.now() });
+  const st = MIGRATION_BUFFERS.get(key);
+  if (!st) throw new HttpError(409, '缺少起始批次，请从 batchIndex=0 重新导入');
+  if (st.total !== totalBatches) {
+    throw new HttpError(409, `totalBatches 与本次迁移不一致（已收到 ${st.total}），请从 batchIndex=0 重试`);
+  }
+  st.batches.set(batchIndex, body.records);
+  if (st.batches.size < totalBatches) {
+    return ctx.send(res, 200, { ok: true, done: false, received: st.batches.size, total: totalBatches });
+  }
+
+  /* 最后一批：按顺序拼接。不能依赖 Map 的插入顺序——批次可能并发到达。 */
+  const all = [];
+  for (let i = 0; i < totalBatches; i++) {
+    const part = st.batches.get(i);
+    if (!part) throw new HttpError(409, `缺少第 ${i} 批，请从 batchIndex=0 重新导入`);
+    all.push(...part);
+  }
+  for (let i = 0; i < all.length; i++) {
+    const r = all[i];
+    if (!r || typeof r !== 'object' || Array.isArray(r)) throw new HttpError(400, `第 ${i} 条记录不是对象`);
+    if (typeof r.id !== 'string' || !r.id) throw new HttpError(400, `第 ${i} 条记录缺少字符串 id`);
+  }
+  const t0 = Date.now();
+  await writeCollection(ctx.dataDir, module, collection, all);
+  MIGRATION_BUFFERS.delete(key);
+  await logMigration(ctx.dataDir, module, collection, all.length, Date.now() - t0);
+  return ctx.send(res, 200, { ok: true, done: true, count: all.length });
+}
+
+async function handleMigrationVerify(req, res, ctx) {
+  if (req.method !== 'POST' && req.method !== 'GET') throw new HttpError(405, '迁移校验只支持 GET / POST');
+  const counts = await collectCounts(ctx.dataDir);
+  return ctx.send(res, 200, { ok: true, counts });
 }
 
 /* ---------- 备份 / 恢复 ---------- */
@@ -463,6 +562,11 @@ async function handle(req, res, pathname, ctx) {
   if (head === 'backup') {
     await handleBackup(req, res, ctx);
     return true;
+  }
+  if (head === 'migration') {
+    if (parts[1] === 'import') { await handleMigrationImport(req, res, ctx); return true; }
+    if (parts[1] === 'verify') { await handleMigrationVerify(req, res, ctx); return true; }
+    throw new HttpError(404, `未知的迁移接口：${parts[1] || ''}`);
   }
   if (head === 'restore') {
     await handleRestore(req, res, ctx);
