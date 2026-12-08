@@ -257,5 +257,37 @@ JSON 接口继续用 8MB `readBody`，二进制走流式不经过它。
 
 ---
 
+## 11. 2026-12-08 18:52 收尾两件遗留项
+
+### 1. `_probe19` 已修复（是探针过时，不是功能回归）
+
+第 10 节提到的 `_probe19` 报错，根因查清了：**三栏布局（`_probe35`）后左栏结构变了**——
+现在是「常驻图标条 `#leftRail`（`data-act="rail"`）+ 滑出面板」，面板内部才用 `data-act="tab"`。
+探针仍按旧结构点 `#leftPane [data-act="tab"][data-tab="search"]`，永远点不到，
+于是 `#searchInput` 为 null，在 `inp.value = '阅读'` 处抛 `Cannot set properties of null`。
+
+**注意**：之前看到的报错位置容易误导——错误发生在「书内搜索」这步，不是后面的「全库搜索弹窗」。
+两者都用 `g.value` / `inp.value` 这种写法，空引用信息一模一样。
+
+修复后 `_probe19` 全链路通过：
+`searchTab=true | uiResults=10 marks=10 第 1/2 页 | page2=第 2/2 页 | jump=0.636->0.091 | globalRows=18 title=true | rows=18 sameBookRow=true | globalJump frac=0.091 modalClosed=true`
+
+**教训**：`SELF-TEST.md` 里标 ✅ 的探针，若某次大改（如三栏布局）没同步更新选择器，会静默失效——
+探针本身不报「我找错了元素」，只会因为后续空引用看起来像功能 bug。
+以后 UI 结构大改要顺手 grep 一遍探针里的选择器。
+
+### 2. 8761 旧服务已重启
+
+原进程 PID 35920 启动于 **2026-12-06 14:44**，跑的是改动前的 `server.js`。
+静态资源每次请求读盘所以前端是新的，但服务端逻辑（含令牌生成、路由、`startServer`）都是旧的。
+
+已停止并用当前代码重启：新进程 PID 32980，`/api/ping` → `200 {"app":"my-workbench","version":1}`，
+启动日志显示数据目录已初始化（`data/`，`dataVersion 1`）。
+
+> 重启后令牌会重新生成，**之前开着的标签页需要刷新**才能继续调 `/api/*`（否则 401）。
+
+---
+
 **一句话**：main 在 P3 基线上新增了「迁移 Stage 0 底座」（`server.js` 导出化 + `dataStore.js` + `data/` 骨架）
-与「C3 缓存 LRU 化」，147 条新单测 + 87 条探针断言全绿，`_probe19` 的报错经基线对比确认是既有问题。
+与「C3 缓存 LRU 化」，147 条新单测 + 87 条探针断言全绿；`_probe19` 确认是探针选择器过时并已修复；
+8761 旧服务已用新代码重启。下一步 Stage 1（服务端数据层）。

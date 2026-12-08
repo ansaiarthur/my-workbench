@@ -1,4 +1,4 @@
-﻿/* 探针 19：书内/全库搜索 UI 链路（用构造 chunks 避开「同会话 makeBook 后再 open 必挂」）
+/* 探针 19：书内/全库搜索 UI 链路（用构造 chunks 避开「同会话 makeBook 后再 open 必挂」）
    真实索引正确性由探针 18 的直连 search() 验证。 */
 import { mount } from '../../assets/js/views/library/index.js';
 import { state, data } from '../../assets/js/views/library/state.js';
@@ -43,11 +43,16 @@ try {
   const direct = await search('阅读', 'book', rec.id);
   log('direct=' + direct.length + ' scope=' + state.searchScope + ' bid=' + (state.bookId === rec.id));
 
-  /* 书内搜索 UI */
-  document.querySelector('#leftPane [data-act="tab"][data-tab="search"]')?.click();
+  /* 书内搜索 UI
+     三栏布局后左栏是「常驻图标条 + 滑出面板」：图标用 data-act="rail"，
+     面板里的 Tab 才是 data-act="tab"。这个探针原先按旧结构点 [data-act="tab"]，
+     三栏改版（_probe35）后就一直找不到元素，属于探针未跟上、不是功能回归。 */
+  document.querySelector('#leftRail [data-act="rail"][data-tab="search"]')?.click();
   await wait(900);
   const inp = document.getElementById('searchInput');
   log('searchTab=' + !!inp);
+  /* 明确报出「面板没开」而不是让下面的 inp.value 抛一个看不出所以然的空引用错误 */
+  if (!inp) throw new Error('左栏搜索面板未打开：找不到 #searchInput');
   inp.value = '阅读';
   inp.dispatchEvent(new Event('input', { bubbles: true }));
   for (let i = 0; i < 8; i++) { await wait(1000); log('poll' + i + '=' + (state.searchResults || []).length); if ((state.searchResults || []).length) break; }
