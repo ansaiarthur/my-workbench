@@ -4,6 +4,7 @@
    注：AI 提问不再从书里检索（直接交给模型），所以没有向量化与 RAG 召回。 */
 import { makeBook } from '../../foliate/view.js';
 import { storage } from '../../lib/storage.js';
+import { createLruCache } from '../../lib/lruCache.js';
 
 function tokens(text) {
   const s = String(text).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -46,8 +47,11 @@ function sliceText(text, size) {
 }
 
 /* 返回每本书的章节切片；同时统计全书字数 */
-/* 大书搜索优化：chunks 与 token 集合都缓存，避免每次搜索都读 IDB、重建 Set */
-const chunkCache = new Map();          // bookId -> chunks[]
+/* 大书搜索优化：chunks 与 token 集合都缓存，避免每次搜索都读 IDB、重建 Set。
+   缓存上限 20 本书，直接采用性能契约 C3 的示例口径（「全库索引只保留最近 20 本书的
+   chunks」）。整本书的 chunks 数组是本模块最重的一份内存，超过 20 本后淘汰最久没搜
+   的那本，下次搜到时重读一次 IDB 即可——比「用多久就常驻多少本」划算得多。 */
+const chunkCache = createLruCache(20);  // bookId -> chunks[]
 const tokenSets = new WeakMap();       // chunk -> Set(tokens)
 const lowerText = new WeakMap();       // chunk -> 小写正文
 const setOf = c => { let v = tokenSets.get(c); if (!v) { v = new Set(c.tokens || []); tokenSets.set(c, v); } return v; };

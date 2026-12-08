@@ -1,6 +1,7 @@
 /* 图书馆模块 · 共享状态与数据操作
    业务只用这里的函数与 storage 接口；主题同步器把语义色解析成具体值注入 iframe。 */
 import { storage } from '../../lib/storage.js';
+import { createLruCache } from '../../lib/lruCache.js';
 import { librarySettings as settings } from './settings.js';
 import { fontProvider } from '../../lib/fontProvider.js';
 import { cssVar, isDark, currentTheme } from '../../lib/theme.js';
@@ -117,8 +118,11 @@ export async function applyAppearance() {
 window.addEventListener('wb:theme', () => applyAppearance());
 
 /* ---------- 数据操作（业务不出现 indexedDB 字样） ---------- */
-/* 标注列表按书缓存：万级标注时避免重复读 IDB；写入/删除即失效 */
-const annCache = new Map();
+/* 标注列表按书缓存：万级标注时避免重复读 IDB；写入/删除即失效。
+   上限 20 本书，与 search.js 的 chunks 缓存同口径（性能契约 C3 的示例值）：
+   标注是内存里的对象引用而不是深拷贝，20 本书的数组常驻开销可控；被淘汰的书
+   下次打开时重读一次 IDB 即可，比「用多久就常驻多少本」划算。 */
+const annCache = createLruCache(20);
 window.addEventListener('wb:data-restored', () => annCache.clear());
 export const data = {
   books: () => storage.listBooks(),

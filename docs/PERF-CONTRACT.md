@@ -29,8 +29,8 @@
 | 便签墙分列 DP | n=400 时 **2.5ms**（单测阈值 `dt < 200`） | `views/notes/columns.test.mjs` `perf-400` |
 | 2000 章书解析 | 1.77MB / **4 秒**，主线程最大停顿 **105ms**（未用 Worker） | `_probe27`，SELF-TEST 性能表 |
 | 50MB 书 | **未实测** | 同上，明确标注未达标项 |
-| 全库搜索 | `chunkCache` 是 `Map`，**无上限**；`tokenSets`/`lowerText` 用 `WeakMap` 挂在 chunk 上 | `views/library/search.js` 50–63 |
-| 标注按书缓存 | `annCache` 是 `Map`，**无上限** | `views/library/state.js` 120–155 |
+| 全库搜索 | `chunkCache` 原为无上限 `Map`，2026-12-08 已换成 `createLruCache(20)`；`tokenSets`/`lowerText` 用 `WeakMap` 挂在 chunk 上（随 chunk 回收，无需上限） | `views/library/search.js`、`lib/lruCache.js` |
+| 标注按书缓存 | `annCache` 原为无上限 `Map`，2026-12-08 已换成 `createLruCache(20)` | `views/library/state.js`、`lib/lruCache.js` |
 | 首页汇总 | `summaryStats()` 用 `objectStore.count()`，**已经是 O(1)** | `lib/storage.js` `summaryStats` |
 | 任务 / 便签 | 全量 `listTasks()` / `listNotes()` 后内存排序筛选 | `views/tasks/data.js`、`views/notes/data.js` |
 | 历史流水 | `reviewLogs`、`studySessions`、回收站**只增不减** | 无归档代码 |
@@ -38,7 +38,7 @@
 
 这些在当前数据量下都不卡。契约的意义是：**在还便宜的时候把规则定下来，避免以后靠重构补课。**
 
-`【校准】` 两处已达标（首页汇总走 `count`），两处是现存违规（两个无上限 `Map`），一处完全空白（无任何性能埋点，M1 基线要从零搭）。
+`【校准】` 两处已达标（首页汇总走 `count`、两个缓存已 LRU 化），一处完全空白（无任何性能埋点，M1 基线要从零搭）。
 
 ---
 
@@ -66,12 +66,21 @@
 - 所有跨请求缓存声明容量上限与淘汰策略（LRU），例如全库索引只保留最近 20 本书的 chunks。
 - 每个模块给出常驻内存预算（见第 3 节），超出时先清缓存再考虑其他。
 
-> **现状违规点（2026-12-08 确认）**：
-> - `search.js` 的 `chunkCache`（`Map`，`bookId → chunks[]`）无上限，只靠 `wb:chunks-changed` / `wb:data-restored` 事件失效；
-> - `state.js` 的 `annCache`（`Map`，`bookId → annotations[]`）同上。
+> **现状（2026-12-08 更新：已修复）**：原有两个无上限 `Map` 已换成 `lib/lruCache.js` 的 `createLruCache(20)`：
+> - `search.js` 的 `chunkCache`（`bookId → chunks[]`）
+> - `state.js` 的 `annCache`（`bookId → annotations[]`）
 >
-> 两者都缺「容量上限 + LRU 淘汰」。这是 C3 最便宜的第一笔修复：给 `Map` 换成带上限的 LRU 即可，
-> 不改任何调用方签名。建议在迁移 Stage 5 之前先做掉，避免迁移期间两个缓存同时放大内存。
+> 失效语义一字未改（`wb:data-restored` 清空、`wb:chunks-changed` 按书删除、写/删标注即失效）。
+> 单测 `assets/js/lib/lruCache.test.mjs` 56 条；探针 `_probe52`（27 条）、`_probe77`（10 条）回归通过，
+> `_probe14` 与改动前输出逐字一致。
+>
+> **仍未纳入上限的缓存（截至 2026-12-08，属已知欠账，需单独评估）**：
+> - `lib/storage.js` 的 `cache`（写穿透 + 单记录读缓存）；
+> - `lib/noteStore.js` 的同款写缓存；
+> - `views/library/study/anchor.js` 的 `CHAR_CACHE`。
+>
+> 这三处**不能照搬 LRU**：`storage` 与 `noteStore` 的写缓存同时承担「刚写入但还没落盘，必须能立刻读到」
+> 的正确性职责，过早淘汰会读到旧数据。改它们要先想清楚「未落盘写入」怎么保活，不是换个容器就完事。
 
 ### C4 · 数据有生命周期
 - 完成任务、回收站、学习流水按年归档；统计读**按天聚合表**，不扫原始日志。
@@ -298,7 +307,7 @@ module.exports = { startServer };
 |---|---|---|
 | M0 契约生效 | 本文档进入 `docs/`，新模块评审对照第 4 节清单 | ✅ 本文档即交付物 |
 | M1 基线建立 | `SELF-TEST.md` 新增性能基线表，含当前所有指标 | ⬜ 表结构已建（见 SELF-TEST 第五节），数值待埋点后填 |
-| M2 数据迁移完成 | 见 [`docs/DATA-MIGRATION.md`](DATA-MIGRATION.md) 第 7 节验收标准 | ⬜ 未开始 |
+| M2 数据迁移完成 | 见 [`docs/DATA-MIGRATION.md`](DATA-MIGRATION.md) 第 7 节验收标准 | 🟡 **Stage 0 已完成**（2026-12-08）：`server.js` 导出化 + `dataStore.js` 数据底座 + `data/` 骨架 + 91 条用例 |
 | M3 桌面窗口可用 | Edge 安装为应用后，日常使用一周无障碍 | ⬜ 未开始 |
 | M4 薄壳可用（可选） | Electron 启动 → 自动起服务 → 加载页面；托盘、单实例正常 | ⬜ 有备份分支可参考 |
 
@@ -325,7 +334,7 @@ module.exports = { startServer };
 | 1 | 第 5 节引用 `npm run check`、`npm run selfcheck` | `package.json` 只有 `dev`/`start`/`server`，**无测试脚本** | 回归流程改为「语法检查 + `tools/cdp-run.js`」，M1 需新增零依赖 `tools/perf-baseline.js` |
 | 2 | 第 7 节说 `server.js` 「需要的最小改动」并给出 `require.main === module` 片段 | 现状是**启动即监听**（377 行 `createServer`、408 行 `listen`，无 `module.exports`） | 该片段是待做改动，已改写标注 |
 | 3 | 第 3 节预算表无现状列 | 9 项里 1 项已达标、1 项明确超、6 项未测、1 项无测量手段 | 已补现状列，避免把「已达标」当欠账重做 |
-| 4 | 第 2 节 C3 只说「缓存必须有上限」 | `chunkCache` 与 `annCache` 都是无上限 `Map`，**当前已违规** | 提升为迁移前置项 |
+| 4 | 第 2 节 C3 只说「缓存必须有上限」 | `chunkCache` 与 `annCache` 都是无上限 `Map`，**当时已违规**；2026-12-08 已 LRU 化（见 C3 现状） | 已提升为迁移前置项并完成 |
 | 5 | 第 7 节阶段 0 建议「开发期对 `assets/` 返回 `no-store`」 | **已实现**（`STATIC_HEADERS`） | 删除该建议，避免重复劳动 |
 | 6 | 第 7 节阶段 2 未提 token | `TOKEN` 每次启动随机生成 | 补「重启后必须刷新页面」的约束 |
 | 7 | 第 7 节阶段 2 未提备份分支已有 Electron 实现 | `backup/pre-rollback-20261208-1438` 有 `3831e49` 含 Electron 预览 | 补「参考但不整体 cherry-pick」 |
