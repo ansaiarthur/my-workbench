@@ -38,7 +38,7 @@
 | 14 | 未配置模型不崩溃、有引导态 | ✅ | 设置页与 AI 面板均有引导文案，测试连接提示「请先填写 Base URL 与模型名」 |
 | 15 | 业务代码无 `indexedDB`/`dexie`/`file://` | ✅ | `grep -rn` 仅 lib 实现内出现 |
 | 16 | 全文无 TTS 入口 | ✅ | 已删 `foliate/tts.js` 与 `initTTS` |
-| 17 | 深色主题下 iframe 内外同步 | ✅ | 探针 17 + 截图 `preview-theme-dark.png` |
+| 17 | 深色主题下 iframe 内外同步 | ✅ | 探针 17 + 截图 `screenshots/preview-theme-dark.png` |
 | 18 | 学习埋点与复习统计前置 | ✅ | `_probe76`：阅读计时写 `studySessions`、`reviewLogs` 读取聚合、统计页区块；`reviewStats.test.mjs` 19 条 |
 | 19 | 章节结束判定用章内进度 | ✅ | `chapterEnd.test.mjs` 14 条：跳章漏触发 / 短书误触发 / 去重 / `progressDone` / `dwellTime`；`_probe43` 28 项通过 |
 | 20 | 复习统计面板 | ✅ | `_probe77`：复习次数 / 正确率 / 平均耗时 / 卡片状态 / 近 14 天复习与学习柱状图 / 按书复习 |
@@ -143,6 +143,8 @@ node assets/js/views/tasks/taskStore.test.mjs  # 11 条：任务字段收口 / �
 ```
 
 ### 随手记截图
+
+> 历史 `preview-*.png` 已移到 `screenshots/`；新截图脚本按原有前缀输出到项目根后，请归档到 `screenshots/`（图片按既有规则不入库）。
 
 ```powershell
 node tools/cdp-notes4-shot.js "preview-notes4" "chenwu"       # 六态：墙 / 列表 / 标签筛选 / 拖拽中 / 回收弧 / 设置

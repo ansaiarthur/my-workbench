@@ -5,7 +5,7 @@
 
 > **写给下一个接手开发的 Agent。**
 > 本文件覆盖**本会话（2026-12-06 下午 → 傍晚 → 晚上）的改动**，不含项目更早的历史。
-> 项目全局背景请先读 `HANDOFF-20261206.md`；逐阶段技术契约见 `docs/STAGE5-CONTRACT.md` 与 `docs/STAGE6-CONTRACT.md`。
+> 项目全局背景请先读 `docs/HANDOFF-20261206.md`；逐阶段技术契约见 `docs/STAGE5-CONTRACT.md` 与 `docs/STAGE6-CONTRACT.md`。
 >
 > | 项 | 值 |
 > |---|---|
