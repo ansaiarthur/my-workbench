@@ -15,6 +15,7 @@
 import { createSettingsStore } from './settingsStore.js';
 import { librarySettings, LIBRARY_SETTINGS_KEY } from '../views/library/settings.js';
 import { notesSettings, NOTES_SETTINGS_KEY } from '../views/notes/settings.js';
+import { tasksSettings, TASKS_SETTINGS_KEY } from '../views/tasks/settings.js';
 
 export const SHELL_SETTINGS_KEY = 'mw.shell';
 export const SHELL_SETTINGS_DEFAULTS = {
@@ -106,4 +107,14 @@ export const settings = {
   }
 };
 
-export { librarySettings, notesSettings };
+export { librarySettings, notesSettings, tasksSettings };
+
+/* 设置作用域清单：数据迁移后每个 scope 对应服务端 data/settings/<scope>.json。
+   放在这里而不是各模块自己声明——settingsSync 要按同一份清单做写透与回填，
+   两份清单迟早会漂移。新增模块时在这里加一行即可。 */
+export const SETTINGS_SCOPES = [
+  { scope: 'shell', key: SHELL_SETTINGS_KEY, store: shellSettings },
+  { scope: 'library', key: LIBRARY_SETTINGS_KEY, store: librarySettings },
+  { scope: 'notes', key: NOTES_SETTINGS_KEY, store: notesSettings },
+  { scope: 'tasks', key: TASKS_SETTINGS_KEY, store: tasksSettings }
+];

@@ -280,8 +280,8 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 |---|---|---|
 | Stage 0 | 启动入口导出化 + 数据底座 + `data/` 骨架 + 安全边界 | ✅ **2026-12-08 完成** |
 | Stage 1 | 服务端数据层（`/api/data/*` 接口） | ✅ **2026-12-08 完成**（`dataApi.js` + `zipStore.js`，132 条用例） |
-| Stage 2 | 切换设置（启动预载） | ⬜ 下一步 |
-| Stage 3 | 任务管理 | ⬜ |
+| Stage 2 | 切换设置（localStorage 缓存 + 服务端写透） | ✅ **2026-12-08 完成**（`settingsSync.js`，`_probe78` 15 条） |
+| Stage 3 | 任务管理 | ⬜ 下一步 |
 | Stage 4 | 随手记 | ⬜ |
 | Stage 5 | 图书馆元数据与小集合 | ⬜ |
 | Stage 6 | 书籍文件 / 封面 / 全文索引 | ⬜ |
@@ -355,13 +355,50 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 5. **同源校验从「只挡 POST」扩到「挡所有非 GET/HEAD」**（`server.js`）。原来 PUT/DELETE 能绕过
    同源检查；令牌仍是主防线，这一层是纵深防御。这是本次顺带的安全加固，原有 POST 行为不变。
 
-### Stage 2：切换设置（接口最小，但调用点散布）
+### Stage 2：切换设置 ✅ 已完成（2026-12-08）
 
-- `createSettingsStore` 改走 `/api/data/settings/*`，采用 **3.6 的方案 A（启动预载）**。
-- `runSettingsMigration()` 从页面顶层移到服务端启动时执行。
+- ~~`createSettingsStore` 改走 `/api/data/settings/*`，采用 **3.6 的方案 A（启动预载）**。~~
+- ~~`runSettingsMigration()` 从页面顶层移到服务端启动时执行。~~
 - 首次启动：若 `data/settings/*.json` 不存在而 localStorage 有值，复制一份到服务端，然后写 `mw.data.mode=server`。
 - 验证：改主题/排版/列数，刷新后保持；删掉 localStorage 后刷新，设置仍从服务端读回；**首屏不闪主题**。
 - 回滚：把 `mw.data.mode` 改回 `idb`。
+
+**实际做法（与上面的方案 A 不同，理由如下）**：
+
+计划里的「启动预载 + `get()` 保持同步」要求把设置整体读进内存再渲染。但这个项目里
+`createSettingsStore` 是**纯同步**的 localStorage 封装，19 处调用点、其中 `theme.js` 在首屏渲染前就要值；
+真要预载就得让 `get()` 在数据到位前返回默认值 → **必然闪一下主题**，与验收标准直接冲突。
+
+所以改成「**localStorage 同步缓存 + 服务端写透 + 冷启动回填**」：
+
+| 场景 | 行为 |
+|---|---|
+| 本地有值 | 以本地为准，不覆盖（它就是这个浏览器最近一次写入的结果） |
+| 本地为空（换浏览器 / 清过缓存） | 从 `GET /api/data/settings/<scope>` 回填到 localStorage |
+| 本地每次变化 | 防抖 200ms `PUT` 到服务端；`pagehide`/`beforeunload` 用 `keepalive` 补一次 |
+| `mw.data.mode === 'idb'` | 完全不连服务端（回滚） |
+| 服务端不可达 | 静默降级为纯 localStorage，控制台 warn 一次，界面照常可用 |
+
+**首屏不闪主题**由服务端解决：`server.js` 在返回 `index.html` 时读一次
+`data/settings/shell.json`，把 `theme` 注入 `<html data-theme="...">`。
+只注入主题这一个字段，不碰 AI Key 等敏感配置——HTML 里不该出现密钥。
+
+**为什么不是「服务端永远赢」**：多标签页时 A 标签改了主题，B 标签还拿着旧值，
+回填会把 B 的界面改掉；探针之间也会互相污染。单用户单机场景下「本地即最新」更符合直觉，
+且写透已经保证服务端有备份，换浏览器不会丢。
+
+新增文件 `assets/js/lib/settingsSync.js`；`SETTINGS_SCOPES` 清单放在 `lib/settings.js`，
+避免「设置作用域」在两处各维护一份迟早漂移。`app.js` 启动改为 `await boot()`，
+先 `hydrateSettings()` 再 `initTheme()`。
+
+**探针页不参与设置同步**（`location.pathname.includes('/tools/probes/')` 时跳过）：
+否则一个探针写入的主题/布局会污染下一个探针的基线，整套回归就不再可重复。
+需要测同步的探针（`_probe78`）自己调 `hydrateSettings()` / `installSettingsSync()`。
+
+**验收结果**（`_probe78`，15 条断言全绿）：首次接管上传、换浏览器回填、本地优先、
+写透防抖、`idb` 回滚不写服务端、首页注入 `data-theme` 全部通过。
+另用真实首页（非探针页）验证过：`mw.data.mode` 变 `server`、导航渲染 4 个模块、
+调 `shellSettings.save()` 后 `data/settings/shell.json` 立即出现对应内容。
 
 ### Stage 3：任务管理
 

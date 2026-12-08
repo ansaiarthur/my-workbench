@@ -4,6 +4,7 @@
    API Key 由页面随请求带来，只存在浏览器本机，不写进服务端日志。 */
 const http = require('http');
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const dataStore = require('./dataStore.js');
@@ -363,7 +364,24 @@ async function handleTest(req, res, body) {
 }
 
 /* ---------- 静态资源 ---------- */
-function serveStatic(res, rel) {
+
+/* 首屏主题：从 data/settings/shell.json 读出来，注入到 <html data-theme="...">。
+   为什么必须在服务端注入：主题若等前端 JS 加载后再切换，页面会先按模板里的默认主题
+   渲染一帧再跳变（深色用户看到明显闪白）。设置本身仍由前端 localStorage 同步读写，
+   这里只取一个主题字符串，不碰其它字段——别把 API Key 之类注入进 HTML。 */
+async function readBootTheme() {
+  try {
+    const txt = await fsp.readFile(path.join(DATA_DIR, 'settings', 'shell.json'), 'utf8');
+    const obj = JSON.parse(txt.charCodeAt(0) === 0xFEFF ? txt.slice(1) : txt);
+    const t = obj && obj.theme;
+    return typeof t === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/i.test(t) ? t : '';
+  } catch {
+    /* 文件不存在 / JSON 损坏 / 字段缺失都走这里：保持模板里的默认主题即可 */
+    return '';
+  }
+}
+
+async function serveStatic(res, rel) {
   const file = path.join(ROOT, rel);
   const r = path.relative(ROOT, file);
   if (r.startsWith('..') || path.isAbsolute(r)) return res.writeHead(403).end('forbidden');
@@ -371,17 +389,22 @@ function serveStatic(res, rel) {
   if (segs.some(s => s.startsWith('.'))) return res.writeHead(404).end('404');
   const ok = segs.length === 1 ? ALLOW_FILES.has(segs[0]) : ALLOW_DIRS.has(segs[0]);
   if (!ok) return res.writeHead(404).end('404');
-  fs.readFile(file, (err, buf) => {
-    if (err) return res.writeHead(404).end('404');
-    if (rel === 'index.html') {
-      const html = buf.toString('utf8').replace('</head>',
-        `<meta name="wb-token" content="${TOKEN}">\n</head>`);
-      res.writeHead(200, { ...STATIC_HEADERS, 'Content-Type': MIME['.html'], 'Content-Length': Buffer.byteLength(html) });
-      return res.end(html);
-    }
-    res.writeHead(200, { ...STATIC_HEADERS, 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': buf.length });
-    res.end(buf);
-  });
+  let buf;
+  try {
+    buf = await fsp.readFile(file);
+  } catch {
+    return res.writeHead(404).end('404');
+  }
+  if (rel === 'index.html') {
+    let html = buf.toString('utf8').replace('</head>',
+      `<meta name="wb-token" content="${TOKEN}">\n</head>`);
+    const theme = await readBootTheme();
+    if (theme) html = html.replace(/data-theme="[^"]*"/, `data-theme="${theme}"`);
+    res.writeHead(200, { ...STATIC_HEADERS, 'Content-Type': MIME['.html'], 'Content-Length': Buffer.byteLength(html) });
+    return res.end(html);
+  }
+  res.writeHead(200, { ...STATIC_HEADERS, 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': buf.length });
+  res.end(buf);
 }
 
 /* 请求分发：抽成函数是为了让 startServer 能反复构造（测试里可能起多个实例），
@@ -434,7 +457,8 @@ function createRequestHandler() {
     if (u === '/api/ping') return send(res, 200, { app: 'my-workbench', version: 1 });
     if (u === '/api/' || u.startsWith('/api/')) return send(res, 404, { error: '接口不存在' });
     const rel = decodeURIComponent(u === '/' ? '/index.html' : u).replace(/^\/+/, '');
-    serveStatic(res, rel);
+    /* serveStatic 现在是异步的（要为首页读一次主题）；兜住异常，避免未处理的 rejection 把进程带崩 */
+    await serveStatic(res, rel);
   };
 }
 

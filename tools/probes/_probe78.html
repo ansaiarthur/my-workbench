@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- 探针 78：设置迁移到服务端（Stage 2）
+     不加载 app.js：本探针直接调 hydrateSettings / settingsSync，避免 app 启动流程
+     把探针自己要观察的状态提前改掉。 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/shell.css">
+</head>
+<body>
+<div class="app">
+  <main class="main">
+    <div class="view" id="view"></div>
+  </main>
+</div>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="out">start</div>
+<script type="module" src="_probe78.js"></script>
+</body>
+</html>

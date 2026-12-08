@@ -349,6 +349,72 @@ JSON 接口继续用 8MB `readBody`，二进制走流式不经过它。
 
 ---
 
-**一句话**：main 在 P3 基线上完成了迁移 Stage 0（`server.js` 导出化 + `dataStore.js` + `data/` 骨架）、
-Stage 1（`dataApi.js` 全部 `/api/data/*` + `zipStore.js` 备份打包）与 C3 缓存 LRU 化；
-487 条单测 + 87 条探针断言全绿，`_probe19` 选择器已修，8761 已跑最终代码。下一步 Stage 2（设置切换）。
+## 13. 2026-12-08 19:45 数据迁移 Stage 2 完成（设置服务端化）
+
+### 方案与原计划的偏差（重要）
+
+原计划是「启动预载：`createSettingsStore` 改走接口、`get()` 保持同步」。
+**实际做不到**：`get()` 要同步返回，而 HTTP 是异步的；预载没完成前只能返回默认值，
+`theme.js` 又在首屏渲染前就取值 → **必然闪一下主题**，与验收标准冲突。
+改 19 处调用点为异步改动面太大，且首屏仍难保证。
+
+**最终方案：localStorage 同步缓存 + 服务端写透 + 冷启动回填。**
+
+| 场景 | 行为 |
+|---|---|
+| 本地有值 | 以本地为准，不覆盖 |
+| 本地为空（换浏览器/清缓存） | 从服务端 `GET /api/data/settings/<scope>` 回填 |
+| 本地变化 | 防抖 200ms `PUT`；`pagehide`/`beforeunload` 用 `keepalive` 补发 |
+| `mw.data.mode='idb'` | 完全不连服务端（回滚） |
+| 服务端不可达 | 静默降级为纯 localStorage，warn 一次 |
+
+**首屏不闪主题**改为服务端解决：`server.js` 返回 `index.html` 时读
+`data/settings/shell.json`，把 `theme` 注入 `<html data-theme="...">`。
+**只注入主题**，不注入 AI Key 等敏感字段。
+
+### 改动清单
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `assets/js/lib/settingsSync.js` | 新建 | `hydrateSettings()` / `installSettingsSync()` / `settingsMode()` |
+| `assets/js/lib/settings.js` | 改 | 导出 `SETTINGS_SCOPES`（含 tasks），作为 scope 唯一清单 |
+| `assets/js/app.js` | 改 | 改为 `await boot()`：先 hydrate 再 `initTheme()`；探针页跳过同步 |
+| `server.js` | 改 | `serveStatic` 改异步；首页注入 `data-theme`（`readBootTheme()`） |
+| `tools/probes/_probe78.html` / `.js` | 新建 | Stage 2 回归探针，15 条断言，自带服务端设置快照与恢复 |
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `_probe78` | ✅ 15 / 15 |
+| `_probe69`（设置分层与旧迁移） | ✅ 33 / 33（未受影响） |
+| `_probe72`（外观 / 15 主题） | ✅ 15 / 15 |
+| `_probe68` / `_probe71` | ✅ 19 / 16 |
+| 真实首页（非探针）启动 | ✅ `mw.data.mode` 变 `server`、导航 4 个模块、无 JS 报错 |
+| 真实首页调 `shellSettings.save()` | ✅ `data/settings/shell.json` 立即出现对应内容（写透生效） |
+
+### 几个刻意的决定
+
+1. **探针页不参与设置同步**（`location.pathname.includes('/tools/probes/')` 时跳过）。
+   否则一个探针写入的主题/布局会污染下一个探针的基线，整套回归不可重复。
+   需要测同步的探针自己调 `hydrateSettings()`（`_probe78` 就是这么做的）。
+   这是测试隔离，不是业务逻辑——真要在浏览器里调试同步，把 URL 换成正式入口即可。
+2. **不做「服务端永远赢」**：多标签页会互相打架，且探针之间会污染。
+   单用户单机下「本地即最新」+ 写透更稳。
+3. **`_probe78` 会改服务端设置**，所以开头快照全部 scope、结尾原样恢复。
+   跑完请确认 `data/settings/` 里没有 `{"theme":"moye"}` 之类残留（测试中途值）。
+4. **`runSettingsMigration()` 仍留在页面顶层**：它拆的是浏览器 localStorage 里的旧 key，
+   与服务端无关；server 模式下它只是把旧 key 拆成本地 key，随后由写透上传。原计划说「移到服务端」是概念错位。
+
+### 下一步：Stage 3（任务管理）
+
+`views/tasks/taskStore.js` 改走 `/api/data/tasks/tasks`；`data.summary()` 用服务端 `count`。
+注意 Stage 1 的 `manifest.counts` 是逐集合读文件数长度，任务量变大后要优化。
+迁移：读 `my-workbench-tasks` → 通过 `/api/data/migration/import`（该接口尚未实现，属 Stage 5–6，
+但任务管理只有一个集合，可以先用手写的批量 PUT 循环替代，或提前把 `migration/import` 做出来）。
+
+---
+
+**一句话**：main 在 P3 基线上完成了迁移 Stage 0–2——`server.js` 导出化、`dataStore.js` 数据底座、
+`dataApi.js` 全部 `/api/data/*`、`zipStore.js` 备份打包、`settingsSync.js` 设置服务端化（localStorage 缓存 + 写透 + 首屏主题注入）；
+487 条单测 + 102 条探针断言全绿，8761 已跑最终代码。下一步 Stage 3（任务管理）。

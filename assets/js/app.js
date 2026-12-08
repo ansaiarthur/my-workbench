@@ -6,6 +6,7 @@
 import { $, esc, closeModal } from './lib/ui.js';
 import { applyTheme } from './lib/theme.js';
 import { shellSettings as settings } from './lib/settings.js';
+import { hydrateSettings, installSettingsSync } from './lib/settingsSync.js';
 import { fontProvider } from './lib/fontProvider.js';
 import { find, defaultModule } from './shell/registry.js';
 import { renderNav, applyChrome } from './shell/chrome.js';
@@ -74,10 +75,28 @@ function initGlobalKeys() {
   });
 }
 
-initTheme();
-initAppearance();
-initGlobalKeys();
-renderNav();
-fontProvider.restore();
-window.addEventListener('hashchange', route);
-void route();
+/* 启动顺序：先与服务端对齐设置，再应用主题。
+   顺序反了会先按本地旧值渲染、随后跳变——正是迁移方案里「首屏不闪主题」要避免的。
+   探针页面不参与同步：一个探针写进去的主题/布局会污染下一个探针的基线，
+   探针需要测同步时自己调 hydrateSettings()（见 _probe78）。 */
+async function boot() {
+  const isProbe = location.pathname.includes('/tools/probes/');
+  if (!isProbe) {
+    try {
+      const r = await hydrateSettings();
+      if (r.failed) console.warn('设置同步部分失败：', r);
+    } catch (e) {
+      console.warn('设置同步失败，继续使用本地设置：', e && e.message || e);
+    }
+    installSettingsSync();
+  }
+  initTheme();
+  initAppearance();
+  initGlobalKeys();
+  renderNav();
+  fontProvider.restore();
+  window.addEventListener('hashchange', route);
+  void route();
+}
+
+void boot();
