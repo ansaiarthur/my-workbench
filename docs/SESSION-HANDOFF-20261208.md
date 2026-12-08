@@ -479,7 +479,8 @@ Stage 3 要迁移 `my-workbench-tasks` 的存量数据，而 `migration/import` 
 `lib/noteStore.js` 改走 `/api/data/notes/notes`，同样用双适配器 + 首次接管迁移。
 两个必须保留的语义（写错会坏功能）：
 
-- `order` 是**主排序键**（手动拖拽位置），不是 `updatedAt`；
+- **排序是「置顶在前 → `updatedAt` 倒序」**。`order` 字段**不参与排序**（2026-12-06 第四轮起），
+  拖拽是在落点前后两条的 `updatedAt` 之间插一个中间时间戳——第 15 节记录了这个错误的更正过程；
 - `recycledAt` 非空 = 在回收站，`#已回收` 标签由写入侧自动补。
 
 回收站/标签筛选改成服务端 `filter` 参数；`replaceAll` 同样用 `migration/import` 的替换语义。
@@ -487,5 +488,61 @@ Stage 3 要迁移 `my-workbench-tasks` 的存量数据，而 `migration/import` 
 
 ---
 
-**一句话**：main 在 P3 基线上完成了迁移 Stage 0–3——`server.js` 导出化、`dataStore.js`、`dataApi.js`（含 migration 分批导入）、
-`zipStore.js`、`settingsSync.js`、任务模块双适配器；504 条单测 + 122 条探针断言全绿。下一步 Stage 4（随手记）。
+## 15. 2026-12-08 20:20 数据迁移 Stage 4 完成（随手记）
+
+### ⚠ 先更正一个我之前写错的规则
+
+第 14 节我当时写「`order` 是主排序键，不是 `updatedAt`」——**这是错的**。
+
+错因：只读了 `noteStore.normalizeNote()` 里 `order` 字段的上方注释（那段是 2026-12-06 之前的旧说明），
+没去读真正决定顺序的 `sortNotes()`。两处注释互相矛盾，而代码以 `sortNotes()` 为准。
+
+**实际规则**（`noteStore.sortNotes()`）：**置顶在前 → `updatedAt` 倒序 → id 兜底**。
+拖拽的实现是在落点前后两条便签的 `updatedAt` 之间插一个中间时间戳再 `saveNote`，
+所以排序键只有 `updatedAt`，拖拽仍能精确落位。`order` 保留但不参与排序。
+
+**影响**：如果按错的规则实现 Stage 4，会写成「按 order 排序」，随手记拖拽类探针（59/63/64/65）会全红。
+已同步更正 `DATA-MIGRATION.md` 的 2.3、Stage 4、勘误表三处。
+
+### 改动
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `assets/js/lib/noteStore.js` | 改 | 双适配器（IndexedDB / Server）；门面一行未改，`views/notes/*` 零改动；新增 `activeAdapter()` |
+| `tools/probes/_probe80.html` / `.js` | 新建 | 28 条断言，自带便签快照与恢复 |
+
+`ServerAdapter.info()` 用两个 `?countOnly=1`（总数 + `filter=recycledAt:` 主列表数）算回收站条数，不扫全表；
+`bytes` 返回 0 并在界面如实说明（服务端算字节要扫全表，价值不高）。
+
+**首次接管**：服务端便签集合为空时，把 `my-workbench-notes` 旧便签整批 `migration/import`。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `_probe80`（Stage 4） | ✅ 28 / 28 |
+| `_probe58` 存储/搜索/导出 | ✅ 56 / 56 |
+| `_probe58b` 路由链路 | ✅ 22 / 22 |
+| `_probe59` 拖拽/回收站 | ✅ 56 / 56 |
+| `_probe63` 分列 | ✅ 33 / 33 |
+| `_probe64` 拖拽落点稳定性 | ✅ 11 / 11 |
+| `_probe65` 抖动复现器 | ✅ 6 / 6 |
+| `_probe67` 第五轮 bug 回归 | ✅ 13 / 13 |
+| `_probe71` / `_probe68` | ✅ 16 / 16、19 / 19 |
+
+随手记合计 **225 条断言全绿**。
+
+### 下一步：Stage 5（图书馆元数据与小集合）
+
+这是最难的一段：`annotations / bookmarks / sessions / skills / cards / reviewLogs / studySessions / meta`
+八个集合 + `books` 元数据（不含 Blob）。
+
+两个前置条件都已就绪：`chunkCache`/`annCache` 已 LRU 化（C3），`migration/import` 已实现。
+需要处理的一个新问题：**图书馆模块绕不开 `storage.js`**（不是独立门面），
+`storage.js` 的写缓存 `cache` 承担「已写未落盘必须能读」的职责，换适配器时要连它一起设计，
+不能简单替换 `indexedDB.open`。
+
+---
+
+**一句话**：main 在 P3 基线上完成了迁移 Stage 0–4——`server.js` 导出化、`dataStore.js`、`dataApi.js`（含 migration 分批导入）、
+`zipStore.js`、`settingsSync.js`、任务模块与随手记双适配器；504 条单测 + 350 条探针断言全绿。下一步 Stage 5（图书馆元数据与小集合）。

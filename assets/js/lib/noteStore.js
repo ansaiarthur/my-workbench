@@ -1,14 +1,24 @@
 /* 抽象层 ⑥：noteStore —— 随手记的存储门面
    ────────────────────────────────────────────────────────────────
+   两套适配器，对外接口完全一致：
+     · IndexedDBAdapter —— 独立 DB my-workbench-notes（迁移前的实现，也是回滚路径）
+     · ServerAdapter    —— 服务端 data/notes/notes.json（数据迁移 Stage 4 之后的默认实现）
+
    为什么单独一个文件而不是塞进 storage.js：
    ① 规格要求随手记与图书馆「数据、界面、搜索互不打通」。放进同一个 DB，
       storage.exportAll() 遍历 STORES 时会把便签一起导出，隔离就破了。
-      独立 DB 让「备份不含便签」成为结构保证，而不是靠每个调用点记得过滤。
+      独立库让「备份不含便签」成为结构保证，而不是靠每个调用点记得过滤。
    ② 规格 5.1 要求 StorageAdapter 抽象层，将来打包桌面应用要换成原生文件系统。
-      独立 DB 正好就是「浏览器实现」的全部，替换时整个换掉，不碰图书馆。
+      独立实现正好就是「浏览器实现」的全部，替换时整个换掉，不碰图书馆。
 
    业务代码只 import 这个文件，不出现 indexedDB 字样（沿用项目五层抽象约定）。
-   当前只有 IndexedDBAdapter 一种实现；FileSystemNativeAdapter 等打包时再补。 */
+
+   ⚠ 关于 order 字段：它**不参与排序**。2026-12-06 第四轮起排序规则是
+   「置顶在前 → updatedAt 倒序」（见 sortNotes）；拖拽是在落点前后两条的
+   updatedAt 之间插一个中间时间戳，而不是改 order。order 只为老数据保留、
+   可随时回退，别再照着 normalizeNote 里那段旧注释以为它是主排序键。 */
+
+import { isIdbMode, isProbePage, setDataMode } from './runtimeMode.js';
 
 const DB_NAME = 'my-workbench-notes';
 /* 独立 DB 从 1 开始，不受图书馆 v2 迁移历史影响 */
@@ -198,10 +208,125 @@ const IndexedDBAdapter = {
   }
 };
 
-/* 适配器注册表。将来加文件系统实现时往这里 push，并按环境能力选一个。
-   现在只有一个，选择逻辑就一行；保持这个形状是为了以后不用改上层。 */
-const ADAPTERS = [IndexedDBAdapter];
-let active = IndexedDBAdapter;
+/* ── 适配器：服务端实现（数据迁移 Stage 4） ──
+   与 IndexedDBAdapter 同签名。差异只在数据放哪：
+   便签本身是纯 JSON，没有 Blob，所以全部走 JSON 接口，不需要流式。 */
+const token = () => document.querySelector('meta[name="wb-token"]')?.content || '';
+async function request(method, url, body) {
+  const headers = { 'x-wb-token': token() };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch(url, {
+    method, headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store'
+  });
+  if (!r.ok) {
+    let msg = `随手记服务返回 ${r.status}`;
+    try { const j = await r.json(); if (j && j.error) msg = j.error; } catch { /* 非 JSON 用状态码 */ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+const notesUrl = q => '/api/data/notes/notes' + (q || '');
+
+const ServerAdapter = {
+  name: 'server',
+  label: '本地服务数据目录',
+
+  /* 首次接管：服务端为空而浏览器里有旧便签时整批搬上去。
+     只做一次（服务端非空就跳过），读旧库失败按「没有旧数据」处理。 */
+  async init() {
+    const r = await request('GET', notesUrl('?countOnly=1'));
+    if (r.total === 0) {
+      let legacy = [];
+      try { legacy = await readAll(); } catch { legacy = []; }
+      const rows = legacy.map(normalizeNote).filter(n => n.id);
+      if (rows.length) {
+        await request('POST', '/api/data/migration/import', {
+          module: 'notes', collection: 'notes', records: rows, batchIndex: 0, totalBatches: 1
+        });
+      }
+    }
+    return true;
+  },
+
+  async listNotes() {
+    const r = await request('GET', notesUrl('?limit=1000'));
+    return sortNotes(r.items || []);
+  },
+
+  async getNote(id) {
+    const r = await request('GET', notesUrl('?ids=' + encodeURIComponent(id)));
+    return (r.items && r.items[0]) || null;
+  },
+
+  async saveNote(note) {
+    const rec = normalizeNote(note);
+    if (!rec.id) throw new Error('便签缺少 id');
+    const r = await request('PUT', notesUrl('/' + encodeURIComponent(rec.id)), rec);
+    return r.item || rec;
+  },
+
+  async deleteNote(id) {
+    await request('DELETE', notesUrl('/' + encodeURIComponent(id)));
+    return true;
+  },
+
+  async info() {
+    /* recycledAt 为空串 = 在主列表；非空 = 在回收站。用 filter=recycledAt: 数主列表，
+       回收站条数 = 总数 - 主列表。不用把整表拉下来。 */
+    const [total, live] = await Promise.all([
+      request('GET', notesUrl('?countOnly=1')),
+      request('GET', notesUrl('?countOnly=1&filter=recycledAt:'))
+    ]);
+    return {
+      adapter: 'server',
+      label: this.label,
+      count: live.total,
+      recycledCount: total.total - live.total,
+      /* 字节数暂不统计：服务端要扫全表算，而设置页显示这个数字的价值不高。
+         给 0 并在界面上如实说明，比给一个假数字好。 */
+      bytes: 0,
+      locationEditable: false,
+      location: 'data/notes/notes.json（由本地服务托管）'
+    };
+  },
+
+  async changeLocation() {
+    throw new Error('当前使用本地服务存储，不支持更换存储位置（由 MW_DATA_DIR 配置）');
+  }
+};
+
+/* 适配器选择。
+   规则与任务模块一致：
+   探针页 / mw.data.mode='idb' → IndexedDB；否则先试服务端，连不上回退 IndexedDB。
+   只判定一次并缓存——每次操作都探一次服务端会让 UI 每个动作都多一次往返。 */
+let activePromise = null;function pickAdapter() {
+  if (activePromise) return activePromise;
+  activePromise = (async () => {
+    if (isProbePage() || isIdbMode()) return IndexedDBAdapter;
+    try {
+      await ServerAdapter.init();
+      setDataMode('server');
+      return ServerAdapter;
+    } catch (e) {
+      console.warn('随手记服务不可用，回退到浏览器本地库：', e && e.message || e);
+      return IndexedDBAdapter;
+    }
+  })();
+  return activePromise;
+}
+
+/* 委托对象：下面所有 active.xxx() 的写法保持不变，内部按需解析实际适配器。 */
+const active = {
+  async init() { return (await pickAdapter()).init(); },
+  async listNotes() { return (await pickAdapter()).listNotes(); },
+  async getNote(id) { return (await pickAdapter()).getNote(id); },
+  async saveNote(n) { return (await pickAdapter()).saveNote(n); },
+  async deleteNote(id) { return (await pickAdapter()).deleteNote(id); },
+  async info() { return (await pickAdapter()).info(); },
+  async changeLocation(d) { return (await pickAdapter()).changeLocation(d); }
+};
 
 /* ── 对外门面 ──
    视图层只认这个对象，方法名与规格 5.1 的 StorageAdapter 接口一一对应。 */
@@ -212,7 +337,10 @@ export const noteStore = {
   filterRecycled,
   filterTrash,
 
-  async init() { await active.init(); return active.name; },
+  async init() { const a = await pickAdapter(); await a.init(); return a.name; },
+
+  /* 给探针/诊断用：当前实际选中的适配器名。不参与业务逻辑。 */
+  async activeAdapter() { return (await pickAdapter()).name; },
 
   async listNotes() { return active.listNotes(); },
 

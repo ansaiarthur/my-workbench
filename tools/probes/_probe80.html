@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- 探针 80：随手记走服务端（数据迁移 Stage 4）
+     同 _probe79：探针页默认强制 IndexedDB，本探针先把 pathname 改成 '/' 再调 noteStore，
+     才能测到服务端适配器。 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+<link rel="stylesheet" href="/assets/css/notes.css">
+</head>
+<body>
+<div class="app"><main class="main"><div class="view" id="view"></div></main></div>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="out">start</div>
+<script type="module" src="_probe80.js"></script>
+</body>
+</html>

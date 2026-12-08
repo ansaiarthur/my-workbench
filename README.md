@@ -195,12 +195,12 @@ export const data = {
 > 方案、阶段划分与验收标准见 `docs/DATA-MIGRATION.md`；性能与桌面化约束见 `docs/PERF-CONTRACT.md`。
 > 迁移完成后「换端口 / 换浏览器 / 换桌面壳都不丢数据」。
 >
-> **当前进度**：数据迁移 **Stage 0–3 已完成**——`server.js` 已导出 `startServer({ port, dataDir })`，
+> **当前进度**：数据迁移 **Stage 0–4 已完成**——`server.js` 已导出 `startServer({ port, dataDir })`，
 > 启动时自动建 `data/`；`dataApi.js` 提供全部 `/api/data/*` 接口（集合 CRUD、设置、书籍/封面/索引/字体二进制、
 > 分批迁移导入、备份恢复），路径校验与原子写入在 `dataStore.js`，ZIP 打包在 `zipStore.js`。
 > **设置**已改为「localStorage 同步缓存 + 服务端写透」（`settingsSync.js`）；
-> **任务管理**已改为双适配器，首次访问自动把浏览器旧任务迁到服务端（`taskStore.js`）。
-> **书籍、便签、标注等数据仍存在 IndexedDB**——这些模块的切换是 Stage 4 起的事。
+> **任务管理**与**随手记**已改为双适配器，首次访问自动把浏览器旧数据迁到服务端。
+> **图书馆（书籍、标注、书签、卡片等）仍存在 IndexedDB**——这是 Stage 5 起的事。
 
 ### 三栏布局
 

@@ -77,7 +77,7 @@
 `{ id, title, content, color, tags[], pinned, order, recycledAt, createdAt, updatedAt, fileName }`
 
 其中两个字段是迁移时容易出错的：
-- `order`：手动拖拽排序的**主排序键**（数字，缺失时为 `Number.MAX_SAFE_INTEGER`）。服务端排序必须保留这个语义，不能改按时间排。
+- `order`：早期「手动拖拽排序」留下的字段，**现在不参与排序**（2026-12-06 第四轮起改为置顶 + `updatedAt` 倒序，拖拽用中间时间戳表达落点）。服务端原样透传即可，不要拿它排序。
 - `recycledAt`：非空表示在回收站。用时间戳而非布尔，已为「30 天自动清理」预留。
 
 ### 2.4 localStorage
@@ -282,8 +282,8 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 | Stage 1 | 服务端数据层（`/api/data/*` 接口） | ✅ **2026-12-08 完成**（`dataApi.js` + `zipStore.js`，132 条用例） |
 | Stage 2 | 切换设置（localStorage 缓存 + 服务端写透） | ✅ **2026-12-08 完成**（`settingsSync.js`，`_probe78` 15 条） |
 | Stage 3 | 任务管理 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe79` 20 条） |
-| Stage 4 | 随手记 | ⬜ 下一步 |
-| Stage 5 | 图书馆元数据与小集合 | ⬜ |
+| Stage 4 | 随手记 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe80` 28 条） |
+| Stage 5 | 图书馆元数据与小集合 | ⬜ 下一步 |
 | Stage 6 | 书籍文件 / 封面 / 全文索引 | ⬜ |
 | Stage 7 | 收尾、释放旧数据 | ⬜ |
 
@@ -440,13 +440,40 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 `summaryCounts` 四个数字正确、列表排序、删除、`replaceAll` 整体替换、
 IndexedDB 两条旧任务整批迁移且 id 保留、服务端非空时不重复导入——全部通过。
 
-### Stage 4：随手记
+### Stage 4：随手记 ✅ 已完成（2026-12-08）
 
 - `lib/noteStore.js` 改走 `/api/data/notes/notes`；回收站、标签筛选改为服务端过滤参数。
 - `【校准】` 必须显式保留两条语义，否则拖拽排序会坏：
-  - `order` 是主排序键（不是 `updatedAt`）；
+  - ~~`order` 是主排序键（不是 `updatedAt`）；~~
   - `recycledAt` 非空 = 在回收站，且 `#已回收` 标签由写入侧自动补。
 - 验证：便签数一致；拖拽排序（中间时间戳）落盘正确；导出 JSON/MD 与迁移前内容一致。
+
+> ### ⚠ 上一版本文档写错了排序规则（2026-12-08 20:20 更正）
+>
+> 本文原先写「`order` 是主排序键（不是 `updatedAt`）」，**这是错的**。
+> 依据只是 `noteStore.normalizeNote()` 里一段 2026-12-06 之前的旧注释，与真正的排序函数矛盾。
+>
+> **实际规则**（`noteStore.sortNotes()`，2026-12-06 第四轮用户明确改过）：
+> **置顶在前 → `updatedAt` 倒序 → id 兜底**。
+> 拖拽的语义是「把这条便签更新了一遍」——落点时在目标位置前后两条便签的 `updatedAt`
+> 之间取一个中间时间戳，再 `saveNote`；所以排序键只有 `updatedAt`，拖拽仍能落到指定位置。
+> `order` 字段保留但**不参与排序**，只为老数据兼容与随时回退。
+>
+> 这个错误如果不纠正，Stage 4 很容易被实现成「按 order 排序」，直接导致拖拽行为的回归测试全红。
+
+**已落地**：`noteStore.js` 改成双适配器（`IndexedDBAdapter` / `ServerAdapter`），
+对外门面（`noteStore` 对象）一行没动，`views/notes/*` 调用点零改动。选择规则与任务模块一致
+（`idb` 模式 / 探针页 → IndexedDB；否则服务端，连不上回退并 warn）。
+
+`ServerAdapter` 的 `info()` 用两个 `?countOnly=1` 查总数与主列表数（`filter=recycledAt:` 表示空串），
+回收站条数 = 差值；`bytes` 返回 0 并在界面如实说明（服务端算字节要扫全表，价值不高）。
+
+**首次接管**：服务端便签集合为空时，把 `my-workbench-notes` 的旧便签整批 `migration/import`。
+
+**验收**（`_probe80`，28 条断言）：适配器 server、增改不重复、**排序（置顶优先 / updatedAt 倒序 / order 不参与）**、
+回收自动补标签与 `recycledAt`、恢复只移除 `#已回收` 保留用户标签、`purge` / `purgeAll`、
+导出 JSON/MD 形状、导入回环与拒绝异种备份、IndexedDB 存量整批迁移且 id 保留——全部通过。
+另复跑随手记全套回归：`_probe58`(56) / `58b`(22) / `59`(56) / `63`(33) / `64`(11) / `65`(6) / `67`(13) 全绿。
 
 ### Stage 5：图书馆元数据与小集合
 
@@ -586,7 +613,7 @@ IndexedDB 两条旧任务整批迁移且 id 保留、服务端非空时不重复
 | 11 | 未提 `data/` 进 `.gitignore` | 当前 `.gitignore` 无 `data/` | 新增为 Stage 0 必做项与风险项 |
 | 12 | 未提 token 重启失效 | `TOKEN` 每次启动随机生成 | 新增并发/一致性条目 |
 | 13 | 未提两个无上限缓存 | `chunkCache`、`annCache` 都是无上限 `Map` | 提升为 Stage 5 前置项 |
-| 14 | Stage 4 只说「回收站、标签筛选改为服务端过滤」 | 未提 `order` 是主排序键、`recycledAt` 语义 | 已补，否则拖拽排序会坏 |
+| 14 | Stage 4 只说「回收站、标签筛选改为服务端过滤」 | 未提 `recycledAt` 语义；且原文误把 `order` 当成主排序键（实际排序是置顶 + `updatedAt` 倒序，见 Stage 4 更正） | 已补 `recycledAt`；排序规则已更正 |
 
 ---
 
