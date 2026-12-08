@@ -163,6 +163,7 @@ rm -rf _p
 | `_probe82` | **图书馆书籍与索引服务端化（迁移 Stage 6）**：`putBook` 元数据为 URL 且二进制真的上传 / `listBooks` 封面是带令牌 URL 不含 Blob / **`getBook` 返回带 name 的 File**（裸 Blob 会让 foliate 报 `endsWith` 错误）/ `chunks` 读写清空 / **删书级联三处 404** / `exportAll` 带书籍 Blob 与平铺 chunks（无 `__partial`）/ `importAll` 回环 / IndexedDB 旧书连同文件迁移 / **合并式迁移（服务端已有书时仍补上 IDB 里别的书）**。**注意：会改服务端数据，已自带快照与恢复** |
 | `_probe83` | **字体管理**：内置字体可删除并持久化（`fontsHidden`）、新模块实例 restore 后仍生效、**只剩一个字体时拒绝删除**、`restoreDefaults()` 恢复、`css()` 在被删后有兜底。只测内置分支，自定义字体需要真实字体文件（见 Stage 6 说明） |
 | `_probe84` | **释放旧数据（迁移 Stage 7）**：idb 模式拒绝释放 / 服务端条数不足时拒绝并报缺口 / 补齐后允许 / `releaseLegacy` 先备份再删三个库与遗留 key / 在用设置 key 不被误删 / 释放后再 inspect 无旧库。**注意：会删除本 profile 的 IndexedDB，符合预期** |
+| `_probe85` | **书架分组与标签**：`book.group` 聚成文件夹卡片 / 未分组书单独显示 / 点文件夹进入组内与面包屑返回 / 标签 pill 平铺筛选与清除 / **拖书到另一本书弹框起名后两本一起进组** / 拖到已有文件夹卡片加入该组。全程 IndexedDB 模式，不碰服务端 |
 | `_probe60` `_probe61` `_probe62` | **布局可行性实验**（不是回归断言，保留作依据）：`column-count` 插入时跨列位移 269px → 分列贪心参差 220px → 列优先 + DP 与 `column-count` 参差完全一致 |
 
 ### 纯函数单测

@@ -1,0 +1,118 @@
+/* 探针 85：书架分组（文件夹）与标签筛选
+   ────────────────────────────────────────────────────────────────
+   验证：
+   ① 根层把 book.group 聚成文件夹卡片，未分组的书单独显示
+   ② 点文件夹进入组内（面包屑出现，只显示组内书）；点「我的书库」返回
+   ③ 标签 pill 只在有标签时出现，点它平铺筛选，点「清除」恢复
+   ④ 把一本书拖到另一本书上弹框起名，两本一起进新分组（用户明确要的交互）
+   ⑤ 拖到已有文件夹卡片上 → 加入该组
+
+   全程在 IndexedDB 模式下跑（探针页默认），不碰服务端数据。 */
+import { mountShelf } from '../../assets/js/views/library/shelf.js';
+import { storage } from '../../assets/js/lib/storage.js';
+import { state } from '../../assets/js/views/library/state.js';
+
+const out = [];
+const log = s => { out.push(s); document.getElementById('out').textContent = out.join(' | '); };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let pass = 0, fail = 0;
+const check = (n, c, x) => { if (c) pass++; else { fail++; log('FAIL[' + n + ']' + (x !== undefined ? '=' + x : '')); } };
+const j = v => JSON.stringify(v);
+const $ = s => document.querySelector(s);
+const count = s => document.querySelectorAll(s).length;
+
+const book = (id, title, extra = {}) => ({
+  id, hash: 'h' + id, title, author: '作者' + id, publisher: '', published: '', language: 'zh',
+  isbn: '', cover: null, file: null, size: 1024, addedAt: 1, lastOpen: 0, progress: 0, lastLoc: null,
+  status: 'unread', fav: false, tags: [], group: '', chapters: 3, words: 100, indexed: true, ...extra
+});
+
+try {
+  await wait(300);
+  localStorage.setItem('mw.data.mode', 'idb');
+  const root = document.getElementById('view');
+  mountShelf(root);
+  await wait(600);
+
+  /* 清空旧数据后重新种 5 本：2 本未分组、2 本在「投资」、1 本在「小说」且带标签 */
+  const old = await storage.listBooks();
+  for (const b of old) await storage.deleteBook(b.id);
+  for (const [id, title, extra] of [
+    ['b1', '未分组一', {}],
+    ['b2', '未分组二', {}],
+    ['b3', '投资书一', { group: '投资' }],
+    ['b4', '投资书二', { group: '投资' }],
+    ['b5', '小说书', { group: '小说', tags: ['经典'] }]
+  ]) await storage.putBook(book(id, title, extra));
+  mountShelf(root);
+  await wait(600);
+
+  /* ① 根层 */
+  check('root-folders', count('.folder-card') === 2, count('.folder-card'));
+  check('root-ungrouped-books', count('.book') === 2, count('.book'));
+  const folderNames = [...document.querySelectorAll('.folder-card')].map(e => e.dataset.group).sort();
+  check('folder-names', folderNames.join(',') === '小说,投资', j(folderNames));
+
+  /* ② 进入组 → 返回 */
+  $('.folder-card[data-group="投资"]').click();
+  await wait(500);
+  check('crumb-shown', !!$('.shelf-crumb'), !!$('.shelf-crumb'));
+  check('crumb-text', ($('.shelf-crumb')?.textContent || '').includes('投资'), $('.shelf-crumb')?.textContent);
+  check('group-only-books', count('.book') === 2, count('.book'));
+  check('group-no-folders', count('.folder-card') === 0, count('.folder-card'));
+  $('.shelf-crumb [data-act="root"]').click();
+  await wait(500);
+  check('back-to-root-folders', count('.folder-card') === 2, count('.folder-card'));
+  check('back-to-root-books', count('.book') === 2, count('.book'));
+
+  /* ③ 标签筛选 */
+  check('tag-pill-count', count('.shelf-tags .pill.tag') === 1, count('.shelf-tags .pill.tag'));
+  $('.shelf-tags .pill.tag').click();
+  await wait(500);
+  check('tag-flat-no-folders', count('.folder-card') === 0, count('.folder-card'));
+  check('tag-flat-one-book', count('.book') === 1, count('.book'));
+  check('tag-book-title', ($('.book .book-name')?.textContent || '').includes('小说书'), $('.book .book-name')?.textContent);
+  $('.shelf-tags [data-act="tag"][data-t=""]').click();
+  await wait(500);
+  check('tag-cleared', count('.folder-card') === 2, count('.folder-card'));
+
+  /* ④ 拖 A 到 B → 弹框起名 → 两本一起进新组 */
+  const dt = new DataTransfer();
+  const src = $('.book[data-id="b1"]'), dst = $('.book[data-id="b2"]');
+  src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  await wait(500);
+  check('prompt-shown', !!$('#promptInput'), !!$('#promptInput'));
+  check('prompt-prefilled-target-title', ($('#promptInput')?.value || '').includes('未分组二'), $('#promptInput')?.value);
+  $('#promptInput').value = '新分组';
+  $('[data-act="prompt-yes"]').click();
+  await wait(900);
+  const b1 = await storage.getBook('b1'), b2 = await storage.getBook('b2');
+  check('drag-both-grouped', b1?.group === '新分组' && b2?.group === '新分组', j([b1?.group, b2?.group]));
+  check('new-folder-visible', count('.folder-card') === 3, count('.folder-card'));
+
+  /* ⑤ 拖一本书到已有文件夹卡片 → 加入该组 */
+  const dt2 = new DataTransfer();
+  const src2 = $('.book[data-id="b5"]');   // 目前没有未分组的书了，从「小说」组里拖？改为先看根层
+  /* 根层现在只剩 0 本未分组；把 b5 从小说组拖到投资卡片上：
+     先进入小说组，取 b5；但拖拽需要同一次渲染内的源与目标，
+     而目标卡片在根层。所以改成：先确保根层有一本未分组的书（b5 移出分组）。 */
+  await storage.putBook({ ...(await storage.getBook('b5')), group: '' });
+  mountShelf(root); await wait(600);
+  const src3 = $('.book[data-id="b5"]');
+  const targetFolder = $('.folder-card[data-group="投资"]');
+  src3.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
+  targetFolder.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
+  targetFolder.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
+  await wait(900);
+  const b5 = await storage.getBook('b5');
+  check('drag-into-folder', b5?.group === '投资', b5?.group);
+
+  log('RESULT pass=' + pass + ' fail=' + fail);
+} catch (e) {
+  log('ERR=' + (e && e.stack ? e.stack : e));
+  log('RESULT pass=' + pass + ' fail=' + fail);
+} finally {
+  window.__probeDone = true;
+}

@@ -17,6 +17,9 @@ export const state = {
   pending: null,              // 当前划词选区 {text, range}
   chat: [], sessionId: null, streaming: false, abort: null,
   searchQuery: '', searchScope: 'book', searchResults: [],
+  /* 书架浏览状态：当前所在的「文件夹」（= book.group），以及标签筛选。
+     空字符串表示在书库根层。 */
+  shelfQuery: '', shelfFilter: 'all', shelfView: 'grid', shelfGroup: '', shelfTag: '',
   layout: { ...settings.get().layout },
   leftPaneDirty: true, rightPaneDirty: true
 };

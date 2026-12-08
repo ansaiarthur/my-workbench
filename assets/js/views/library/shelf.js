@@ -1,7 +1,7 @@
 /* 书库：批量导入、元数据解析、哈希去重、网格 / 列表、筛选排序、书籍管理 */
 import { makeBook } from '../../foliate/view.js';
 import { fileSource } from '../../lib/fileSource.js';
-import { $, esc, toast, modal, closeModal, setModalFoot, confirmBox, uid, fmtTime, fmtSize, today } from '../../lib/ui.js';
+import { $, esc, toast, modal, closeModal, setModalFoot, confirmBox, promptBox, uid, fmtTime, fmtSize, today } from '../../lib/ui.js';
 import { state, bus, data } from './state.js';
 import { buildIndex } from './search.js';
 
@@ -109,24 +109,175 @@ function coverHTML(b, small = false) {
 function bookOps(b) {
   return `<button class="btn sm book-del" data-act="book-menu" data-id="${esc(b.id)}" title="更多操作">···</button>`;
 }
+/* ---------- 分组（文件夹） ----------
+   用 book.group 作为组名，不另建「分组表」：一本书只属于一个组，
+   group 已经是字符串字段且已同步到服务端，再维护一份组清单只会多一个需要同步的数据源。
+   重命名 = 批量改组内书的 group；解散 = 把组内书的 group 清空。 */
+
+function collectGroups(books) {
+  const map = new Map();
+  for (const b of books) {
+    const g = String(b.group || '').trim();
+    if (!g) continue;
+    if (!map.has(g)) map.set(g, []);
+    map.get(g).push(b);
+  }
+  return map;
+}
+
+async function setGroup(ids, group) {
+  for (const id of ids) {
+    const b = await data.book(id);
+    if (!b) continue;
+    b.group = group;
+    await data.saveBook(b);
+  }
+}
+
+function folderCardHTML(name, books) {
+  const first = books[0];
+  return `<div class="folder-card" data-act="open-group" data-group="${esc(name)}" data-drop-group="${esc(name)}">
+    <button class="btn sm book-del" data-act="folder-menu" data-group="${esc(name)}" title="分组操作">···</button>
+    <div class="folder-stack">
+      <div class="folder-back f2"></div>
+      <div class="folder-back f1"></div>
+      <div class="folder-front">${coverHTML(first, true)}</div>
+    </div>
+    <div class="book-name">${esc(name)}</div>
+    <div class="book-meta">${books.length} 本</div>
+  </div>`;
+}
+
+function folderRowHTML(name, books) {
+  return `<div class="book-row folder-row" data-act="open-group" data-group="${esc(name)}" data-drop-group="${esc(name)}">
+    <div class="rc folder-ico">▤</div>
+    <div class="ri"><div class="rt">${esc(name)}</div><div class="rm">分组 · ${books.length} 本</div></div>
+    <button class="btn sm book-del" data-act="folder-menu" data-group="${esc(name)}" title="分组操作">···</button>
+  </div>`;
+}
+
+function bookCardHTML(b) {
+  return `<div class="book" data-act="book-open" data-id="${esc(b.id)}" draggable="true" data-drag-id="${esc(b.id)}">
+    ${bookOps(b)}
+    ${coverHTML(b)}
+    <div class="book-name">${esc(b.title)}</div>
+    <div class="book-meta">${esc(b.author)} · ${statusText(b)}${b.progress ? ' ' + Math.round(b.progress * 100) + '%' : ''}</div>
+    <div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
+    <div class="book-meta" data-idx="${esc(b.id)}">${b.indexed ? `${fmtSize(b.size)} · ${b.chapters} 章` : '建索引中…'}</div>
+  </div>`;
+}
+
+function bookRowHTML(b) {
+  return `<div class="book-row" data-act="book-open" data-id="${esc(b.id)}" draggable="true" data-drag-id="${esc(b.id)}">
+    ${coverHTML(b, true)}
+    <div class="ri"><div class="rt">${esc(b.title)}</div>
+      <div class="rm">${esc(b.author)} · ${esc(statusText(b))} · ${b.chapters} 章 · ${fmtSize(b.size)}</div></div>
+    <div class="rp"><div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
+      <div class="rm" style="text-align:right">${Math.round((b.progress || 0) * 100)}% · ${fmtTime(b.lastOpen)}</div></div>
+    ${bookOps(b)}
+  </div>`;
+}
+
+/* 拖拽落点处理。三种目标：
+   · data-drop-group：拖到文件夹卡片上 → 加入该组
+   · data-drag-id：拖到另一本书上 → 弹框起名，两本一起建组
+   · data-drop-root：拖到面包屑「我的书库」上 → 移出分组 */
+async function applyDrop(dragId, target) {
+  if (target.dataset.dropGroup !== undefined) {
+    await setGroup([dragId], target.dataset.dropGroup);
+    toast(`已加入「${target.dataset.dropGroup}」`, 'ok');
+    return;
+  }
+  if (target.dataset.dropRoot) {
+    await setGroup([dragId], '');
+    toast('已移出分组', 'ok');
+    return;
+  }
+  const targetId = target.dataset.dragId;
+  if (!targetId || targetId === dragId) return;
+  const targetBook = await data.book(targetId);
+  const name = await promptBox('新建分组', '给分组起个名字，两本书会一起放进去', targetBook?.title || '', '如：2026 书单');
+  if (!name) return;
+  await setGroup([dragId, targetId], name);
+  toast(`已新建分组「${name}」`, 'ok');
+}
+
+async function folderMenu(group) {
+  const books = (await data.books()).filter(b => String(b.group || '').trim() === group);
+  modal(`分组：${group}`,
+    `<div class="hint">共 ${books.length} 本书。重命名会同时更新组内所有书；解散不会删书，只是把它们放回书库根层。</div>`,
+    `<button class="btn sm" data-act="close-modal">关闭</button>
+     <button class="btn sm" data-act="group-rename">重命名</button>
+     <button class="btn sm danger" data-act="group-delete">解散分组</button>`);
+  const mask = document.querySelector('.modal-mask');
+  mask.addEventListener('click', async e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'group-rename') {
+      const name = await promptBox('重命名分组', '新名称', group, '如：2026 书单');
+      if (!name || name === group) return;
+      await setGroup(books.map(b => b.id), name);
+      toast(`已重命名为「${name}」`, 'ok');
+      render();
+    } else if (act === 'group-delete') {
+      const yes = await confirmBox('解散分组', `确定解散「${group}」吗？组内 ${books.length} 本书会回到书库根层，不会被删除。`);
+      if (!yes) return;
+      await setGroup(books.map(b => b.id), '');
+      toast('分组已解散', 'ok');
+      render();
+    }
+  });
+}
+
 async function render() {
   if (!rootEl) return;
   const books = await data.books();
   const q = (state.shelfQuery || '').toLowerCase();
   const filter = state.shelfFilter || 'all';
   const view = state.shelfView || 'grid';
-  let list = books.filter(b => {
+  const tag = state.shelfTag || '';
+  const groups = collectGroups(books);
+  /* 组被改名/解散后不要停在空文件夹里 */
+  if (state.shelfGroup && !groups.has(state.shelfGroup)) state.shelfGroup = '';
+
+  const matches = b => {
     if (filter === 'fav' && !b.fav) return false;
     if (['reading', 'unread', 'done'].includes(filter) && (b.status || 'unread') !== filter) return false;
+    if (tag && !(b.tags || []).includes(tag)) return false;
     if (q && !(`${b.title} ${b.author} ${(b.tags || []).join(' ')}`.toLowerCase().includes(q))) return false;
     return true;
-  });
-  const order = { reading: 0, unread: 1, done: 2 };
+  };
+
+  /* 搜索/筛选/标签激活时一律平铺：用户在找书，不该再被文件夹挡一层 */
+  const searching = !!q || filter !== 'all' || !!tag;
+  const inGroup = !searching && !!state.shelfGroup;
+  let list = books.filter(matches);
+  if (inGroup) list = list.filter(b => String(b.group || '').trim() === state.shelfGroup);
   list.sort((a, b) => (b.lastOpen || b.addedAt || 0) - (a.lastOpen || a.addedAt || 0));
+
   const recent = books.filter(b => b.status === 'reading').sort((a, b) => (b.lastOpen || 0) - (a.lastOpen || 0))[0];
+  const ungrouped = books.filter(b => !String(b.group || '').trim());
+
+  /* 标签条：按出现次数取前 10 个，够用又不至于占满一行 */
+  const tagCount = new Map();
+  for (const b of books) for (const t of (b.tags || [])) tagCount.set(t, (tagCount.get(t) || 0) + 1);
+  const topTags = Array.from(tagCount.entries())
+    .sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))
+    .slice(0, 10).map(x => x[0]);
+
+  const shownBooks = searching ? list : inGroup ? list : ungrouped;
+  const showFolders = !searching && !inGroup;
+  const gridInner = [
+    ...(showFolders ? Array.from(groups.entries()).map(([name, bs]) => folderCardHTML(name, bs)) : []),
+    ...shownBooks.map(bookCardHTML)
+  ].join('');
+  const listInner = [
+    ...(showFolders ? Array.from(groups.entries()).map(([name, bs]) => folderRowHTML(name, bs)) : []),
+    ...shownBooks.map(bookRowHTML)
+  ].join('');
+  const isEmpty = (searching || inGroup) ? !list.length : (!groups.size && !ungrouped.length);
 
   rootEl.innerHTML = `
-    ${recent ? `<div class="shelf-hero">
+    ${recent && !searching && !inGroup ? `<div class="shelf-hero">
       ${coverHTML(recent, true)}
       <div style="flex:1;min-width:0">
         <div class="hint">继续阅读</div>
@@ -145,42 +296,71 @@ async function render() {
       ${[['all', '全部'], ['reading', '在读'], ['unread', '未读'], ['done', '已读完'], ['fav', '收藏']].map(([k, n]) =>
         `<span class="pill ${filter === k ? 'on' : ''}" data-act="filter" data-k="${k}" style="cursor:pointer">${n}</span>`).join('')}
     </div>
-    <div class="section-title">我的书库 <span class="hint">共 ${books.length} 本 · 当前显示 ${list.length} 本</span></div>
-    ${list.length ? (view === 'grid'
-      ? `<div class="book-grid">${list.map(b => `
-        <div class="book" data-act="book-open" data-id="${esc(b.id)}">
-          ${bookOps(b)}
-          ${coverHTML(b)}
-          <div class="book-name">${esc(b.title)}</div>
-          <div class="book-meta">${esc(b.author)} · ${statusText(b)}${b.progress ? ' ' + Math.round(b.progress * 100) + '%' : ''}</div>
-          <div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
-          <div class="book-meta" data-idx="${esc(b.id)}">${b.indexed ? `${fmtSize(b.size)} · ${b.chapters} 章` : '建索引中…'}</div>
-        </div>`).join('')}</div>`
-      : `<div class="book-list">${list.map(b => `
-        <div class="book-row" data-act="book-open" data-id="${esc(b.id)}">
-          ${coverHTML(b, true)}
-          <div class="ri"><div class="rt">${esc(b.title)}</div>
-            <div class="rm">${esc(b.author)} · ${esc(statusText(b))} · ${b.chapters} 章 · ${fmtSize(b.size)}</div></div>
-          <div class="rp"><div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
-            <div class="rm" style="text-align:right">${Math.round((b.progress || 0) * 100)}% · ${fmtTime(b.lastOpen)}</div></div>
-          ${bookOps(b)}
-        </div>`).join('')}</div>`)
-      : `<div class="card"><div class="empty"><div class="empty-ill">书</div>
-          <div style="font-size:14px;color:var(--text)">${books.length ? '没有符合筛选条件的书' : '书库还是空的'}</div>
-          <div style="margin-top:6px">把 EPUB 拖进窗口，或点「导入 EPUB」开始</div></div></div>`}
-    <div class="hint mt16">文件哈希去重，重复导入会提示而不是静默覆盖。书籍与索引都存在本机，首次导入会自动建立全文索引。</div>`;
+    ${topTags.length ? `<div class="shelf-tags"><span class="hint">标签</span>${topTags.map(t =>
+      `<span class="pill tag ${tag === t ? 'on' : ''}" data-act="tag" data-t="${esc(t)}" style="cursor:pointer">#${esc(t)}</span>`).join('')}
+      ${tag ? '<span class="pill" data-act="tag" data-t="" style="cursor:pointer">清除 ×</span>' : ''}</div>` : ''}
+    ${inGroup ? `<div class="shelf-crumb"><span class="pill" data-act="root" data-drop-root="1">← 我的书库</span><span class="crumb-sep">/</span><b>${esc(state.shelfGroup)}</b><span class="hint" style="margin-left:8px">把书拖到这里可移出分组</span></div>` : ''}
+    <div class="section-title">${inGroup ? esc(state.shelfGroup) : '我的书库'} <span class="hint">共 ${books.length} 本 · 当前显示 ${searching ? list.length : inGroup ? list.length : (groups.size ? groups.size + ' 个分组 · ' : '') + ungrouped.length + ' 本'}</span></div>
+    ${isEmpty ? `<div class="card"><div class="empty"><div class="empty-ill">书</div>
+        <div style="font-size:14px;color:var(--text)">${searching ? '没有符合筛选条件的书' : '书库还是空的'}</div>
+        <div style="margin-top:6px">把 EPUB 拖进窗口，或点「导入 EPUB」开始</div></div></div>`
+      : (view === 'grid' ? `<div class="book-grid">${gridInner}</div>` : `<div class="book-list">${listInner}</div>`)}
+    <div class="hint mt16">文件哈希去重，重复导入会提示而不是静默覆盖。书籍与索引都存储在本地服务目录（data/），首次导入会自动建立全文索引。把一本书拖到另一本书上可以新建分组。</div>`;
 
   rootEl.onclick = async e => {
-    const t = e.target.closest('[data-act="book-menu"]');
-    if (t) { e.stopPropagation(); e.preventDefault(); bookMenu(t.dataset.id); return; }
+    const fm = e.target.closest('[data-act="folder-menu"]');
+    if (fm) { e.stopPropagation(); e.preventDefault(); folderMenu(fm.dataset.group); return; }
+    const bm = e.target.closest('[data-act="book-menu"]');
+    if (bm) { e.stopPropagation(); e.preventDefault(); bookMenu(bm.dataset.id); return; }
     const el = e.target.closest('[data-act]'); if (!el) return;
     const act = el.dataset.act;
     if (act === 'import') { $('#fileInput').click(); }
     else if (act === 'view') { state.shelfView = el.dataset.v; render(); }
     else if (act === 'filter') { state.shelfFilter = el.dataset.k; render(); }
+    else if (act === 'tag') { const t = el.dataset.t; state.shelfTag = state.shelfTag === t ? '' : t; render(); }
+    else if (act === 'open-group') { state.shelfGroup = el.dataset.group; state.shelfTag = ''; render(); }
+    else if (act === 'root') { state.shelfGroup = ''; render(); }
     else if (act === 'book-open') bus.emit('open-book', el.dataset.id);
   };
   rootEl.oninput = e => { if (e.target.id === 'shelfSearch') { state.shelfQuery = e.target.value; render(); } };
+
+  /* 拖拽归组：监听挂在容器上，不给每张卡片单独挂 dragover——
+     随手记的拖拽抖动就是「每一行都监听」导致的，这里直接避开。 */
+  rootEl.ondragstart = e => {
+    const card = e.target.closest('[data-drag-id]');
+    if (!card) return;
+    state.__dragId = card.dataset.dragId;
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', card.dataset.dragId); } catch { /* 某些环境只读 */ }
+    card.classList.add('dragging');
+  };
+  rootEl.ondragend = () => {
+    state.__dragId = null;
+    rootEl.querySelectorAll('.drop-target').forEach(n => n.classList.remove('drop-target'));
+    rootEl.querySelectorAll('.dragging').forEach(n => n.classList.remove('dragging'));
+  };
+  rootEl.ondragover = e => {
+    if (!state.__dragId) return;
+    const t = e.target.closest('[data-drop-group],[data-drag-id],[data-drop-root]');
+    if (!t || t.dataset.dragId === state.__dragId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    rootEl.querySelectorAll('.drop-target').forEach(n => n.classList.remove('drop-target'));
+    t.classList.add('drop-target');
+  };
+  rootEl.ondrop = async e => {
+    const id = state.__dragId;
+    if (!id) return;
+    const t = e.target.closest('[data-drop-group],[data-drag-id],[data-drop-root]');
+    if (!t) return;
+    e.preventDefault();
+    e.stopPropagation();
+    state.__dragId = null;
+    try { await applyDrop(id, t); }
+    catch (err) { toast('操作失败：' + (err.message || err), 'warn'); }
+    finally { render(); }
+  };
+
   const fileInput = $('#fileInput');
   if (fileInput && !fileInput.__bound) {
     fileInput.__bound = true;

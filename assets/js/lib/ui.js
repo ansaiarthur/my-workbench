@@ -78,3 +78,28 @@ export function confirmBox(title, text) {
     });
   });
 }
+
+/* 带输入框的确认框：返回输入的字符串，取消返回 null。
+   为什么不用原生 prompt：会阻塞渲染、样式与主题不统一，沉浸阅读时弹系统框体验差
+   （与 confirmBox 同一理由）。回车确认 / Esc 取消，输入分组名这种小操作不该逼用户点按钮。 */
+export function promptBox(title, label, defaultValue = '', placeholder = '') {
+  return new Promise(resolve => {
+    const body = modal(title,
+      `<label class="field"><span>${esc(label)}</span>
+        <input id="promptInput" class="inp" value="${esc(defaultValue)}" placeholder="${esc(placeholder)}"></label>`,
+      `<button class="btn sm" data-act="prompt-no">取消</button><button class="btn sm primary" data-act="prompt-yes">确定</button>`);
+    const mask = body.closest('.modal-mask');
+    const input = body.querySelector('#promptInput');
+    setTimeout(() => { try { input.focus(); input.select(); } catch {} }, 30);
+    const done = v => { closeModal(); resolve(v); };
+    mask.addEventListener('click', e => {
+      const a = e.target.closest('[data-act]')?.dataset.act;
+      if (a === 'prompt-yes') done(String(input.value || '').trim());
+      else if (a === 'prompt-no' || a === 'close-modal') done(null);
+    });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); done(String(input.value || '').trim()); }
+      else if (e.key === 'Escape') { e.preventDefault(); done(null); }
+    });
+  });
+}

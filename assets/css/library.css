@@ -573,3 +573,24 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
 .font-pick-row:hover .font-del { opacity: 1; }
 .font-del:hover { background: #C0392B; color: #fff; }
 .font-reset { margin-top: 6px; border: none; background: none; padding: 0; color: var(--accent); font-size: 12px; cursor: pointer; text-decoration: underline; }
+
+/* ---------- 书架分组（文件夹）与拖拽归组 ---------- */
+.shelf-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 10px; }
+.shelf-tags .pill.tag { font-size: 12px; }
+.shelf-crumb { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; font-size: 13px; }
+.shelf-crumb .crumb-sep { color: var(--text-3); }
+/* 文件夹卡片：三层「纸堆」错位，视觉上区别于单本书 */
+.folder-card { position: relative; cursor: pointer; border-radius: 10px; padding: 10px; background: var(--surface-2); border: 1px solid var(--border); transition: border-color .12s, transform .12s; }
+.folder-card:hover { border-color: var(--accent-line); transform: translateY(-2px); }
+.folder-stack { position: relative; height: 152px; margin-bottom: 8px; }
+.folder-back { position: absolute; height: 12px; border-radius: 6px 6px 0 0; background: var(--surface-3); border: 1px solid var(--border); }
+.folder-back.f1 { bottom: 20px; left: 4px; right: 4px; opacity: .9; }
+.folder-back.f2 { bottom: 11px; left: 0; right: 0; opacity: .7; }
+.folder-front { position: absolute; inset: 0 0 24px 0; display: flex; align-items: center; justify-content: center; }
+.folder-front .rc { width: 96px; height: 136px; }
+.folder-row .folder-ico { display: flex; align-items: center; justify-content: center; font-size: 18px; color: var(--accent); }
+/* 拖拽态：源卡片半透明，落点虚线框。用容器级监听，不给每张卡片单独挂 */
+.book.dragging, .book-row.dragging { opacity: .45; }
+.book.drop-target, .book-row.drop-target,
+.folder-card.drop-target, .folder-row.drop-target { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.shelf-crumb .pill.drop-target { outline: 2px dashed var(--accent); outline-offset: 2px; }
