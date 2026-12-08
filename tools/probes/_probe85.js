@@ -29,6 +29,9 @@ const book = (id, title, extra = {}) => ({
 
 try {
   await wait(300);
+  /* 导入遮罩的监听里有 inLibrary() 判断（只在本模块路由下响应）。
+     探针页没有 hash 路由，得先把 hash 设成 #/library，否则那两条断言行同虚设。 */
+  history.replaceState(null, '', '/#/library');
   localStorage.setItem('mw.data.mode', 'idb');
   const root = document.getElementById('view');
   mountShelf(root);
@@ -80,6 +83,20 @@ try {
   const dt = new DataTransfer();
   const src = $('.book[data-id="b1"]'), dst = $('.book[data-id="b2"]');
   src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  /* 关键回归：内部拖书时不能弹出「松手把 EPUB 放进书架」的全屏遮罩。
+     那个遮罩 position:fixed; inset:0; z-index:700，一旦出现就盖住所有书卡，
+     drop 永远落不到目标上——用户实测「拖了没反应」就是这个。
+     判断依据是 dataTransfer.types 里有没有 'Files'。 */
+  document.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  await wait(120);
+  check('no-overlay-on-book-drag', document.getElementById('dropHint').hidden === true, document.getElementById('dropHint').hidden);
+  /* 反过来：真的拖一个文件进来时必须弹遮罩 */
+  const fileDt = new DataTransfer();
+  fileDt.items.add(new File(['x'], 'test.epub', { type: 'application/epub+zip' }));
+  document.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: fileDt }));
+  await wait(120);
+  check('overlay-on-file-drag', document.getElementById('dropHint').hidden === false, document.getElementById('dropHint').hidden);
+  document.getElementById('dropHint').hidden = true;
   dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
   dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
   await wait(500);

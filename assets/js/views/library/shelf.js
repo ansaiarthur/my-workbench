@@ -375,19 +375,27 @@ async function render() {
        把拖拽整个挡住（用户实测：进过图书馆再回随手记就会出现）。
        刷新后直接落在 #/notes 时不弹，正是因为图书馆从没挂载过。 */
     const inLibrary = () => (location.hash.replace(/^#\//, '') || 'home').startsWith('library');
+    /* 只有「从系统拖文件进来」才该弹导入遮罩。
+       内部拖书归组也走 HTML5 drag，之前没判断 dataTransfer.types，
+       于是拖书时整个屏幕被这个遮罩盖住，书卡收不到 dragover/drop —— 用户实测反馈「拖了没反应」。
+       types 里含 'Files' 才是系统文件；内部拖拽设的是 text/plain。 */
+    const isFileDrag = e => Array.from(e.dataTransfer?.types || []).includes('Files');
     let depth = 0;
     const resetHint = () => { depth = 0; hint.hidden = true; };
     document.addEventListener('dragenter', e => {
-      if (!inLibrary()) return;
+      if (!inLibrary() || !isFileDrag(e)) return;
       e.preventDefault(); if (++depth === 1) hint.hidden = false;
     });
     document.addEventListener('dragleave', e => {
-      if (!inLibrary()) return;
+      if (!inLibrary() || !isFileDrag(e)) return;
       e.preventDefault(); if (--depth <= 0) resetHint();
     });
-    document.addEventListener('dragover', e => { if (inLibrary()) e.preventDefault(); });
-    document.addEventListener('drop', e => {
+    document.addEventListener('dragover', e => {
       if (!inLibrary()) return;
+      if (isFileDrag(e)) e.preventDefault();
+    });
+    document.addEventListener('drop', e => {
+      if (!inLibrary() || !isFileDrag(e)) return;
       e.preventDefault(); resetHint();
       if (e.dataTransfer?.files?.length) importFiles(e.dataTransfer.files);
     });
