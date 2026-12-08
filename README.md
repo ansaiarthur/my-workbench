@@ -14,7 +14,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| **`docs/SESSION-HANDOFF-20261208.md`** | **最新交接**：2026-12-08 回退到 P3 基线（`5d63b62`）、根目录整理与新会话开场清单 |
+| **`docs/SESSION-HANDOFF-20261208.md`** | **最新交接（新会话先读这份）**：数据迁移 Stage 0–7 完成、当前架构与数据目录、踩过的坑、已知欠账、下一步建议 |
 | **`docs/DATA-MIGRATION.md`** | **数据迁移方案**：浏览器存储（三个 IndexedDB 库 + localStorage）迁到服务端 `data/`，8 个阶段与验收标准 |
 | **`docs/PERF-CONTRACT.md`** | **性能契约**：C1–C5 五条规矩、性能预算表、新模块准入清单、桌面化路线（Electron） |
 | `docs/ARCHITECTURE-MODULES.md` | 模块化架构评估与决策记录（每模块 data 门面、备份信封、版本策略） |
