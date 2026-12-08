@@ -555,3 +555,21 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
   .review-shelf-grid { gap:18px 14px; }
   .review-cover-t { font-size:12.5px; }
 }
+
+/* ---------- 字体选择器（自定义下拉，支持悬停出现删除浮标） ----------
+   为什么不用原生 <select>：select 的 option 里放不了按钮，做不出「悬停显示 X」。
+   用 div 列表自己渲染，删除按钮才有位置；点 X 时 stopPropagation 防止顺带选中该行。 */
+.font-pick { position: relative; }
+.font-pick-btn { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--border-2); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 13px; cursor: pointer; text-align: left; }
+.font-pick-btn:hover { border-color: var(--accent-line); }
+.font-pick-chev { color: var(--text-2); font-size: 11px; }
+.font-pick-list { position: absolute; z-index: 30; left: 0; right: 0; margin-top: 4px; max-height: 240px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border-2); border-radius: 6px; box-shadow: 0 10px 28px rgba(0,0,0,.28); padding: 4px 0; }
+.font-pick-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; font-size: 13px; cursor: pointer; }
+.font-pick-row:hover { background: var(--surface-2); }
+.font-pick-row.on { color: var(--accent); font-weight: 600; }
+.font-pick-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 删除浮标默认透明：列表一打开就满屏红叉太吵，悬停到某一行才出现 */
+.font-del { flex: none; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 50%; background: transparent; color: var(--text-2); font-size: 15px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity .12s, background .12s, color .12s; }
+.font-pick-row:hover .font-del { opacity: 1; }
+.font-del:hover { background: #C0392B; color: #fff; }
+.font-reset { margin-top: 6px; border: none; background: none; padding: 0; color: var(--accent); font-size: 12px; cursor: pointer; text-decoration: underline; }

@@ -869,6 +869,10 @@ function appearancePop() {
      拖动时自然纹丝不动 —— 这是用户反馈的第 3 个问题。
      id 用 layXxxVal 统一命名，下面 syncLayVals() 一处刷新。 */
   const avail = textAvailWidth();
+  /* 字体选择改成自定义列表而不是原生 <select>：原生 select 的选项里塞不了按钮，
+     而需求是「鼠标移到字体右侧出现 X」。列表自己渲染，删除按钮才有地方放。 */
+  const fonts = fontProvider.list();
+  const curFont = fonts.find(f => f.id === L.font) || fonts[0] || { name: '—', id: '' };
   modal('排版与外观', `
     <div class="row2">
       <label class="field"><span>字号（<b id="layFsVal">${L.fs}</b> px）</span><input type="range" id="layFs" min="13" max="26" value="${L.fs}"></label>
@@ -890,7 +894,20 @@ function appearancePop() {
       <div class="hint" style="margin-top:4px">「按比例」按正文可用宽度算（拖动左右栏时自动跟着变）；「占满」不留白；「固定像素」不随侧栏变化。</div>
     </div>
     <div class="row2">
-      <label class="field"><span>字体</span><select id="layFont">${fontProvider.list().map(f => `<option value="${esc(f.id)}" ${f.id === L.font ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></label>
+      <div class="field"><span>字体</span>
+        <div class="font-pick" id="layFontPick">
+          <button type="button" class="font-pick-btn" data-act="font-pick-toggle">
+            <span class="font-pick-cur">${esc(curFont.name)}</span><span class="font-pick-chev">▾</span>
+          </button>
+          <div class="font-pick-list" id="layFontList" hidden>
+            ${fonts.map(f => `<div class="font-pick-row ${f.id === L.font ? 'on' : ''}" data-act="font-pick-row" data-font-id="${esc(f.id)}">
+              <span class="font-pick-name">${esc(f.name)}</span>
+              <button type="button" class="font-del" data-act="font-del" data-font-id="${esc(f.id)}" data-font-name="${esc(f.name)}" title="删除字体">×</button>
+            </div>`).join('')}
+          </div>
+        </div>
+        ${fontProvider.hasHidden() ? '<button type="button" class="font-reset" data-act="font-reset">恢复默认字体</button>' : ''}
+      </div>
       <div class="field"><span>&nbsp;</span>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text-2);min-height:30px">
           <input type="checkbox" id="layOverride" ${L.overrideLayout ? 'checked' : ''} style="width:auto;margin:0">
@@ -934,15 +951,64 @@ function appearancePop() {
       restoreCfi(keep);
     }
   });
-  /* 页宽单位切换用 data-act 按钮：它不在 input 事件里，单独走 click */
+  /* 面板里的按钮都用 data-act 分派（原生 select 已换成自定义列表，见字体区块） */
   mask.addEventListener('click', async e => {
-    const b = e.target.closest('[data-act="lay-wmode"]');
-    if (!b) return;
-    state.layout.widthMode = b.dataset.v;
-    const keep = state.lastCfi;
-    applyLayout();
-    restoreCfi(keep);
-    appearancePop();   // 重开面板：切换单位要换滑块本身，不只是改数值
+    const t = e.target.closest('[data-act]');
+    const act = t?.dataset.act;
+    if (!act) return;
+
+    if (act === 'font-pick-toggle') {
+      const list = $('#layFontList');
+      if (list) list.hidden = !list.hidden;
+      return;
+    }
+    if (act === 'font-pick-row') {
+      const id = t.dataset.fontId;
+      if (!id || id === state.layout.font) { const l = $('#layFontList'); if (l) l.hidden = true; return; }
+      const keep = state.lastCfi;
+      state.layout.font = id;
+      applyLayout();
+      restoreCfi(keep);
+      appearancePop();   // 重开面板：按钮上的字体名与选中态要跟着变
+      return;
+    }
+    if (act === 'font-del') {
+      /* 点 X 不能顺带触发整行的「选中」：行和删除按钮是父子关系，必须阻止冒泡 */
+      e.stopPropagation();
+      const id = t.dataset.fontId;
+      const name = t.dataset.fontName || '';
+      const yes = await confirmBox('删除字体', `确定删除字体「${name}」吗？删除后需要重新上传才能使用。`);
+      if (!yes) { appearancePop(); return; }   // confirmBox 会把面板顶掉，取消后要还原
+      try {
+        const wasCurrent = state.layout.font === id;
+        await fontProvider.remove(id);
+        /* 删的正是当前字体：切到剩下的第一个。不能让 layout.font 指向已删除的 id，
+           否则 css() 只能拿兜底值，界面看起来像「字体没生效」。 */
+        if (wasCurrent) state.layout.font = fontProvider.list()[0]?.id || 'serif';
+        const keep = state.lastCfi;
+        applyLayout();
+        restoreCfi(keep);
+        toast(`字体「${name}」已删除`, 'ok');
+      } catch (err) {
+        toast(err.message || '删除失败', 'warn');
+      }
+      appearancePop();
+      return;
+    }
+    if (act === 'font-reset') {
+      await fontProvider.restoreDefaults();
+      toast('已恢复默认字体', 'ok');
+      appearancePop();
+      return;
+    }
+    if (act === 'lay-wmode') {
+      state.layout.widthMode = t.dataset.v;
+      const keep = state.lastCfi;
+      applyLayout();
+      restoreCfi(keep);
+      appearancePop();   // 重开面板：切换单位要换滑块本身，不只是改数值
+      return;
+    }
   });
   mask.addEventListener('change', async e => {
     if (e.target.id === 'layOverride') {
@@ -951,10 +1017,6 @@ function appearancePop() {
       applyLayout();
       restoreCfi(keep);
       toast(state.layout.overrideLayout ? '已改为强制我的排版' : '已改回尊重原书排版', 'ok');
-    }
-    if (e.target.id === 'layFont') {
-      const keep = state.lastCfi;
-      state.layout.font = e.target.value; applyLayout(); restoreCfi(keep);
     }
     if (e.target.id === 'layFontFile' && e.target.files[0]) {
       try { const name = await fontProvider.add(e.target.files[0]); toast(`字体「${name}」已加载`, 'ok'); appearancePop(); }
