@@ -160,7 +160,7 @@ rm -rf _p
 | `_probe79` | **任务管理服务端化（迁移 Stage 3）**：适配器选中 server / 增删改查落盘 / 同 id 更新不重复 / `summaryCounts` 四个数字 / `replaceAll` 整体替换 / IndexedDB 存量任务整批迁移且 id 保留 / 服务端非空时不重复导入。**注意：会改服务端任务，已自带快照与恢复** |
 | `_probe80` | **随手记服务端化（迁移 Stage 4）**：适配器选中 server / 增改不重复 / **排序（置顶优先 + updatedAt 倒序 + order 不参与）** / 回收自动补 `#已回收` 标签与 `recycledAt` / 恢复只移除该标签 / `purge`/`purgeAll` / 导出 JSON+MD / 导入回环 / IndexedDB 存量整批迁移。**注意：会改服务端便签，已自带快照与恢复** |
 | `_probe81` | **图书馆 8 个小集合服务端化（迁移 Stage 5）**：适配器 server / 8 集合 CRUD / 卡片到期队列（排除未来与暂停、按 due 排序）/ 按书队列 / `setCardsState` 保留 SM-2 字段 / 批量取 / 按书聚合 / `reviewLogs` 按 cardId / `meta` 键值 / `summaryStats` / **`books`+`chunks` 仍走 IDB 且服务端无对应文件** / `exportAll` 带 `__partial` / IndexedDB 存量标注迁移。**注意：会改服务端集合，已自带快照与恢复** |
-| `_probe82` | **图书馆书籍与索引服务端化（迁移 Stage 6）**：`putBook` 元数据为 URL 且二进制真的上传 / `listBooks` 封面是带令牌 URL 不含 Blob / `getBook` 取回 Blob 且字节一致 / `chunks` 读写清空 / **删书级联三处 404** / `exportAll` 带书籍 Blob 与平铺 chunks（无 `__partial`）/ `importAll` 回环 / IndexedDB 旧书连同文件迁移。**注意：会改服务端数据，已自带快照与恢复** |
+| `_probe82` | **图书馆书籍与索引服务端化（迁移 Stage 6）**：`putBook` 元数据为 URL 且二进制真的上传 / `listBooks` 封面是带令牌 URL 不含 Blob / **`getBook` 返回带 name 的 File**（裸 Blob 会让 foliate 报 `endsWith` 错误）/ `chunks` 读写清空 / **删书级联三处 404** / `exportAll` 带书籍 Blob 与平铺 chunks（无 `__partial`）/ `importAll` 回环 / IndexedDB 旧书连同文件迁移 / **合并式迁移（服务端已有书时仍补上 IDB 里别的书）**。**注意：会改服务端数据，已自带快照与恢复** |
 | `_probe60` `_probe61` `_probe62` | **布局可行性实验**（不是回归断言，保留作依据）：`column-count` 插入时跨列位移 269px → 分列贪心参差 220px → 列优先 + DP 与 `column-count` 参差完全一致 |
 
 ### 纯函数单测

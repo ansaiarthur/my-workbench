@@ -663,6 +663,50 @@ Stage 6 搬文件时还要再改一遍，是明确返工。整体搬一次更简
 
 ---
 
-**一句话**：main 在 P3 基线上完成了迁移 Stage 0–6——服务端数据层、设置、任务、随手记、图书馆全部数据
-（含书籍文件、封面、索引、字体）都已迁到 `data/`，备份已补全；535 条单测 + 197 条本阶段探针断言全绿。
-只剩 Stage 7 收尾（释放旧数据、文档更新）。
+## 18. 2026-12-08 21:20 修复 Stage 6 的两个线上 bug
+
+用户反馈：刷新后「之前导入的书都没了」，重新导入一本又打不开（`Cannot read properties of undefined (reading 'endsWith')`）。
+
+### Bug ①：`getBook` 返回裸 Blob，foliate 报 endsWith
+
+`assets/js/foliate/view.js` 的 `isCBZ({name})` / `isFB2({name})` 会直接 `name.endsWith('.cbz')`。
+`getBook` 原来 `out.file = await fetchBlob(...)`，返回的是 `Blob`（没有 `name`）→ `undefined.endsWith` 抛错。
+
+修复：`new File([blob], rec.fileName || '<id>.epub', { type })`。
+同时 `putBook` 把原始文件名写进 `fileName` 字段，保证名字带正确扩展名。
+
+**教训**：任何「把服务端字节还原成文件」的地方都要返回 `File` 而不是 `Blob`——
+这个项目里 foliate 依赖 `file.name` 判断格式，`Blob` 会静默缺这个字段。
+
+### Bug ②：迁移逻辑「服务端非空就整体跳过」导致书丢失
+
+`migrateBooksFromIdb()` 原来第一行是：
+```js
+const serverCount = await countCol('books');
+if (serverCount > 0) return { migrated: 0 };   // ← 错误
+```
+真实场景：我先跑真实应用检查时把示例书迁到了服务端（books 非空），
+之后用户打开应用，他们的书全部被这个 `return` 跳过 → 书架上只剩示例书。
+
+修复：改成**按 id 合并**——读 IDB 全部书，比对服务端已有 id，只补缺失的那些，逐本 `putCol`。
+8 个小集合的 `migrateCollectionFromIdb` 也改成同样的补差集逻辑（原「集合非空就跳过」有同样隐患）。
+
+**规则**：首次接管必须是「补差集」，不是「整体覆盖」也不是「整体跳过」。
+覆盖会丢服务端已有数据，跳过会丢浏览器旧数据。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `_probe82` | ✅ 34 / 34（新增 5 条：File 带 name、合并迁移四项） |
+| 真实应用点开《大转型》 | ✅ `File` 名 `imxeq1ovoairb9.epub`、617596 字节、阅读器渲染出目录与正文、无报错 toast |
+
+### 用户需要做的
+
+刷新页面（Ctrl+F5）即可。旧书在浏览器 IndexedDB 里还在，新代码会按 id 合并补到服务端，书架上会重新出现。
+
+---
+
+**一句话**：main 在 P3 基线上完成了迁移 Stage 0–6 并修掉两个上线 bug——
+服务端数据层、设置、任务、随手记、图书馆全部数据（含书籍文件、封面、索引、字体）都已迁到 `data/`，
+备份已补全；535 条单测 + 202 条本阶段探针断言全绿。只剩 Stage 7 收尾（释放旧数据、文档更新）。

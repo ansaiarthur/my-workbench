@@ -591,32 +591,50 @@ async function importInBatches(col, rows) {
   }
 }
 
-/* 书籍从 IDB 接管：先把 Blob 传上去，再把元数据里的 file/cover 换成 URL。
-   顺序不能反——元数据先落盘而文件传失败，书架上会多一本点开报错的书。 */
+/* 书籍从 IDB 接管：**按 id 合并**，不能「服务端非空就整体跳过」。
+   真实事故：服务端先迁了示例书（1 本），用户库里还有别的书，整体跳过 →
+   刷新后用户看到「书全没了」。必须先比对已有 id，只补缺失的那些。 */
 async function migrateBooksFromIdb() {
-  const serverCount = await countCol('books');
-  if (serverCount > 0) return { migrated: 0 };
   let legacy = [];
-  try { legacy = await all('books'); } catch { legacy = []; }
+  try { legacy = await all('books'); } catch { return { migrated: 0 }; }
   if (!legacy.length) return { migrated: 0 };
-  const records = [];
+  const known = new Set((await listAll('books')).map(b => String(b.id)));
+  let migrated = 0;
   for (const b of legacy) {
-    if (!b || b.id == null) continue;
+    if (!b || b.id == null || known.has(String(b.id))) continue;
     const out = { ...b };
     if (b.file instanceof Blob) {
       const ext = extOf(b.file.name) || 'epub';
       await requestRaw('PUT', `${assetUrl(b.id, 'file')}?ext=${ext}`, b.file);
       out.file = assetUrl(b.id, 'file');
+      if (b.file.name) out.fileName = b.file.name;
     }
     if (b.cover instanceof Blob) {
       const ext = extOf(b.cover.name) || 'jpg';
       await requestRaw('PUT', `${assetUrl(b.id, 'cover')}?ext=${ext}`, b.cover);
       out.cover = assetUrl(b.id, 'cover');
     }
-    records.push(out);
+    await putCol('books', out);
+    migrated++;
   }
-  await importInBatches('books', records);
-  return { migrated: records.length };
+  return { migrated };
+}
+
+/* 普通集合的接管：同样按 id 合并，只补服务端没有的。
+   不能用「集合非空就跳过」——用户可能已经有部分数据在服务端，
+   而浏览器旧库里还有更早的记录。也不能用 import 的替换语义（会覆盖服务端）。 */
+async function migrateCollectionFromIdb(col) {
+  let legacy = [];
+  try { legacy = await all(col); } catch { return 0; }
+  if (!legacy.length) return 0;
+  const known = new Set((await listAll(col)).map(r => String(r.id)));
+  let n = 0;
+  for (const r of legacy) {
+    if (!r || r.id == null || known.has(String(r.id))) continue;
+    await putCol(col, r);
+    n++;
+  }
+  return n;
 }
 
 /* 全文索引从 IDB 接管：按书判断，服务端已有该书的索引就不动。
@@ -682,19 +700,11 @@ async function byIds(col, ids) {
 const ServerAdapter = {
   name: 'server',
 
-  /* 首次接管：逐集合判断「服务端为空而浏览器旧库有数据」才搬，避免覆盖用户已经用起来的数据。
-     书籍单独处理：它的 file/cover 是 Blob，必须先上传二进制再写元数据，
-     不能和普通集合一样直接 JSON 导入（Blob 会被序列化成 {}，书就打不开了）。 */
+  /* 首次接管：逐集合按 id 合并（只补服务端没有的），不会覆盖用户已在服务端的数据。
+     书籍单独处理：file/cover 是 Blob，必须先上传二进制再写元数据。 */
   async init() {
     await migrateBooksFromIdb();
-    for (const col of SERVER_COLLECTIONS) {
-      const serverCount = await countCol(col);
-      if (serverCount > 0) continue;
-      let legacy = [];
-      try { legacy = await all(col); } catch { legacy = []; }
-      if (!legacy.length) continue;
-      await importInBatches(col, legacy);
-    }
+    for (const col of SERVER_COLLECTIONS) await migrateCollectionFromIdb(col);
     await migrateChunksFromIdb();
     return true;
   },
@@ -712,14 +722,21 @@ const ServerAdapter = {
   },
 
   /* 打开书时把文件取成 Blob 再交给 foliate —— 调用点（reader.js）完全不用改。
-     只在「打开这本书」时发生一次，内存里同时只有一本。 */
+     只在「打开这本书」时发生一次，内存里同时只有一本。
+
+     ⚠ 必须包成 File 而不是裸 Blob：foliate 的 view.open() 会按文件名判断格式
+     （`isCBZ({name})` 里直接 `name.endsWith('.cbz')`），裸 Blob 没有 name，
+     会抛 "Cannot read properties of undefined (reading 'endsWith')"。这个坑踩过。 */
   async getBook(id) {
     const rec = (await byIds('books', [id]))[0] || null;
     if (!rec) return null;
     const out = { ...rec, cover: withToken(rec.cover) };
     if (typeof rec.file === 'string' && rec.file) {
-      try { out.file = await fetchBlob(rec.file); }
-      catch (e) { console.warn('书籍文件读取失败：', e && e.message || e); out.file = null; }
+      try {
+        const blob = await fetchBlob(rec.file);
+        const name = rec.fileName || `${rec.id}.epub`;
+        out.file = new File([blob], name, { type: blob.type || 'application/epub+zip' });
+      } catch (e) { console.warn('书籍文件读取失败：', e && e.message || e); out.file = null; }
     }
     return out;
   },
@@ -734,6 +751,8 @@ const ServerAdapter = {
       const ext = extOf(file.name) || 'epub';
       await requestRaw('PUT', `${assetUrl(rec.id, 'file')}?ext=${ext}`, file);
       out.file = assetUrl(rec.id, 'file');
+      /* 记住原始文件名：getBook 要包成 File 交给 foliate，没有 name 会报 endsWith 错误 */
+      if (file.name) out.fileName = file.name;
     } else if (typeof file === 'string' && file) {
       out.file = stripToken(file);
     }

@@ -90,9 +90,10 @@ try {
   check('listBooks-cover-has-token', typeof listed.cover === 'string' && /[?&]t=/.test(listed.cover), j(listed.cover));
   check('listBooks-file-not-blob', !(listed.file instanceof Blob), typeof listed.file);
 
-  /* ④ getBook：文件取回 Blob */
+  /* ④ getBook：文件取回 File（带 name），foliate 按 name 判断格式 */
   const got = await storage.getBook('bk6');
   check('getBook-file-is-blob', got.file instanceof Blob, typeof got.file);
+  check('getBook-file-has-name', typeof got.file?.name === 'string' && got.file.name.endsWith('.epub'), j(got.file && got.file.name));
   check('getBook-bytes-match', got.file instanceof Blob && await sameBytes(got.file, bytes));
 
   /* ⑤ chunks */
@@ -146,6 +147,23 @@ try {
   const legacyFile = await api('GET', '/library/books/bkLegacy/file');
   check('legacy-file-uploaded', legacyFile.status === 200 && new Uint8Array(legacyFile.buf).every((v, i) => v === bytes[i]), legacyFile.status);
   check('legacy-chunks-migrated', (await api('GET', '/library/index/bkLegacy')).json.length === 1);
+
+  /* ⑨ 合并式迁移：服务端已有书时，IDB 里另外的书仍然要补上去。
+     这是真实事故的回归：原来「服务端非空就整体跳过」，导致用户刷新后看到书全没了。 */
+  await clearAll();
+  await storage.putBook({ ...rec, id: 'bkSrv', hash: 'hs', title: '服务端已有的书' });
+  localStorage.setItem('mw.data.mode', 'idb');
+  const seed2 = await import('../../assets/js/lib/storage.js?seed2=' + Date.now());
+  await seed2.storage.putBook({ ...rec, id: 'bkIdb', hash: 'hi', title: '只在浏览器里的书' });
+  localStorage.setItem('mw.data.mode', 'server');
+  const mig2 = await import('../../assets/js/lib/storage.js?migrate2=' + Date.now());
+  await mig2.storage.activeAdapter();
+  check('merge-keeps-server-book', (await api('GET', '/library/books?ids=bkSrv')).json.items.length === 1);
+  check('merge-adds-idb-book', (await api('GET', '/library/books?ids=bkIdb')).json.items.length === 1);
+  /* 不能断言恰好 2 本：前面章节在 IDB 里还留了 bkLegacy，合并逻辑会把所有缺失的都补上，
+     数量 >= 2 才是正确语义。真正要验的是「服务端的 bkSrv 没被覆盖 + IDB 的 bkIdb 被补上」。 */
+  check('merge-total-at-least-two', (await bookCount()) >= 2, await bookCount());
+  check('merged-book-file-uploaded', (await api('GET', '/library/books/bkIdb/file')).status === 200);
 
   log('RESULT pass=' + pass + ' fail=' + fail);
 } catch (e) {

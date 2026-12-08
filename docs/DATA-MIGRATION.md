@@ -578,6 +578,21 @@ IndexedDB 旧书（含 Blob）连同文件一起迁移——全部通过。
 硬造字节会让 `FontFace.load()` 失败，因此字体只验证了「文件 + meta 文件名」的服务端存储路径，
 `add()` 的浏览器端逻辑靠代码审查与既有 `_probe55e`（字体切换）间接覆盖。
 
+> ### 🐞 上线后发现并修复的两个 bug（2026-12-08 21:20）
+>
+> **① 点开书报 `Cannot read properties of undefined (reading 'endsWith')`**
+> `getBook` 原来返回裸 `Blob`。foliate 的 `view.open()` 会按文件名判断格式
+> （`isCBZ({name})` 里直接 `name.endsWith('.cbz')`），裸 Blob 没有 `name` → 抛错。
+> **修法**：包成 `File`（`new File([blob], rec.fileName || '<id>.epub')`），
+> 并在 `putBook` 时把原始文件名记进 `fileName` 字段。
+>
+> **② 刷新后「之前导入的书全没了」**
+> `migrateBooksFromIdb` 原来写的是「服务端 books 非空就整体跳过」。
+> 实际场景：服务端先迁了示例书（1 本），用户浏览器里还有其它书 → 整体跳过 → 书架上只剩示例书。
+> **修法**：改成**按 id 合并**，只补服务端缺失的书；8 个小集合同理改成按 id 合并
+> （原写法「集合非空就跳过」有同样的隐患）。
+> 这是「首次接管」逻辑必须遵守的规则：**迁移是补差集，不是整体覆盖或整体跳过。**
+
 ### Stage 7：收尾
 
 - 三个库的 `*.legacy-idb.js` 仅保留给「释放旧数据」功能；业务代码不再引用。
