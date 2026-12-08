@@ -1,8 +1,9 @@
 # SELF-TEST · 对照规格第十节与第十二节
 
-> 环境：Windows 11 · Edge `--headless=new`（性能项用 `tools/cdp-run.js` 的真实时间模式）· Node 22
+> 环境：Windows 11 · Edge `--headless=new`（性能项用 `tools/cdp-run.js` 的真实时间模式）· Node **v26.12.1**
 > 服务：`node server.js`（8761）· mock 模型：`node tools/mock-llm.js 8762`
 > 探针页均在 `tools/probes/_probe*.html`，真实时间用 `node tools/cdp-run.js <url> [timeout]` 跑。
+> 性能契约与预算目标见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)；数据迁移方案见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)。
 
 ## 一、性能硬指标（规格第十节）
 
@@ -43,7 +44,33 @@
 | 19 | 章节结束判定用章内进度 | ✅ | `chapterEnd.test.mjs` 14 条：跳章漏触发 / 短书误触发 / 去重 / `progressDone` / `dwellTime`；`_probe43` 28 项通过 |
 | 20 | 复习统计面板 | ✅ | `_probe77`：复习次数 / 正确率 / 平均耗时 / 卡片状态 / 近 14 天复习与学习柱状图 / 按书复习 |
 
-## 三、复现命令
+## 三、性能基线（对照 `docs/PERF-CONTRACT.md` 第 3 节）
+
+> 每次版本发布前跑一次，把结果**追加**到本表。任一指标劣化超过 20% 且超出预算，视为回归。
+> 目标值定义在 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md) 第 3 节，本表只记实测。
+
+| 指标 | 目标 | 实测 | 日期 / 版本 | 备注 |
+|---|---|---|---|---|
+| 首页到可交互 | < 300ms | ⬜ 未测 | — | 需先埋 `performance.mark`，见下 |
+| 模块首次加载 | < 500ms | ⬜ 未测 | — | 同上 |
+| 模块再次进入 | < 100ms | ⬜ 未测 | — | 同上 |
+| 列表滚动 / 拖拽主线程停顿 | < 50ms | ⬜ 未测 | — | DevTools Long Tasks |
+| 大书解析最长停顿 | < 50ms（Worker 化后） | **105ms** | P3 基线 | 主线程，未 Worker 化；见第一节 |
+| 图书馆常驻内存 | < 150MB | ⬜ 未测 | — | `performance.memory` |
+| 全库搜索响应（10 本书） | < 200ms | 冷读 598ms / 热 4ms | P3 基线 | 2000 块，见第一节 |
+| 便签墙 1000 张滚动 | ≥ 50fps | ⬜ 未测 | — | 分列 DP 2.5ms@400 已知 |
+| 便签墙分列 DP | — | **2.5ms @ n=400** | P3 基线 | `columns.test.mjs` `perf-400` |
+| 首页 `summary()` | O(1) | ✅ 走 `count()` | P3 基线 | `storage.summaryStats()` |
+
+**为什么大部分是「未测」**：截至 2026-12-08，全仓 **0 处** `performance.mark/measure`，也没有 Long Tasks 观察器。
+所以「基线」不是跑一次就有，得先埋点。埋点步骤见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md) 第 5 节「里程碑 M1 的具体做法」。
+
+**已知超预算项（不是待优化，是明确未达标）**：
+- 大书解析主线程停顿 105ms（预算 50ms）——需要 Worker 化；
+- 全库搜索冷读 598ms（预算 200ms）——常态热缓存 4ms 达标，冷启动未解决；
+- 10000 条标注冷读 1206ms（见第一节表）——`annCache` 无上限，属性能契约 C3 现存违规。
+
+## 四、复现命令
 
 ```bash
 cd "E:/Own projects/个人工作台/my-workbench"
@@ -79,7 +106,7 @@ EDGE="/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 rm -rf _p
 ```
 
-## 四、探针一览
+## 五、探针一览
 
 | 探针 | 覆盖 |
 |---|---|
