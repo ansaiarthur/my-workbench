@@ -20,10 +20,17 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const { Transform } = require('stream');
+const { pipeline } = require('stream/promises');
 
 /* 初始数据版本。将来结构变化时递增，迁移代码按版本号分支，不靠猜。 */
 const DATA_VERSION = 1;
 const MANIFEST_NAME = 'manifest.json';
+
+/* 单个流式上传的字节上限（512MB）。
+    书籍 EPUB 常见几十 MB，512MB 留足余量又不至于让人一个请求写满磁盘。
+    注意这是「单文件」上限，不是总量上限——总量由用户自己掌握（个人本地应用）。 */
+const MAX_STREAM_BYTES = 512 * 1024 * 1024;
 
 /* readJson 的「文件不存在」哨兵。
    不用 null：null 是合法 JSON 值，用它当 fallback 会把「文件里真的写了 null」误判成「没有文件」。 */
@@ -277,6 +284,41 @@ async function readJson(root, relPath, fallback) {
   }
 }
 
+/* 流式原子写入：给大二进制（书籍文件、封面、字体）用，避免把整个文件读进内存。
+   与 atomicWrite 的区别只在「数据从哪来」——这里从一个可读流边读边写临时文件，
+   其余流程（fsync → rename、失败清理）完全一致，仍是「要么旧要么新，不会半截」。
+   必须限制字节数：请求体上限只管 JSON，流式上传绕过了那层，不设上限等于允许写满磁盘。 */
+async function atomicWriteStream(root, relPath, readable, { maxBytes = MAX_STREAM_BYTES } = {}) {
+  const rootAbs = normalizeRoot(root);
+  checkRelPath(relPath);
+  await ensureDataDir(rootAbs);
+  const targetAbs = inDataRoot(rootAbs, relPath);
+  const tmpDir = path.join(rootAbs, 'tmp');
+  const tmpFile = path.join(tmpDir, `${Date.now().toString(36)}-${crypto.randomBytes(8).toString('hex')}.tmp`);
+  let written = 0;
+  try {
+    await fsp.mkdir(path.dirname(targetAbs), { recursive: true });
+    await fsp.mkdir(tmpDir, { recursive: true });
+    /* 用一个计数包装流：超限立刻销毁，既停止接收也停止落盘。
+       在流层计数而不是信任 Content-Length——后者是客户端声明的，可以撒谎。 */
+    const counter = new Transform({
+      transform(chunk, _enc, cb) {
+        written += chunk.length;
+        if (written > maxBytes) return cb(new Error(`上传超过上限 ${maxBytes} 字节`));
+        cb(null, chunk);
+      }
+    });
+    await pipeline(readable, counter, fs.createWriteStream(tmpFile, { flags: 'wx' }));
+    const fh = await fsp.open(tmpFile, 'r+');
+    try { await fh.sync(); } finally { await fh.close(); }
+    await fsp.rename(tmpFile, targetAbs);
+    return { path: targetAbs, size: written };
+  } catch (err) {
+    try { await fsp.rm(tmpFile, { force: true }); } catch { /* 清理失败不掩盖原始错误 */ }
+    throw new Error(`流式写入失败（${path.basename(targetAbs)}）：${err.code || err.message}`, { cause: err });
+  }
+}
+
 /* ---------- 内部实现（不导出） ---------- */
 
 /* 把用户数据转成要落盘的字节。JSON 序列化失败（循环引用、BigInt、undefined 等）必须在
@@ -341,4 +383,4 @@ async function writeAtomicRaw(rootAbs, targetAbs, data) {
   }
 }
 
-module.exports = { ensureDataDir, inDataRoot, atomicWrite, readJson };
+module.exports = { ensureDataDir, inDataRoot, atomicWrite, atomicWriteStream, readJson };

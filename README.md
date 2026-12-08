@@ -195,10 +195,11 @@ export const data = {
 > 方案、阶段划分与验收标准见 `docs/DATA-MIGRATION.md`；性能与桌面化约束见 `docs/PERF-CONTRACT.md`。
 > 迁移完成后「换端口 / 换浏览器 / 换桌面壳都不丢数据」。
 >
-> **当前进度**：数据迁移 Stage 0 已完成——`server.js` 已导出 `startServer({ port, dataDir })`，
-> 启动时自动建 `data/`（含 `manifest.json`、`tmp/`、`backups/`，已加入 `.gitignore`），
-> 路径越界校验与原子写入在 `dataStore.js`（91 条单测）。
-> **浏览器数据目前仍存在 IndexedDB**，`/api/data/*` 接口属 Stage 1，尚未实现。
+> **当前进度**：数据迁移 **Stage 0–1 已完成**——`server.js` 已导出 `startServer({ port, dataDir })`，
+> 启动时自动建 `data/`（含 `manifest.json`、`tmp/`、`backups/`，已加入 `.gitignore`）；
+> `dataApi.js` 提供全部 `/api/data/*` 接口（集合 CRUD、设置、书籍/封面/索引/字体二进制、备份恢复），
+> 路径越界校验与原子写入在 `dataStore.js`，ZIP 打包在 `zipStore.js`，合计 279 条服务端用例。
+> **浏览器数据目前仍存在 IndexedDB**——页面切到 `/api/data/*` 是 Stage 2 起的事。
 
 ### 三栏布局
 

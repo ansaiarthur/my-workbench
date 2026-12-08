@@ -169,10 +169,14 @@ node assets/js/views/library/study/chapterEnd.test.mjs # 14 条：章内进度 /
 node assets/js/views/tasks/taskStore.test.mjs  # 11 条：任务字段收口 / 排序规则
 node assets/js/lib/lruCache.test.mjs           # 56 条：LRU 淘汰顺序 / has 不续命 / 容量边界 / 非法容量
 node tools/dataStore.test.mjs                  # 91 条：路径越界拒绝 / 原子写 / manifest 幂等 / 损坏拒绝
+node tools/zipStore.test.mjs                   # 69 条：ZIP 往返 / CRC32 / deflate 读取 / Zip Slip 拒绝
+node tools/dataApi.test.mjs                    # 63 条：数据接口 CRUD / 分页过滤 / Range / 备份恢复 / 令牌与同源
 ```
 
-> 合计 **355 条**单测（P3 基线 208 + 本轮新增 147）。服务端数据层用例 `tools/dataStore.test.mjs`
-> 全部使用系统临时目录，跑完自清理，不会在项目里留下 `data/`。
+> 合计 **487 条**单测（P3 基线 208 + 本轮新增 279）。服务端用例全部使用系统临时目录，
+> 跑完自清理，不会在项目里留下 `data/`。
+> `tools/dataApi.test.mjs` 会真的起一个 `startServer({port:0})` 实例并走 HTTP，
+> 因为这一层的坑几乎都在 HTTP 边界上（令牌、同源、Range、流式上传），mock 掉等于跳过。
 
 ### 随手记截图
 

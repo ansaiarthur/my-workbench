@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const dataStore = require('./dataStore.js');
+const dataApi = require('./dataApi.js');
 
 const ROOT = __dirname;
 /* 以下四项由 startServer() 赋值，不再在模块顶层直接定死：
@@ -387,13 +388,32 @@ function serveStatic(res, rel) {
    且 handler 本身不再依赖「模块顶层已经 listen 过」这个前提。 */
 function createRequestHandler() {
   return async (req, res) => {
-    const u = new URL(req.url, 'http://127.0.0.1').pathname;
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const u = url.pathname;
     if (!isLocalHost(req)) return send(res, 403, { error: '只接受本机访问' });
-    if (req.method === 'POST' && !isSameOrigin(req)) return send(res, 403, { error: '拒绝跨站调用' });
+    /* 同源校验覆盖所有「非读取」方法：原来只挡 POST，但 PUT/DELETE 同样能改数据。
+       跨站页面虽然发不出带自定义头的请求（会被预检拦），但 Content-Type: text/plain 的
+       简单请求能绕过预检；令牌是主要防线，这一层是同源侧的纵深防御。 */
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !isSameOrigin(req)) return send(res, 403, { error: '拒绝跨站调用' });
     if (u.startsWith('/api/') && u !== '/api/ping') {
       const got = String(req.headers['x-wb-token'] || '');
       const valid = got.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(TOKEN));
       if (!valid) return send(res, 401, { error: '本机令牌无效，请刷新页面' });
+    }
+    /* 数据接口（数据迁移 Stage 1）。放在业务路由最前面：它的路径前缀唯一，
+       处理完直接 return，不会和 /api/ai/* 混在一起。 */
+    if (u.startsWith('/api/data/')) {
+      try {
+        const handled = await dataApi.handle(req, res, u, {
+          dataDir: DATA_DIR, send, readBody, query: url.searchParams
+        });
+        if (handled) return;
+      } catch (e) {
+        /* 流式响应可能已经写出头部：这时只能断开，不能再写 JSON 错误体 */
+        if (res.headersSent) { try { res.end(); } catch {} return; }
+        if (e instanceof dataApi.HttpError) return send(res, e.status, { error: e.message });
+        return send(res, 500, { error: '数据接口内部错误：' + (e && e.message ? e.message : String(e)) });
+      }
     }
     if (req.method === 'POST' && u === '/api/ai/chat') {
       try { return await handleChat(req, res, await readBody(req)); }

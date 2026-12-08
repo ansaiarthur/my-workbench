@@ -1,0 +1,490 @@
+/* 我的工作台 · 数据接口（数据迁移 Stage 1）
+   ────────────────────────────────────────────────────────────────
+   把 data/ 目录以 HTTP 接口暴露给页面，替代页面直接读写 IndexedDB。
+   本文件只做「请求 → 数据层」的翻译，真正的路径安全与原子写入在 dataStore.js。
+
+   几处刻意的设计：
+   1. 路由表手写、按「具体 → 通用」顺序匹配，不引入框架。接口只有十几条，
+      引入路由库的收益不足以抵消「多一个依赖 + 多一层抽象」。
+   2. 集合整体以 JSON 数组落盘，读改写都在服务端完成。个人规模（单集合 < 5 万条）
+      这样最简单；将来真到瓶颈，把单个集合换成 SQLite 只改这一层的 read/write。
+   3. 二进制（书籍/封面/字体）走流式，不经过 readBody 的 8MB JSON 上限。
+      JSON 接口保持 8MB，二进制另设 512MB 上限——两套上限各管各的，不互相迁就。
+   4. 所有来自 URL 的路径片段先过 safeSegment，再过 dataStore.inDataRoot。
+      safeSegment 挡「看起来像合法 id 但含分隔符/控制字符」的输入，inDataRoot 兜底防越界。
+   5. 备份/恢复是整个 data/ 的快照，恢复前先把当前目录整份复制到 backups/pre-restore-<时间>/，
+      确保「恢复错了还能退回去」。 */
+
+'use strict';
+
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const dataStore = require('./dataStore.js');
+
+/* ---------- 数据布局（与 docs/DATA-MIGRATION.md 3.2 一致） ---------- */
+
+const SETTINGS_SCOPES = new Set(['shell', 'library', 'notes', 'tasks']);
+
+/* 每个模块允许的集合。白名单而不是「任意字符串」：拼错的集合名应该 404，
+   而不是悄悄创建一个空文件——后者会让「数据丢了」和「路径写错了」难以区分。 */
+const COLLECTIONS = {
+  library: new Set(['books', 'annotations', 'bookmarks', 'sessions', 'skills',
+    'cards', 'reviewLogs', 'studySessions', 'meta']),
+  notes: new Set(['notes']),
+  tasks: new Set(['tasks'])
+};
+
+/* 备份保留份数（性能契约 C4：自动备份保留最近 10 份） */
+const KEEP_BACKUPS = 10;
+
+const MIME = {
+  '.epub': 'application/epub+zip', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif',
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf'
+};
+const FONT_EXTS = new Set(['woff2', 'woff', 'ttf', 'otf']);
+
+/* ---------- 路径与校验 ---------- */
+
+/* URL 里的单段路径（bookId / 文件名 / 集合名）。
+   为什么不用 encodeURIComponent 的逆运算就完事：恶意输入可能是
+   `..%2F..%2Fetc%2Fpasswd`（解出来带分隔符）、`a:b`（NTFS 数据流）、
+   `CON`（Windows 设备名）。这些在段名层面就该拒，不该留给下游。 */
+function safeSegment(raw, label) {
+  const s = String(raw == null ? '' : raw);
+  if (!s) throw new HttpError(400, `缺少${label}`);
+  if (s === '.' || s === '..') throw new HttpError(400, `${label}不合法：${s}`);
+  if (/[\\/:*?"<>|\u0000-\u001f]/.test(s)) throw new HttpError(400, `${label}含非法字符：${s}`);
+  /* Windows 会忽略结尾的点和空格（`a.` 与 `a` 是同一个文件），用一个名字能写到另一个，
+     后面若真出现重名会很难查，直接拒绝。 */
+  if (/[. ]$/.test(s)) throw new HttpError(400, `${label}不能以点或空格结尾：${s}`);
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(s)) throw new HttpError(400, `${label}是系统保留名：${s}`);
+  if (s.length > 180) throw new HttpError(400, `${label}过长`);
+  return s;
+}
+
+function safeExt(raw, fallback) {
+  const e = String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return e || fallback;
+}
+
+function settingsPath(scope) {
+  return `settings/${scope}.json`;
+}
+
+/* 集合的落盘位置。notes / tasks 各只有一个集合，按 3.2 的布局放在模块根下；
+   library 的集合多，统一放 collections/。 */
+function collectionPath(module, collection) {
+  if (module === 'library') return `library/collections/${collection}.json`;
+  return `${module}/${collection}.json`;
+}
+
+/* ---------- 读写集合 ---------- */
+
+async function readCollection(dataDir, module, collection) {
+  const rows = await dataStore.readJson(dataDir, collectionPath(module, collection), []);
+  if (!Array.isArray(rows)) {
+    /* 文件存在但不是数组：一定是外面改坏了或版本不兼容。
+       不能当成空数组返回，否则下一次写就把原内容覆盖掉。 */
+    throw new HttpError(500, `集合 ${module}/${collection} 的存储内容不是数组，拒绝读写：${collectionPath(module, collection)}`);
+  }
+  return rows;
+}
+
+async function writeCollection(dataDir, module, collection, rows) {
+  await dataStore.atomicWrite(dataDir, collectionPath(module, collection), rows);
+}
+
+/* ---------- 杂项 ---------- */
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+function parseOffsetLimit(query) {
+  const limit = Math.min(1000, Math.max(1, Number(query.get('limit')) || 200));
+  const offset = Math.max(0, Number(query.get('offset')) || 0);
+  return { offset, limit };
+}
+
+/* `since` 比较用：记录里常见的时间字段不统一（updatedAt / ts / startedAt / addedAt），
+   取第一个存在的。都没有就跳过该记录（无从判断新旧）。 */
+function recordTime(rec) {
+  for (const k of ['updatedAt', 'ts', 'startedAt', 'addedAt', 'createdAt', 'doneAt']) {
+    const v = rec && rec[k];
+    if (typeof v === 'string' && v) return v;
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  }
+  return '';
+}
+
+async function fileStatOrNull(abs) {
+  try { return await fsp.stat(abs); } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
+    throw e;
+  }
+}
+
+/* 找「<id>.<ext>」形式的实际文件：先试首选扩展名，再扫目录兜底其他扩展名。
+   为什么要扫：前端上传时可能给的是 png 封面，而调用方不一定记得传 ?ext。
+   每本书打开只走一次，代价可接受；不用缓存是为了避免又出现一个无上限 Map。 */
+async function resolveBinary(dataDir, dirRel, id, preferredExt) {
+  const first = dataStore.inDataRoot(dataDir, `${dirRel}/${id}.${preferredExt}`);
+  const st = await fileStatOrNull(first);
+  if (st && st.isFile()) return { abs: first, stat: st, ext: '.' + preferredExt };
+  let names = [];
+  try { names = await fsp.readdir(path.join(dataDir, dirRel)); } catch { return null; }
+  const hit = names.find(n => n.startsWith(id + '.') && !n.endsWith('.tmp'));
+  if (!hit) return null;
+  const abs = dataStore.inDataRoot(dataDir, `${dirRel}/${hit}`);
+  const stat = await fileStatOrNull(abs);
+  return stat && stat.isFile() ? { abs, stat, ext: path.extname(hit).toLowerCase() } : null;
+}
+
+/* Range 只做单区间（bytes=start-end / bytes=start- / bytes=-suffix）。
+   多区间（parts）在阅读器场景用不到，明确不支持比半吊子实现好。 */
+function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start, end;
+  if (m[1] === '') {
+    const suffix = Number(m[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix); end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return { unsatisfiable: true };
+  return { start, end };
+}
+
+/* 二进制响应：不用 dataStore 的原子写，纯读 + 流式回传。
+   no-store 是必须的：开发期改书/换封面后浏览器不能拿旧缓存。 */
+async function sendBinary(req, res, abs, stat, ext) {
+  const type = MIME[ext] || 'application/octet-stream';
+  const range = parseRange(req.headers.range, stat.size);
+  if (range && range.unsatisfiable) {
+    res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+    return res.end();
+  }
+  const headers = {
+    'Content-Type': type,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff'
+  };
+  if (!range) {
+    headers['Content-Length'] = stat.size;
+    res.writeHead(200, headers);
+    return fs.createReadStream(abs).pipe(res);
+  }
+  headers['Content-Length'] = range.end - range.start + 1;
+  headers['Content-Range'] = `bytes ${range.start}-${range.end}/${stat.size}`;
+  res.writeHead(206, headers);
+  return fs.createReadStream(abs, { start: range.start, end: range.end }).pipe(res);
+}
+
+/* 读请求体上限：备份恢复要收整包 zip，比 JSON 的 8MB 大得多。
+   仍然是「先读进内存」——个人数据规模下 zip 通常几十 MB，可接受；
+   真正的大库应改成边收边解，那是后续优化，不在 Stage 1 假装已解决。 */
+const MAX_RAW_BODY = 512 * 1024 * 1024;
+function readRawBody(req, max = MAX_RAW_BODY) {
+  return new Promise((ok, no) => {
+    let size = 0; const parts = [];
+    req.on('data', c => {
+      size += c.length;
+      if (size > max) { no(new HttpError(413, `请求体超过上限 ${max} 字节`)); req.destroy(); return; }
+      parts.push(c);
+    });
+    req.on('end', () => ok(Buffer.concat(parts)));
+    req.on('error', no);
+  });
+}
+
+/* ---------- 各接口实现 ---------- */
+
+async function getManifest(res, ctx) {
+  const m = await dataStore.readJson(ctx.dataDir, 'manifest.json', null);
+  const counts = {};
+  for (const [mod, set] of Object.entries(COLLECTIONS)) {
+    counts[mod] = {};
+    for (const col of set) {
+      /* 计数要把集合读出来数长度——JSON 文件没有索引。
+         这是 C1「summary 不得读全表」的已知例外：Stage 1 先用正确性换性能，
+         等集合真的变大再按模块加 counts 缓存或 index 文件（已在 DATA-MIGRATION 记录）。 */
+      counts[mod][col] = (await readCollection(ctx.dataDir, mod, col)).length;
+    }
+  }
+  ctx.send(res, 200, { ...(m || {}), counts });
+}
+
+async function handleSettings(req, res, parts, ctx) {
+  if (parts.length !== 2) throw new HttpError(404, '设置接口路径应为 /api/data/settings/<scope>');
+  const scope = parts[1];
+  if (!SETTINGS_SCOPES.has(scope)) throw new HttpError(404, `未知的设置范围：${scope}`);
+  if (req.method === 'GET') {
+    const v = await dataStore.readJson(ctx.dataDir, settingsPath(scope), {});
+    return ctx.send(res, 200, v);
+  }
+  if (req.method === 'PUT') {
+    const body = await ctx.readBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '设置必须是 JSON 对象');
+    await dataStore.atomicWrite(ctx.dataDir, settingsPath(scope), body);
+    return ctx.send(res, 200, { ok: true });
+  }
+  throw new HttpError(405, '设置接口只支持 GET / PUT');
+}
+
+async function handleCollection(req, res, parts, ctx, query) {
+  const [module, collection] = parts;
+  const set = COLLECTIONS[module];
+  if (!set || !set.has(collection)) throw new HttpError(404, `未知的数据集合：${module}/${collection}`);
+
+  if (parts.length === 2 && req.method === 'GET') {
+    const rows = await readCollection(ctx.dataDir, module, collection);
+    const ids = query.get('ids');
+    const since = query.get('since');
+    let filtered = rows;
+    if (ids) {
+      const want = new Set(ids.split(',').map(s => s.trim()).filter(Boolean));
+      filtered = filtered.filter(r => r && want.has(String(r.id)));
+    }
+    if (since) {
+      filtered = filtered.filter(r => {
+        const t = recordTime(r);
+        return t && t >= since;
+      });
+    }
+    const { offset, limit } = parseOffsetLimit(query);
+    return ctx.send(res, 200, {
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      offset,
+      limit
+    });
+  }
+
+  if (parts.length === 3) {
+    const id = safeSegment(parts[2], '记录 id');
+    if (req.method === 'PUT') {
+      const rec = await ctx.readBody(req);
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) throw new HttpError(400, '记录必须是 JSON 对象');
+      /* id 以 URL 为准：body 里的 id 若不一致，静默改掉会让调用方以为写到了另一条。
+         直接覆盖成 URL 的 id 并保留 body 其它字段，语义最可预期。 */
+      const row = { ...rec, id };
+      const rows = await readCollection(ctx.dataDir, module, collection);
+      const i = rows.findIndex(r => r && String(r.id) === id);
+      if (i >= 0) rows[i] = row; else rows.push(row);
+      await writeCollection(ctx.dataDir, module, collection, rows);
+      return ctx.send(res, 200, { ok: true, item: row });
+    }
+    if (req.method === 'DELETE') {
+      const rows = await readCollection(ctx.dataDir, module, collection);
+      const next = rows.filter(r => !(r && String(r.id) === id));
+      const deleted = next.length !== rows.length;
+      if (deleted) await writeCollection(ctx.dataDir, module, collection, next);
+      return ctx.send(res, 200, { ok: true, deleted });
+    }
+    throw new HttpError(405, '单条记录只支持 PUT / DELETE');
+  }
+
+  throw new HttpError(404, '集合接口路径应为 /api/data/<module>/<collection>[/<id>]');
+}
+
+async function handleBookBinary(req, res, parts, ctx, query, kind) {
+  /* /api/data/library/books/<id>/file 或 /cover */
+  const id = safeSegment(parts[2], '书籍 id');
+  const dirRel = kind === 'file' ? 'library/books' : 'library/covers';
+  const defaultExt = kind === 'file' ? 'epub' : 'jpg';
+
+  if (req.method === 'GET') {
+    const hit = await resolveBinary(ctx.dataDir, dirRel, id, defaultExt);
+    if (!hit) throw new HttpError(404, `${kind === 'file' ? '书籍文件' : '封面'}不存在：${id}`);
+    return sendBinary(req, res, hit.abs, hit.stat, hit.ext);
+  }
+  if (req.method === 'PUT') {
+    const ext = safeExt(query.get('ext'), defaultExt);
+    const target = `${dirRel}/${id}.${ext}`;
+    const r = await dataStore.atomicWriteStream(ctx.dataDir, target, req);
+    return ctx.send(res, 200, { ok: true, path: target, size: r.size });
+  }
+  throw new HttpError(405, '二进制接口只支持 GET / PUT');
+}
+
+async function handleIndex(req, res, parts, ctx) {
+  const bookId = safeSegment(parts[2], 'bookId');
+  const rel = `library/index/${bookId}.json`;
+  if (req.method === 'GET') {
+    const v = await dataStore.readJson(ctx.dataDir, rel, null);
+    if (v === null) throw new HttpError(404, `索引不存在：${bookId}`);
+    return ctx.send(res, 200, v);
+  }
+  if (req.method === 'PUT') {
+    const body = await ctx.readBody(req);
+    /* 允许直接传数组（chunks）或 {chunks:[...]}；两种都收，调用方不必迁就形状 */
+    const chunks = Array.isArray(body) ? body : (body && Array.isArray(body.chunks) ? body.chunks : null);
+    if (!chunks) throw new HttpError(400, '索引必须是数组，或 { chunks: [...] }');
+    await dataStore.atomicWrite(ctx.dataDir, rel, chunks);
+    return ctx.send(res, 200, { ok: true, count: chunks.length });
+  }
+  throw new HttpError(405, '索引接口只支持 GET / PUT');
+}
+
+async function handleFonts(req, res, parts, ctx) {
+  const name = safeSegment(parts[2], '字体文件名');
+  const ext = path.extname(name).slice(1).toLowerCase();
+  if (!FONT_EXTS.has(ext)) throw new HttpError(400, `字体扩展名只支持 ${[...FONT_EXTS].join(' / ')}`);
+  const rel = `library/fonts/${name}`;
+  if (req.method === 'GET') {
+    const abs = dataStore.inDataRoot(ctx.dataDir, rel);
+    const st = await fileStatOrNull(abs);
+    if (!st || !st.isFile()) throw new HttpError(404, `字体不存在：${name}`);
+    return sendBinary(req, res, abs, st, '.' + ext);
+  }
+  if (req.method === 'PUT') {
+    const r = await dataStore.atomicWriteStream(ctx.dataDir, rel, req);
+    return ctx.send(res, 200, { ok: true, path: rel, size: r.size });
+  }
+  throw new HttpError(405, '字体接口只支持 GET / PUT');
+}
+
+/* ---------- 备份 / 恢复 ---------- */
+
+function stamp() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+async function handleBackup(req, res, ctx) {
+  if (req.method !== 'POST') throw new HttpError(405, '备份只支持 POST');
+  const zipStore = require('./zipStore.js');
+  const buf = await zipStore.zipDirectory(ctx.dataDir);
+  const name = `backup-${stamp()}.zip`;
+  const rel = `backups/${name}`;
+  await dataStore.atomicWrite(ctx.dataDir, rel, buf);
+  await pruneBackups(ctx.dataDir);
+  return ctx.send(res, 200, { ok: true, file: rel, size: buf.length });
+}
+
+/* 只保留最近 KEEP_BACKUPS 份 backup-*.zip。pre-restore-* 目录不参与淘汰：
+   那是「恢复前的后悔药」，删掉就失去了恢复失败时的退路。 */
+async function pruneBackups(dataDir) {
+  const dir = path.join(dataDir, 'backups');
+  let names = [];
+  try { names = await fsp.readdir(dir); } catch { return; }
+  const zips = names.filter(n => /^backup-.*\.zip$/.test(n)).sort();
+  const extra = zips.slice(0, Math.max(0, zips.length - KEEP_BACKUPS));
+  for (const n of extra) {
+    try { await fsp.rm(path.join(dir, n), { force: true }); } catch { /* 清理失败不阻断备份本身 */ }
+  }
+}
+
+async function handleRestore(req, res, ctx) {
+  if (req.method !== 'POST') throw new HttpError(405, '恢复只支持 POST');
+  const zipStore = require('./zipStore.js');
+  const ct = String(req.headers['content-type'] || '');
+  let buf;
+  if (/application\/zip|application\/octet-stream/i.test(ct)) {
+    buf = await readRawBody(req);
+  } else {
+    const body = await ctx.readBody(req);
+    const file = String(body && body.file || '');
+    if (!file) throw new HttpError(400, '请提供 { file } 或直接上传 zip');
+    /* 只允许从 backups/ 下取 zip：允许任意路径等于把「恢复」变成「读服务器任意文件」。 */
+    if (!/^backups\/[^/\\]+\.zip$/.test(file)) throw new HttpError(400, 'file 必须形如 backups/xxx.zip');
+    buf = await fsp.readFile(dataStore.inDataRoot(ctx.dataDir, file));
+  }
+
+  const entries = zipStore.readZip(buf);
+  if (!entries.length) throw new HttpError(400, 'zip 里没有任何文件');
+
+  /* 恢复前先整份复制当前数据（不含 tmp 与 backups 本身，否则越复制越大） */
+  const snapshot = `backups/pre-restore-${stamp()}`;
+  await copyDataForSnapshot(ctx.dataDir, snapshot);
+
+  /* 逐条写：每条都过 inDataRoot，zip 里的 ../ 逃逸在 dataStore 里就被挡掉。
+     拒绝 tmp/ 与 backups/ 下的条目——备份包里不该有它们，出现就说明包不对劲。 */
+  let written = 0;
+  for (const e of entries) {
+    const name = String(e.name || '').replace(/\\/g, '/');
+    if (!name || name.endsWith('/')) continue;
+    if (/^\/|^[a-zA-Z]:/.test(name)) throw new HttpError(400, `zip 内含绝对路径，拒绝恢复：${name}`);
+    if (name.split('/').some(s => s === '..' || s === '.')) throw new HttpError(400, `zip 内含越界路径，拒绝恢复：${name}`);
+    if (/^(tmp|backups)\//.test(name)) continue;
+    await dataStore.atomicWrite(ctx.dataDir, name, e.data);
+    written++;
+  }
+  return ctx.send(res, 200, { ok: true, files: written, snapshot });
+}
+
+/* 复制 data/ 到备份目录下的快照子目录。用 fs.cp（Node 16.7+），递归复制并跳过 tmp/backups。 */
+async function copyDataForSnapshot(dataDir, relDest) {
+  const dest = dataStore.inDataRoot(dataDir, relDest);
+  await fsp.mkdir(dest, { recursive: true });
+  const entries = await fsp.readdir(dataDir, { withFileTypes: true });
+  for (const ent of entries) {
+    if (ent.name === 'tmp' || ent.name === 'backups') continue;
+    await fsp.cp(path.join(dataDir, ent.name), path.join(dest, ent.name), { recursive: true, force: true });
+  }
+}
+
+/* ---------- 入口 ---------- */
+
+/* 返回 true 表示这条请求已被数据接口处理；false 交给 server.js 继续走 404。
+   抛 HttpError 时由 server.js 统一转成 JSON 错误响应。 */
+async function handle(req, res, pathname, ctx) {
+  const prefix = '/api/data/';
+  if (!pathname.startsWith(prefix)) return false;
+  const rest = pathname.slice(prefix.length);
+  if (!rest) throw new HttpError(404, '数据接口根路径无内容');
+
+  /* decodeURIComponent 对畸形转义（如 %ZZ）会抛 URIError，转成 400 比 500 准确 */
+  let parts;
+  try {
+    parts = rest.split('/').filter(Boolean).map(decodeURIComponent);
+  } catch {
+    throw new HttpError(400, '请求路径含非法转义');
+  }
+
+  const query = ctx.query;
+  const head = parts[0];
+
+  if (head === 'manifest' && parts.length === 1) {
+    if (req.method !== 'GET') throw new HttpError(405, 'manifest 只支持 GET');
+    return await getManifest(res, ctx), true;
+  }
+  if (head === 'settings') {
+    await handleSettings(req, res, parts, ctx);
+    return true;
+  }
+  if (head === 'backup') {
+    await handleBackup(req, res, ctx);
+    return true;
+  }
+  if (head === 'restore') {
+    await handleRestore(req, res, ctx);
+    return true;
+  }
+  if (head === 'library' && parts[1] === 'books' && parts.length === 4 && (parts[3] === 'file' || parts[3] === 'cover')) {
+    await handleBookBinary(req, res, parts, ctx, query, parts[3]);
+    return true;
+  }
+  if (head === 'library' && parts[1] === 'index' && parts.length === 3) {
+    await handleIndex(req, res, parts, ctx);
+    return true;
+  }
+  if (head === 'library' && parts[1] === 'fonts' && parts.length === 3) {
+    await handleFonts(req, res, parts, ctx);
+    return true;
+  }
+  if (COLLECTIONS[head]) {
+    await handleCollection(req, res, parts, ctx, query);
+    return true;
+  }
+  return false;
+}
+
+module.exports = { handle, HttpError, COLLECTIONS, SETTINGS_SCOPES };

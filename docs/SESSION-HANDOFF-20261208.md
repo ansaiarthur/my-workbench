@@ -288,6 +288,67 @@ JSON 接口继续用 8MB `readBody`，二进制走流式不经过它。
 
 ---
 
-**一句话**：main 在 P3 基线上新增了「迁移 Stage 0 底座」（`server.js` 导出化 + `dataStore.js` + `data/` 骨架）
-与「C3 缓存 LRU 化」，147 条新单测 + 87 条探针断言全绿；`_probe19` 确认是探针选择器过时并已修复；
-8761 旧服务已用新代码重启。下一步 Stage 1（服务端数据层）。
+## 12. 2026-12-08 19:15 数据迁移 Stage 1 完成
+
+### 新增文件
+
+| 文件 | 作用 | 用例 |
+|---|---|---|
+| `dataApi.js` | `/api/data/*` 全部路由（manifest / settings / 集合 CRUD / 二进制 / 索引 / 字体 / 备份 / 恢复） | `tools/dataApi.test.mjs` 63 条 |
+| `zipStore.js` | 零依赖 ZIP 读写（store 写入、store+deflate 读取、Zip Slip 防护） | `tools/zipStore.test.mjs` 69 条 |
+| `tools/dataApi.test.mjs` | 真起服务走 HTTP 的接口用例 | — |
+| `tools/zipStore.test.mjs` | ZIP 单测（含系统 `tar` / `Expand-Archive` 双向验证） | — |
+
+`dataStore.js` 增 `atomicWriteStream()`（流式上传，512MB 上限，tmp → fsync → rename）；
+`server.js` 在业务路由前插入 `/api/data/*` 分支。
+
+### 关键设计决定
+
+1. **`dataApi.handle()` 返回 boolean**：返回 `true` = 已处理；`false` 交回 `server.js` 走 404。
+   抛 `HttpError` 时由 `server.js` 统一转 JSON 错误响应，路由层不直接写错误响应。
+2. **同源校验扩展到所有非 GET/HEAD 方法**。原来只挡 POST，PUT/DELETE 能绕过。
+   令牌仍是主防线，这是纵深防御。**原有 POST 行为不变**，AI 接口未受影响。
+3. **集合是 JSON 数组整存整取**，读改写都在服务端。单集合 < 5 万条时最简单；
+   到瓶颈时把单个集合换 SQLite 只改 `readCollection/writeCollection` 两个函数。
+4. **`GET /api/data/manifest` 的 `counts` 逐集合读文件数长度** —— 这是 C1「summary 不读全表」的已知例外。
+   **数据变大后这是第一个要优化的点**（加 counts 缓存或 index 文件）。
+5. **二进制走流式**（书籍/封面/字体），不经过 `readBody` 的 8MB JSON 上限；另设 512MB 单文件上限。
+   `GET` 支持单区间 `Range` → 206，阅读器按需取片段。
+6. **备份/恢复整包读进内存**（上限 512MB）。个人规模够用，几百 MB 书库时要改成边收边解。
+   恢复前自动快照到 `backups/pre-restore-<时间>/`，恢复错了还能退。
+7. **`readZip` 明确不支持** ZIP64 / 加密 zip / 分卷 / method 0、8 以外的压缩 —— 遇到抛中文错误，
+   不假装支持。Windows 自带「压缩文件夹」产生的 deflate 包可以正常读。
+
+### 验证结果
+
+| 项 | 结果 |
+|---|---|
+| `node tools/dataApi.test.mjs` | ✅ 63 / 63（含备份→改数据→恢复→回到备份态 的完整往返） |
+| `node tools/zipStore.test.mjs` | ✅ 69 / 69 |
+| 全量单测（10 个文件） | ✅ **487 条**，退出码 0 |
+| `_probe68 / 71 / 72 / 77 / 52` | ✅ 19 + 16 + 15 + 10 + 27 = 87 条 |
+| `_probe19`（全链路搜索） | ✅ 通过（第 11 节修复后） |
+| 无令牌访问 `/api/data/manifest` | ✅ 401 |
+| 8761 | ✅ 已用最终代码重启（PID 9104） |
+
+### Stage 1 没做的事
+
+- **页面没有切到 `/api/data/*`**：`storage.js`、`noteStore.js`、`taskStore.js` 仍读写 IndexedDB。
+  这是 Stage 2–5 的事，Stage 1 只把「服务端能存」做出来。
+- **`mw.data.mode` 开关未加**（Stage 2）。
+- **`migration/*` 接口未做**（Stage 5–6 用）。
+- **没有并发写串行化**：同一集合并发 PUT 是「最后完成者生效」，会丢更新。
+  Stage 3 起前端会用上，届时若出现多标签页同时改同一集合，需要加写队列或乐观锁。
+
+### 下一步：Stage 2（切换设置）
+
+按 `docs/DATA-MIGRATION.md` 3.6 节的**方案 A（启动预载）**：
+在 `app.js` 启动最前面 `await` 拉全部设置进内存，之后 `createSettingsStore().get()` 保持同步，
+避免把 19 处调用点改成异步。`runSettingsMigration()` 从页面顶层挪到服务端启动时执行。
+验收要点：改主题/排版/列数刷新后保持、删 localStorage 后仍能读回、**首屏不闪主题**。
+
+---
+
+**一句话**：main 在 P3 基线上完成了迁移 Stage 0（`server.js` 导出化 + `dataStore.js` + `data/` 骨架）、
+Stage 1（`dataApi.js` 全部 `/api/data/*` + `zipStore.js` 备份打包）与 C3 缓存 LRU 化；
+487 条单测 + 87 条探针断言全绿，`_probe19` 选择器已修，8761 已跑最终代码。下一步 Stage 2（设置切换）。

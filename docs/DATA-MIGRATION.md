@@ -279,8 +279,8 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | Stage 0 | 启动入口导出化 + 数据底座 + `data/` 骨架 + 安全边界 | ✅ **2026-12-08 完成** |
-| Stage 1 | 服务端数据层（`/api/data/*` 接口） | ⬜ 下一步 |
-| Stage 2 | 切换设置（启动预载） | ⬜ |
+| Stage 1 | 服务端数据层（`/api/data/*` 接口） | ✅ **2026-12-08 完成**（`dataApi.js` + `zipStore.js`，132 条用例） |
+| Stage 2 | 切换设置（启动预载） | ⬜ 下一步 |
 | Stage 3 | 任务管理 | ⬜ |
 | Stage 4 | 随手记 | ⬜ |
 | Stage 5 | 图书馆元数据与小集合 | ⬜ |
@@ -316,11 +316,44 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 >    Windows 保留设备名（`CON`/`NUL.json` 等）、末尾点/空格段名、NUL 字符，以及指向根目录本身。
 > 6. 已知挡不住：TOCTOU、硬链接（都需要本机文件系统写权限，HTTP 参数造不出来）。
 
-### Stage 1：服务端数据层（页面仍用旧存储）
+### Stage 1：服务端数据层（页面仍用旧存储）✅ 已完成（2026-12-08）
 
 - 实现 3.4 节除 `migration/*` 外的接口。
 - 写一组 Node 侧测试：增删改查、分页、二进制读写、备份/恢复往返。
 - 验证：用脚本对空 `data/` 完成一轮写入-读取-备份-恢复。
+
+**已落地**：新增 `dataApi.js`（路由层）与 `zipStore.js`（零依赖 ZIP 读写），
+`server.js` 在 `/api/ai/*` 之前插入 `/api/data/*` 分支；`dataStore.js` 补 `atomicWriteStream`（流式上传）。
+用例 `tools/dataApi.test.mjs` **63 条**、`tools/zipStore.test.mjs` **69 条**，全部用临时目录，跑完自清理。
+
+实际实现的接口（与 3.4 表逐条对应）：
+
+| 接口 | 状态 | 备注 |
+|---|---|---|
+| `GET /api/data/manifest` | ✅ | 返回 `dataVersion / createdAt / migrations / counts` |
+| `GET/PUT /api/data/settings/:scope` | ✅ | scope 白名单 `shell/library/notes/tasks`；非对象 body 拒绝 |
+| `GET /api/data/:module/:collection` | ✅ | `?ids=` `?since=` `?offset=` `?limit=`（默认 200，上限 1000） |
+| `PUT /api/data/:module/:collection/:id` | ✅ | 以 URL 的 id 为准；同 id 覆盖不追加 |
+| `DELETE /api/data/:module/:collection/:id` | ✅ | 返回 `deleted: true/false` |
+| `GET/PUT .../books/:id/file` | ✅ | 流式上传（512MB 上限）、GET 支持单区间 Range → 206 |
+| `GET/PUT .../books/:id/cover` | ✅ | 同上，扩展名可由 `?ext=` 指定 |
+| `GET/PUT .../library/index/:bookId` | ✅ | 收数组或 `{chunks:[...]}` |
+| `GET/PUT .../library/fonts/:name` | ✅ | 扩展名限 woff2/woff/ttf/otf |
+| `POST /api/data/backup` | ✅ | 打包 `data/`（跳过 `tmp/`、`backups/`），保留最近 10 份 |
+| `POST /api/data/restore` | ✅ | 支持 `{file}` 或直接上传 zip；恢复前先快照到 `backups/pre-restore-<时间>/` |
+
+**实现时做的取舍（与本文原描述有出入，记下来免得下次困惑）**：
+
+1. **`GET /api/data/manifest` 的 `counts` 是逐集合读文件数长度**，不是索引计数。这是 C1
+   「summary 不得读全表」的已知例外——Stage 1 先用正确性换性能，等集合真变大再加 counts 缓存或
+   index 文件。数据量大后这是第一个要改的地方。
+2. **备份/恢复按「整包读进内存」实现**（上限 512MB）。个人数据规模够用，但库里真有几百 MB 书时
+   会吃内存，届时改成边收边解（流式 unzip）。
+3. **恢复拒绝 `tmp/` 与 `backups/` 条目**，且每条都过 `dataStore.inDataRoot`，zip 内的 `../` 逃逸被挡。
+4. **`GET` 单条记录没有接口**（只有列表 + `?ids=`）。前端要单条时用 `?ids=<id>` 取，
+   避免为「取一条」再开一条路由——现有调用点都是先有列表的场景。
+5. **同源校验从「只挡 POST」扩到「挡所有非 GET/HEAD」**（`server.js`）。原来 PUT/DELETE 能绕过
+   同源检查；令牌仍是主防线，这一层是纵深防御。这是本次顺带的安全加固，原有 POST 行为不变。
 
 ### Stage 2：切换设置（接口最小，但调用点散布）
 
