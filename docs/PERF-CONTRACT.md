@@ -307,7 +307,7 @@ module.exports = { startServer };
 |---|---|---|
 | M0 契约生效 | 本文档进入 `docs/`，新模块评审对照第 4 节清单 | ✅ 本文档即交付物 |
 | M1 基线建立 | `SELF-TEST.md` 新增性能基线表，含当前所有指标 | ⬜ 表结构已建（见 SELF-TEST 第五节），数值待埋点后填 |
-| M2 数据迁移完成 | 见 [`docs/DATA-MIGRATION.md`](DATA-MIGRATION.md) 第 7 节验收标准 | 🟡 **Stage 0–5 已完成**（2026-12-08）：`server.js` 导出化 + `dataStore.js` 底座 + `dataApi.js` 全部 `/api/data/*`（含 migration 分批导入与数值范围过滤）+ `zipStore.js` 备份打包 + `settingsSync.js` 设置服务端化 + 任务/随手记双适配器 + 图书馆 8 个小集合双适配器（books/chunks 留 Stage 6）；Stage 6–7 未开始 |
+| M2 数据迁移完成 | 见 [`docs/DATA-MIGRATION.md`](DATA-MIGRATION.md) 第 7 节验收标准 | 🟡 **Stage 0–6 已完成**（2026-12-08）：服务端数据层、设置、任务、随手记、图书馆全部集合与书籍文件/索引/字体均已迁到 `data/`，备份已补全；只剩 Stage 7 收尾（释放旧数据、文档更新） |
 | M3 桌面窗口可用 | Edge 安装为应用后，日常使用一周无障碍 | ⬜ 未开始 |
 | M4 薄壳可用（可选） | Electron 启动 → 自动起服务 → 加载页面；托盘、单实例正常 | ⬜ 有备份分支可参考 |
 

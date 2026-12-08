@@ -423,7 +423,10 @@ function createRequestHandler() {
        简单请求能绕过预检；令牌是主要防线，这一层是同源侧的纵深防御。 */
     if (req.method !== 'GET' && req.method !== 'HEAD' && !isSameOrigin(req)) return send(res, 403, { error: '拒绝跨站调用' });
     if (u.startsWith('/api/') && u !== '/api/ping') {
-      const got = String(req.headers['x-wb-token'] || '');
+      let got = String(req.headers['x-wb-token'] || '');
+      /* GET/HEAD 允许把令牌放查询参数：封面是 <img src> 直接加载的，浏览器不会给它带自定义头。
+         只对读方法开放；PUT/DELETE 必须用请求头——令牌出现在 URL 里更容易被日志/历史带走。 */
+      if (!got && (req.method === 'GET' || req.method === 'HEAD')) got = String(url.searchParams.get('t') || '');
       const valid = got.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(TOKEN));
       if (!valid) return send(res, 401, { error: '本机令牌无效，请刷新页面' });
     }

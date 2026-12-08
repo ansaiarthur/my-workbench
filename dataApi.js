@@ -142,6 +142,72 @@ async function resolveBinary(dataDir, dirRel, id, preferredExt) {
   return stat && stat.isFile() ? { abs, stat, ext: path.extname(hit).toLowerCase() } : null;
 }
 
+/* ---------- 删除文件 ---------- */
+
+/* 删除一个已经过 dataStore.inDataRoot 校验的绝对路径。
+   为什么删除要幂等：删除接口会被页面重试（网络抖动、用户连点「删除」），
+   「文件已经不在了」是删除成功后的正常终态，不该报 404/500；
+   所以目标不存在返回 false 而不是抛错，调用方可以安全地重复调用。 */
+async function unlinkFileAt(abs) {
+  const st = await fileStatOrNull(abs);
+  if (!st || !st.isFile()) return false;
+  try {
+    await fsp.unlink(abs);
+    return true;
+  } catch (e) {
+    /* stat 与 unlink 之间可能被另一个并发 DELETE 抢先删掉：ENOENT 视为目标状态已达成 */
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
+    throw e;
+  }
+}
+
+/* 按相对路径删除单个文件（索引、字体）。路径始终先过 dataStore.inDataRoot，
+   与读取接口同一套校验，不因为新增删除能力就放宽。 */
+async function deleteFileIfExists(dataDir, rel) {
+  return unlinkFileAt(dataStore.inDataRoot(dataDir, rel));
+}
+
+/* 删除某本书/封面的所有「<id>.<任意扩展名>」文件。
+   为什么必须扫扩展名：上传时实际文件名是 <id>.<ext>，扩展名由 ?ext 决定
+   （封面可能是 .jpg 也可能是 .png），而 DELETE 的 URL 里只有 <id>。
+   若像 GET 那样只按默认扩展名删，换了扩展名的文件就会继续留在磁盘上变成孤儿，
+   所以这里扫目录、删掉所有匹配项，而不是只删一个。
+   为什么不能直接复用 resolveBinary：它只返回「第一个命中」的文件，且优先返回默认扩展名；
+   一本书同时存在 .epub 与 .png 时，用它只会删掉其中一个，另一个依旧是孤儿。
+   为什么删除要幂等：前端删除书籍通常是「删记录 + 删文件」两步，重试可能重发 DELETE；
+   目标不存在属于正常终态，返回 deleted:false 而不是 404/500，调用方可安全重试。 */
+async function deleteBinaryAll(dataDir, dirRel, id) {
+  const dirAbs = dataStore.inDataRoot(dataDir, dirRel);
+  let names;
+  try {
+    names = await fsp.readdir(dirAbs);
+  } catch (e) {
+    /* 目录不存在 = 没有任何可删的文件，等价于「目标不存在」 */
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
+    throw e;
+  }
+  const prefix = id + '.';
+  let deleted = false;
+  for (const name of names) {
+    /* Windows 文件名不区分大小写：id 的大小写与磁盘上的实际文件名不一致时也要能删到。
+       前缀带「.」且只比前缀：删 bk1 不会误伤 bk10.epub。 */
+    const key = process.platform === 'win32' ? name.toLowerCase() : name;
+    const want = process.platform === 'win32' ? prefix.toLowerCase() : prefix;
+    if (!key.startsWith(want) || key.endsWith('.tmp')) continue;
+
+    let abs;
+    try {
+      abs = dataStore.inDataRoot(dataDir, `${dirRel}/${name}`);
+    } catch {
+      /* 目录里若有当前平台不允许的文件名（如保留设备名），不把它当作可删除目标；
+         跳过比让整个 DELETE 变成 500 更符合「尽力清理孤儿」的语义。 */
+      continue;
+    }
+    if (await unlinkFileAt(abs)) deleted = true;
+  }
+  return deleted;
+}
+
 /* Range 只做单区间（bytes=start-end / bytes=start- / bytes=-suffix）。
    多区间（parts）在阅读器场景用不到，明确不支持比半吊子实现好。 */
 function parseRange(header, size) {
@@ -349,7 +415,12 @@ async function handleBookBinary(req, res, parts, ctx, query, kind) {
     const r = await dataStore.atomicWriteStream(ctx.dataDir, target, req);
     return ctx.send(res, 200, { ok: true, path: target, size: r.size });
   }
-  throw new HttpError(405, '二进制接口只支持 GET / PUT');
+  if (req.method === 'DELETE') {
+    /* 不能只删默认扩展名：同一本书可能先后以不同扩展名上传过，全部清掉才算真删除 */
+    const deleted = await deleteBinaryAll(ctx.dataDir, dirRel, id);
+    return ctx.send(res, 200, { ok: true, deleted });
+  }
+  throw new HttpError(405, '二进制接口只支持 GET / PUT / DELETE');
 }
 
 async function handleIndex(req, res, parts, ctx) {
@@ -368,7 +439,12 @@ async function handleIndex(req, res, parts, ctx) {
     await dataStore.atomicWrite(ctx.dataDir, rel, chunks);
     return ctx.send(res, 200, { ok: true, count: chunks.length });
   }
-  throw new HttpError(405, '索引接口只支持 GET / PUT');
+  if (req.method === 'DELETE') {
+    /* 只删 <bookId>.json 这一个文件：不能扫目录按前缀删，否则会误伤别的书的索引 */
+    const deleted = await deleteFileIfExists(ctx.dataDir, rel);
+    return ctx.send(res, 200, { ok: true, deleted });
+  }
+  throw new HttpError(405, '索引接口只支持 GET / PUT / DELETE');
 }
 
 async function handleFonts(req, res, parts, ctx) {
@@ -386,7 +462,12 @@ async function handleFonts(req, res, parts, ctx) {
     const r = await dataStore.atomicWriteStream(ctx.dataDir, rel, req);
     return ctx.send(res, 200, { ok: true, path: rel, size: r.size });
   }
-  throw new HttpError(405, '字体接口只支持 GET / PUT');
+  if (req.method === 'DELETE') {
+    /* 字体名自带扩展名，按完整文件名直接删；rel 只来自 safeSegment + inDataRoot */
+    const deleted = await deleteFileIfExists(ctx.dataDir, rel);
+    return ctx.send(res, 200, { ok: true, deleted });
+  }
+  throw new HttpError(405, '字体接口只支持 GET / PUT / DELETE');
 }
 
 /* ---------- 迁移导入 ---------- */

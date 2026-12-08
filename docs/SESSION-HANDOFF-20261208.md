@@ -605,5 +605,64 @@ Stage 6 搬文件时还要再改一遍，是明确返工。整体搬一次更简
 
 ---
 
-**一句话**：main 在 P3 基线上完成了迁移 Stage 0–5——`server.js` 导出化、`dataStore.js`、`dataApi.js`（含 migration 与范围过滤）、
-`zipStore.js`、`settingsSync.js`、任务/随手记/图书馆小集合双适配器；507 条单测 + 168 条本阶段探针断言全绿。下一步 Stage 6。
+## 17. 2026-12-08 20:58 数据迁移 Stage 6 完成（书籍/文件/索引/字体/备份补全）
+
+### 1. 改动
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `assets/js/lib/storage.js` | 改 | `ServerAdapter` 补完 books / chunks / `exportAll` / `importAll`；新增 `assetUrl` / `withToken` / `stripToken` / `requestRaw` / `fetchBlob` / `importInBatches` / `migrateBooksFromIdb` / `migrateChunksFromIdb` |
+| `assets/js/lib/fontProvider.js` | 改 | 服务端模式下字体存文件 + meta 只记文件名；`restore()` 两种历史形态都认 |
+| `server.js` | 改 | 令牌校验对 **GET/HEAD** 允许 `?t=` 查询参数（`<img>` 带不了自定义头）；写操作仍强制请求头 |
+| `dataApi.js` | 改 | 新增 4 个 DELETE：书籍文件 / 封面 / 索引 / 字体（子智能体完成，111 条测试） |
+| `tools/probes/_probe82.html` / `.js` | 新建 | 29 条断言，自带快照与恢复 |
+
+### 2. 关键设计（下次改动前先看）
+
+1. **书籍记录里 `file`/`cover` 是 URL 字符串，不是 Blob。** `listBooks` 返回的封面 URL 带 `?t=<令牌>`，
+   `shelf.js` 原本就支持「字符串当 src」，所以书架零改动。
+2. **`getBook` 把文件取成 Blob**，`reader.js` 的 `state.view.open(state.book.file)` 一行没改。
+   只在打开某本书时发生一次，内存里同时只有一本。
+3. **`putBook` 先传文件再写元数据**。顺序反了会出现「书架上有书但点开报错」。
+4. **删除级联**：`deleteBook` 必须调 4 个 DELETE，否则 `data/` 里堆孤儿文件、备份越来越大。
+   删除按 `<id>.*` 扫目录删所有扩展名（换过格式的书不能只删默认扩展名）。
+5. **备份已补全**：`exportAll` 把书籍二进制取成 Blob 打包、chunks 从按书拆的 index 拼回平铺数组；
+   `importAll` 反向拆分组装。**`__partial` 标记已移除**，Stage 5 那个「部分备份」的坑填上了。
+6. **字体**：IDB 模式仍存 `ArrayBuffer`，服务端模式改存文件。`restore()` 两种都认，老数据不用迁。
+
+### 3. 验证
+
+| 项 | 结果 |
+|---|---|
+| `_probe82`（Stage 6） | ✅ 29 / 29 |
+| `_probe52` / `_probe77` / `_probe71` | ✅ 27 / 10 / 16 |
+| `_probe19` 搜索全链路 | ✅ 通过（`globalJump` 正常） |
+| `_probe14` 标注闭环 | ✅ 输出与改动前**逐字一致** |
+| 全量单测 10 个文件 | ✅ **535 条**（`dataApi` 83→111，含子智能体新增的 28 条删除测试） |
+| **真实应用** | ✅ 打开 `/#/library` 后示例书自动迁移：`data/library/books/<id>.epub` 8166 字节 + `data/library/index/<id>.json` 9502 字节落盘；`getBook` 返回 8166 字节 Blob；书库显示「共 1 本」 |
+
+### 4. 未覆盖
+
+`fontProvider.add()` 需要真实可解析的字体文件，探针里没有样本（硬造字节 `FontFace.load()` 会失败）。
+字体只验证了「文件 + meta 文件名」的服务端存储路径；`add()` 的浏览器端逻辑靠代码审查 + 既有 `_probe55e`
+（字体切换）间接覆盖。要彻底覆盖，需要在 `assets/` 里放一个几 KB 的测试字体文件。
+
+### 5. 关于 `data/` 里的真实数据
+
+迁移已经在真实运行中生效：`data/settings/`（AI 配置、主题 `moye`）、`data/notes/`、`data/tasks/`、
+`data/library/books/`（示例书）。**不要再清空 `data/`**。
+探针 78–82 都自带快照恢复，但恢复只覆盖集合 JSON，二进制文件不会自动清理——
+跑完探针后如果看到 `bk7.*` / `bkLegacy.*` 之类文件，那是测试残留，可以手工删。
+
+### 6. 下一步：Stage 7（收尾）
+
+- 三个库的 `*.legacy-idb.*` 只保留给「释放旧数据」；业务代码不再引用（代码里已无直接 `indexedDB` 业务调用）。
+- 更新 README 的「数据存储」「备份」章节与 `ARCHITECTURE-MODULES.md`。
+- 用户确认后提供「释放旧数据」按钮（删除三个旧库与旧 localStorage key），**需二次确认并先自动备份**。
+- `docs/DATA-MIGRATION.md` 第 7 节验收清单逐条打勾。
+
+---
+
+**一句话**：main 在 P3 基线上完成了迁移 Stage 0–6——服务端数据层、设置、任务、随手记、图书馆全部数据
+（含书籍文件、封面、索引、字体）都已迁到 `data/`，备份已补全；535 条单测 + 197 条本阶段探针断言全绿。
+只剩 Stage 7 收尾（释放旧数据、文档更新）。

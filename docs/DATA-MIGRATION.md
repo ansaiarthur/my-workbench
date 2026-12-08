@@ -284,8 +284,8 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 | Stage 3 | 任务管理 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe79` 20 条） |
 | Stage 4 | 随手记 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe80` 28 条） |
 | Stage 5 | 图书馆元数据与小集合 | ✅ **2026-12-08 完成**（8 个小集合；books/chunks 改到 Stage 6，`_probe81` 40 条） |
-| Stage 6 | 书籍元数据 / 文件 / 封面 / 索引 / 字体 | ⬜ 下一步 |
-| Stage 7 | 收尾、释放旧数据 | ⬜ |
+| Stage 6 | 书籍元数据 / 文件 / 封面 / 索引 / 字体 | ✅ **2026-12-08 完成**（`_probe82` 29 条；备份已补全，去掉 `__partial`） |
+| Stage 7 | 收尾、释放旧数据 | ⬜ 下一步 |
 
 ### Stage 0：准备（不改数据）✅ 已完成（2026-12-08）
 
@@ -524,7 +524,7 @@ IndexedDB 两条旧任务整批迁移且 id 保留、服务端非空时不重复
 另复跑图书馆回归：`_probe14`（输出与改动前**逐字一致**）、`_probe52`(27)、`_probe77`(10)、`_probe71`(16)、
 `_probe19`（全链路）全部通过。
 
-### Stage 6：书籍元数据、文件、封面、全文索引、字体（下一步）
+### Stage 6：书籍元数据、文件、封面、全文索引、字体 ✅ 已完成（2026-12-08）
 
 > Stage 5 范围调整后，这一阶段变重了：原本只搬文件与索引，现在还包含 `books` 元数据与字体。
 
@@ -533,11 +533,50 @@ IndexedDB 两条旧任务整批迁移且 id 保留、服务端非空时不重复
 - 打开书时 `getBook` 做「元数据来自服务端 + Blob 由 `fileSource` 从服务端取」的合并；不再回 IDB 兜底。
 - `chunks` 按书上传到 `/api/data/library/index/:bookId`；`chunkCache` 的失效事件保持不变。
 - 字体：`meta.fonts` 的 `ArrayBuffer` 写成 `data/fonts/<name>.woff2`，`meta.json` 只留文件名。
-- **补上 Stage 5 留下的缺口**：`storage.exportAll()` / `importAll()` 要覆盖服务端集合与书籍文件，
-  去掉 `__partial` 标记；否则用户拿到的备份始终缺一半数据。
+- **补上 Stage 5 留下的缺口**：`storage.exportAll()` / `importAll()` 要覆盖服务端集合与书籍文件，去掉 `__partial` 标记。
 - 全部成功后写 `manifest.lastMigration`，并在设置页显示「迁移完成，旧数据占用 X MB，可释放」。
 - 验证：打开 2000 章测试书，解析与搜索正常；删除一本书后，`books/`、`covers/`、`index/` 三处文件同步消失；
   **备份 → 清空 → 恢复** 后 8 个小集合 + 书籍元数据 + 文件全部一致。
+
+**已落地**（`storage.js` 的 `ServerAdapter` 补完 books / chunks / 备份，`fontProvider` 改双形态）：
+
+| 数据 | 落盘位置 | 说明 |
+|---|---|---|
+| 书籍元数据 | `library/collections/books.json` | `file` / `cover` 是 URL 字符串，**不是 Blob** |
+| 书籍文件 | `library/books/<id>.<ext>` | 流式上传（512MB 上限），支持 Range 读取 |
+| 封面 | `library/covers/<id>.<ext>` | 同上 |
+| 全文索引 | `library/index/<bookId>.json` | 按书拆文件，删书即删索引 |
+| 字体 | `library/fonts/<名字>.<扩展名>` | `meta.fonts` 只记文件名，不再存 `ArrayBuffer` |
+
+关键实现点：
+
+1. **`putBook` 先传文件、再写元数据**。反过来的话元数据先落盘但文件传失败，书架上会多一本
+   「点开就报错」的书；先传文件最坏只留一个孤儿文件，不影响使用。
+2. **`getBook` 把文件取成 Blob**，所以 `reader.js` 一行没改（`state.view.open(state.book.file)` 照旧）。
+   只在打开某本书时发生一次，内存里同时只有一本（性能契约 C2）。
+3. **`listBooks` 不碰 Blob**，封面是带令牌的 URL。`shelf.js` 原本就支持 `cover` 是字符串，直接当 `<img src>` 用。
+   为此 `server.js` 的令牌校验对 **GET/HEAD** 允许 `?t=` 查询参数——`<img>` 带不了自定义请求头；
+   写操作仍强制走请求头（令牌不该出现在写请求的 URL 里）。
+4. **删除级联**：新增 `DELETE .../books/:id/file|cover`、`DELETE .../library/index/:bookId`、
+   `DELETE .../library/fonts/:name`。删除按 `<id>.*` 扫目录删**所有扩展名**，
+   不能只删默认扩展名（否则换过格式的书会留孤儿）。删除是幂等的：不存在返回 `deleted: false` 而不是 404。
+5. **备份补全**：`exportAll` 现在把书籍二进制取成 Blob 一起打包（否则换台机器恢复出来全是打不开的书），
+   `chunks` 从按书拆的 index 文件拼回平铺数组；`importAll` 反向拆分组装。**`__partial` 标记已移除。**
+6. **字体**：IndexedDB 模式仍把 `ArrayBuffer` 存 meta（能存结构化对象），
+   服务端模式改成文件 + 文件名。`restore()` 两种形态都认，老数据不用迁。
+
+**验收**（`_probe82`，29 条断言）：`putBook` 后元数据是 URL 且二进制真的上传；`listBooks` 封面是带令牌 URL、
+不含 Blob；`getBook` 取回 Blob 且字节一致；`chunks` 读写与清空；**删书级联三处 404**；
+`exportAll` 带书籍 Blob 与平铺 chunks、无 `__partial`；`importAll` 回环后书与文件都能用；
+IndexedDB 旧书（含 Blob）连同文件一起迁移——全部通过。
+
+**真实应用验证**：打开 `/#/library` 后 `mw.data.mode` 为 `server`，示例书自动迁移——
+`data/library/books/<id>.epub`（8166 字节）与 `data/library/index/<id>.json`（9502 字节）都落了盘，
+`getBook` 返回 8166 字节的 Blob，书库正常显示「共 1 本」。
+
+**未覆盖**：`fontProvider.add()` 需要真实可解析的字体文件，探针里没有样本，
+硬造字节会让 `FontFace.load()` 失败，因此字体只验证了「文件 + meta 文件名」的服务端存储路径，
+`add()` 的浏览器端逻辑靠代码审查与既有 `_probe55e`（字体切换）间接覆盖。
 
 ### Stage 7：收尾
 

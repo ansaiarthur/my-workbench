@@ -209,6 +209,55 @@ async function main() {
   ok('字体下载一致', (await raw('GET', '/api/data/library/fonts/思源.woff2', { asBuffer: true })).buf.equals(font));
   eq('非法字体扩展名 → 400', (await raw('PUT', '/api/data/library/fonts/x.exe', { body: font })).status, 400);
 
+  /* ---------- 二进制删除：孤儿清理 + 幂等 ---------- */
+  /* 为什么要专门测多扩展名：磁盘上的实际文件名是 <id>.<扩展名>，URL 里却只有 id。
+     只删默认扩展名的实现能通过「传 .epub 再删」的用例，却会把 .png 版继续留在磁盘上。 */
+  const delBookEpub = Buffer.from('BOOK-EPUB');
+  const delBookPng = Buffer.from('BOOK-PNG');
+  eq('上传待删书籍（epub）', (await raw('PUT', '/api/data/library/books/del-book/file', { body: delBookEpub, headers: { 'Content-Type': 'application/octet-stream' } })).status, 200);
+  eq('同书再上传 png', (await raw('PUT', '/api/data/library/books/del-book/file?ext=png', { body: delBookPng, headers: { 'Content-Type': 'image/png' } })).status, 200);
+  const delBook = await raw('DELETE', '/api/data/library/books/del-book/file');
+  eq('DELETE 书籍文件 → 200', delBook.status, 200);
+  eq('DELETE 书籍文件 → deleted:true', delBook.json, { ok: true, deleted: true });
+  eq('删除后 GET 书籍文件 → 404', (await raw('GET', '/api/data/library/books/del-book/file')).status, 404);
+  ok('删除后 .epub 已从磁盘移除', !fs.existsSync(path.join(dataDir, 'library', 'books', 'del-book.epub')));
+  ok('删除后 .png 也已移除（不是只删默认扩展名）', !fs.existsSync(path.join(dataDir, 'library', 'books', 'del-book.png')));
+  eq('重复 DELETE 书籍文件 → deleted:false（幂等）', (await raw('DELETE', '/api/data/library/books/del-book/file')).json, { ok: true, deleted: false });
+
+  const delCover = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  eq('上传待删封面（png）', (await raw('PUT', '/api/data/library/books/del-cover/cover?ext=png', { body: delCover, headers: { 'Content-Type': 'image/png' } })).status, 200);
+  eq('DELETE 封面 → deleted:true', (await raw('DELETE', '/api/data/library/books/del-cover/cover')).json, { ok: true, deleted: true });
+  eq('删除后 GET 封面 → 404', (await raw('GET', '/api/data/library/books/del-cover/cover')).status, 404);
+  eq('重复 DELETE 封面 → deleted:false', (await raw('DELETE', '/api/data/library/books/del-cover/cover')).json, { ok: true, deleted: false });
+
+  /* 索引只删 <bookId>.json；同目录下别的书的索引必须原样保留 */
+  eq('写待删索引', (await raw('PUT', '/api/data/library/index/del-index', { body: [{ index: 0, text: 'x' }] })).json.count, 1);
+  eq('写另一个索引（用于验证不误删）', (await raw('PUT', '/api/data/library/index/keep-index', { body: [{ index: 0, text: 'keep' }] })).status, 200);
+  eq('DELETE 索引 → deleted:true', (await raw('DELETE', '/api/data/library/index/del-index')).json, { ok: true, deleted: true });
+  eq('删除后 GET 索引 → 404', (await raw('GET', '/api/data/library/index/del-index')).status, 404);
+  eq('别的书的索引未被误删', (await raw('GET', '/api/data/library/index/keep-index')).status, 200);
+  eq('重复 DELETE 索引 → deleted:false', (await raw('DELETE', '/api/data/library/index/del-index')).json, { ok: true, deleted: false });
+
+  /* 字体名自带扩展名，按完整文件名删；同时验证中文名能通过 safeSegment */
+  const delFont = Buffer.from([0x77, 0x4f, 0x46, 0x32]);
+  eq('上传待删字体', (await raw('PUT', '/api/data/library/fonts/待删字体.woff2', { body: delFont, headers: { 'Content-Type': 'font/woff2' } })).status, 200);
+  eq('DELETE 字体 → deleted:true', (await raw('DELETE', '/api/data/library/fonts/待删字体.woff2')).json, { ok: true, deleted: true });
+  eq('删除后 GET 字体 → 404', (await raw('GET', '/api/data/library/fonts/待删字体.woff2')).status, 404);
+  eq('重复 DELETE 字体 → deleted:false', (await raw('DELETE', '/api/data/library/fonts/待删字体.woff2')).json, { ok: true, deleted: false });
+
+  /* 目标不存在时四条 DELETE 都应是 200 + deleted:false，而不是 404/500 */
+  eq('删除不存在的书籍文件 → deleted:false', (await raw('DELETE', '/api/data/library/books/no-such-book/file')).json, { ok: true, deleted: false });
+  eq('删除不存在的封面 → deleted:false', (await raw('DELETE', '/api/data/library/books/no-such-book/cover')).json, { ok: true, deleted: false });
+  eq('删除不存在的索引 → deleted:false', (await raw('DELETE', '/api/data/library/index/no-such-book')).json, { ok: true, deleted: false });
+  eq('删除不存在的字体 → deleted:false', (await raw('DELETE', '/api/data/library/fonts/no-such-font.woff2')).json, { ok: true, deleted: false });
+
+  /* 路径攻击：编码后的 ../ 不能被当成路径，更不能删到 data 目录之外 */
+  const victim = path.join(tmpRoot, 'delete-victim.txt');
+  fs.writeFileSync(victim, 'DO-NOT-DELETE');
+  const attack = await raw('DELETE', '/api/data/library/books/..%2F..%2Fdelete-victim.txt/file');
+  ok('DELETE 路径攻击被拒（400/404）', attack.status === 400 || attack.status === 404, String(attack.status));
+  ok('路径攻击没有删到 data 之外的文件', fs.existsSync(victim) && fs.readFileSync(victim, 'utf8') === 'DO-NOT-DELETE');
+
   /* ---------- 备份 / 恢复 ---------- */
   const bk = await raw('POST', '/api/data/backup');
   eq('备份 200', bk.status, 200, bk.text);

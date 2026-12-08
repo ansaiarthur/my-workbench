@@ -529,6 +529,116 @@ async function request(method, url, body) {
 }
 const colUrl = (col, q) => `/api/data/library/${col}${q || ''}`;
 
+/* 书籍二进制与索引的 URL。记录里存不带令牌的干净路径，读的时候再补令牌：
+   这样数据库里不会因为令牌轮换而存下一堆失效 URL。 */
+const assetUrl = (id, kind) => `/api/data/library/books/${encodeURIComponent(id)}/${kind}`;
+function withToken(url) {
+  if (typeof url !== 'string' || !url.startsWith('/api/')) return url;
+  if (!token()) return url;
+  return url + (url.includes('?') ? '&' : '?') + 't=' + encodeURIComponent(token());
+}
+function stripToken(url) {
+  if (typeof url !== 'string') return url;
+  return url.replace(/([?&])t=[^&]*&?/, '$1').replace(/[?&]$/, '');
+}
+/* 从文件名取扩展名；没有就返回空串，由调用方给默认值。
+   只留字母数字，防止文件名里带奇怪字符拼进查询参数。 */
+function extOf(name) {
+  const m = /\.([a-z0-9]{1,8})$/i.exec(String(name || ''));
+  return m ? m[1].toLowerCase() : '';
+}
+
+/* 二进制上传：不能走 request()——那边会 JSON.stringify 把 Blob 变成 {} */
+async function requestRaw(method, url, blob) {
+  const r = await fetch(url, {
+    method,
+    headers: { 'x-wb-token': token() },
+    body: blob,
+    cache: 'no-store'
+  });
+  if (!r.ok) {
+    let msg = `二进制上传失败 ${r.status}`;
+    try { const j = await r.json(); if (j && j.error) msg = j.error; } catch { /* 非 JSON */ }
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+async function fetchBlob(url) {
+  const r = await fetch(withToken(url), { headers: { 'x-wb-token': token() }, cache: 'no-store' });
+  if (!r.ok) throw new Error(`读取文件失败 ${r.status}`);
+  return r.blob();
+}
+
+/* 分批导入一个集合。空数组也要发一次空批——迁移导入是「替换」语义，
+   不发就清不掉服务端原有的数据。 */
+async function importInBatches(col, rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) {
+    await request('POST', '/api/data/migration/import', {
+      module: 'library', collection: col, records: [], batchIndex: 0, totalBatches: 1
+    });
+    return;
+  }
+  const BATCH = 1000;
+  const totalBatches = Math.ceil(list.length / BATCH);
+  for (let i = 0; i < totalBatches; i++) {
+    await request('POST', '/api/data/migration/import', {
+      module: 'library', collection: col,
+      records: list.slice(i * BATCH, (i + 1) * BATCH),
+      batchIndex: i, totalBatches
+    });
+  }
+}
+
+/* 书籍从 IDB 接管：先把 Blob 传上去，再把元数据里的 file/cover 换成 URL。
+   顺序不能反——元数据先落盘而文件传失败，书架上会多一本点开报错的书。 */
+async function migrateBooksFromIdb() {
+  const serverCount = await countCol('books');
+  if (serverCount > 0) return { migrated: 0 };
+  let legacy = [];
+  try { legacy = await all('books'); } catch { legacy = []; }
+  if (!legacy.length) return { migrated: 0 };
+  const records = [];
+  for (const b of legacy) {
+    if (!b || b.id == null) continue;
+    const out = { ...b };
+    if (b.file instanceof Blob) {
+      const ext = extOf(b.file.name) || 'epub';
+      await requestRaw('PUT', `${assetUrl(b.id, 'file')}?ext=${ext}`, b.file);
+      out.file = assetUrl(b.id, 'file');
+    }
+    if (b.cover instanceof Blob) {
+      const ext = extOf(b.cover.name) || 'jpg';
+      await requestRaw('PUT', `${assetUrl(b.id, 'cover')}?ext=${ext}`, b.cover);
+      out.cover = assetUrl(b.id, 'cover');
+    }
+    records.push(out);
+  }
+  await importInBatches('books', records);
+  return { migrated: records.length };
+}
+
+/* 全文索引从 IDB 接管：按书判断，服务端已有该书的索引就不动。
+   一本书一个文件（library/index/<bookId>.json），和 Stage 0 定的布局一致。 */
+async function migrateChunksFromIdb() {
+  let books = [];
+  try { books = await listAll('books'); } catch { return { migrated: 0 }; }
+  let count = 0;
+  for (const b of books) {
+    try {
+      const existing = await request('GET', `/api/data/library/index/${encodeURIComponent(b.id)}`);
+      if (Array.isArray(existing) && existing.length) continue;
+    } catch { /* 404 表示还没有索引，继续迁移 */ }
+    let chunks = [];
+    try { chunks = await all('chunks', b.id); } catch { chunks = []; }
+    if (!chunks.length) continue;
+    await request('PUT', `/api/data/library/index/${encodeURIComponent(b.id)}`, chunks);
+    count++;
+  }
+  return { migrated: count };
+}
+
 /* 分页读全量。不能只发一次 limit=1000——卡片/复习日志可能上万，
    只取第一页会让「按书聚合」「导出」这类操作静默漏数据。 */
 async function listAll(col, filter) {
@@ -572,37 +682,100 @@ async function byIds(col, ids) {
 const ServerAdapter = {
   name: 'server',
 
-  /* 首次接管：服务端某集合为空而浏览器旧库有数据时，整批搬上去。
-     逐集合判断——用户可以只迁一部分，不会因为某一个集合服务端已有数据就整体跳过。
-     分批导入（每批 1000）避免单请求过大。读旧库失败按「没有旧数据」处理。 */
+  /* 首次接管：逐集合判断「服务端为空而浏览器旧库有数据」才搬，避免覆盖用户已经用起来的数据。
+     书籍单独处理：它的 file/cover 是 Blob，必须先上传二进制再写元数据，
+     不能和普通集合一样直接 JSON 导入（Blob 会被序列化成 {}，书就打不开了）。 */
   async init() {
+    await migrateBooksFromIdb();
     for (const col of SERVER_COLLECTIONS) {
       const serverCount = await countCol(col);
       if (serverCount > 0) continue;
       let legacy = [];
       try { legacy = await all(col); } catch { legacy = []; }
       if (!legacy.length) continue;
-      const BATCH = 1000;
-      const totalBatches = Math.ceil(legacy.length / BATCH);
-      for (let i = 0; i < totalBatches; i++) {
-        await request('POST', '/api/data/migration/import', {
-          module: 'library', collection: col,
-          records: legacy.slice(i * BATCH, (i + 1) * BATCH),
-          batchIndex: i, totalBatches
-        });
-      }
+      await importInBatches(col, legacy);
+    }
+    await migrateChunksFromIdb();
+    return true;
+  },
+
+  /* ── books / chunks：Stage 6 起也走服务端 ──
+     书籍记录在服务端只存元数据，file/cover 是相对 URL 字符串（不再存 Blob）；
+     真正的二进制放在 library/books/<id>.<ext> 与 library/covers/ 下。
+     这样 listBooks 不会把几十 MB 的书读进内存（性能契约 C2）。 */
+
+  async listBooks() {
+    const rows = await listAll('books');
+    /* 封面要能直接塞进 <img src>：URL 上补令牌。令牌本来就写在页面 meta 里，
+       放进 src 不比现在更暴露；不加的话 <img> 带不了自定义头，封面会 401。 */
+    return rows.map(b => ({ ...b, cover: withToken(b.cover) }));
+  },
+
+  /* 打开书时把文件取成 Blob 再交给 foliate —— 调用点（reader.js）完全不用改。
+     只在「打开这本书」时发生一次，内存里同时只有一本。 */
+  async getBook(id) {
+    const rec = (await byIds('books', [id]))[0] || null;
+    if (!rec) return null;
+    const out = { ...rec, cover: withToken(rec.cover) };
+    if (typeof rec.file === 'string' && rec.file) {
+      try { out.file = await fetchBlob(rec.file); }
+      catch (e) { console.warn('书籍文件读取失败：', e && e.message || e); out.file = null; }
+    }
+    return out;
+  },
+
+  /* 保存书籍：元数据写集合，Blob 走流式上传，记录里只留 URL。
+     顺序很重要——先传文件再写元数据。反过来的话，元数据先落盘但文件传失败，
+     书架上会出现一本「点开没内容」的书；先传文件最多留个孤儿文件，不影响使用。 */
+  async putBook(rec) {
+    const { file, cover, ...meta } = rec;
+    const out = { ...meta };
+    if (file instanceof Blob) {
+      const ext = extOf(file.name) || 'epub';
+      await requestRaw('PUT', `${assetUrl(rec.id, 'file')}?ext=${ext}`, file);
+      out.file = assetUrl(rec.id, 'file');
+    } else if (typeof file === 'string' && file) {
+      out.file = stripToken(file);
+    }
+    if (cover instanceof Blob) {
+      const ext = extOf(cover.name) || 'jpg';
+      await requestRaw('PUT', `${assetUrl(rec.id, 'cover')}?ext=${ext}`, cover);
+      out.cover = assetUrl(rec.id, 'cover');
+    } else if (typeof cover === 'string' && cover) {
+      out.cover = stripToken(cover);
+    }
+    const saved = await putCol('books', out);
+    return { ...saved, cover: withToken(saved.cover) };
+  },
+
+  /* 删除书籍要连带清理文件、封面与索引，否则 data/ 里会堆孤儿文件，
+     备份也会越打越大（Stage 6 验收明确要求三处同步消失）。 */
+  async deleteBook(id) {
+    await delCol('books', id);
+    for (const [m, url] of [
+      ['DELETE', assetUrl(id, 'file')],
+      ['DELETE', assetUrl(id, 'cover')],
+      ['DELETE', `/api/data/library/index/${encodeURIComponent(id)}`]
+    ]) {
+      try { await request(m, url); } catch { /* 文件本来就不存在时不算失败 */ }
     }
     return true;
   },
 
-  /* ── books / chunks：仍走 IndexedDB（Stage 6 再搬） ── */
-  listBooks: () => IndexedDBAdapter.listBooks(),
-  getBook: id => IndexedDBAdapter.getBook(id),
-  putBook: rec => IndexedDBAdapter.putBook(rec),
-  deleteBook: id => IndexedDBAdapter.deleteBook(id),
-  listChunks: bookId => IndexedDBAdapter.listChunks(bookId),
-  putChunks: (bookId, chunks) => IndexedDBAdapter.putChunks(bookId, chunks),
-  clearChunks: bookId => IndexedDBAdapter.clearChunks(bookId),
+  async listChunks(bookId) {
+    const r = await request('GET', `/api/data/library/index/${encodeURIComponent(bookId)}`);
+    return Array.isArray(r) ? r : [];
+  },
+  async putChunks(bookId, chunks) {
+    await request('PUT', `/api/data/library/index/${encodeURIComponent(bookId)}`, chunks);
+    window.dispatchEvent(new CustomEvent('wb:chunks-changed', { detail: { bookId } }));
+  },
+  async clearChunks(bookId) {
+    /* 没有 DELETE 时用 PUT 空数组也能清空；这里优先 DELETE（语义更直白），失败再退回空数组 */
+    try { await request('DELETE', `/api/data/library/index/${encodeURIComponent(bookId)}`); }
+    catch { await request('PUT', `/api/data/library/index/${encodeURIComponent(bookId)}`, []); }
+    window.dispatchEvent(new CustomEvent('wb:chunks-changed', { detail: { bookId } }));
+  },
 
   /* ── 八个集合 ── */
   listAnnotations: bookId => listAll('annotations', 'bookId:' + bookId),
@@ -680,17 +853,70 @@ const ServerAdapter = {
     return { books: idb.books, annotations, bookmarks, cards };
   },
 
-  /* 备份：**本阶段只导 IndexedDB 部分**（用户已确认的折中）。
-     注意这意味着已迁到服务端的 8 个集合不会进备份——所以结果里带 __partial 标记，
-     调用方应当在界面上明确告知用户，而不是让它看起来像一份完整备份。 */
+  /* 备份：完整备份（Stage 6 补全）。
+     books 要把二进制取成 Blob 一起带走，否则换台机器恢复出来全是打不开的书。
+     chunks 在服务端按书拆文件，而备份格式是平铺数组，这里拼回去。 */
   async exportAll() {
-    const out = await IndexedDBAdapter.exportAll();
-    out.__partial = true;
-    out.__notice = '本备份只包含浏览器本地部分；已迁移到服务端的标注/书签/会话/技能/卡片/复习日志/学习记录/元信息不在其中（Stage 6 完成后修复）。';
-    return out;
+    const tables = {};
+    for (const col of SERVER_COLLECTIONS) tables[col] = await listAll(col);
+    const books = await listAll('books');
+    tables.books = [];
+    for (const b of books) {
+      const rec = { ...b };
+      if (typeof b.file === 'string' && b.file) {
+        try { rec.file = await fetchBlob(b.file); } catch { rec.file = null; }
+      }
+      if (typeof b.cover === 'string' && b.cover) {
+        try { rec.cover = await fetchBlob(b.cover); } catch { rec.cover = null; }
+      }
+      tables.books.push(rec);
+    }
+    tables.chunks = [];
+    for (const b of tables.books) {
+      try {
+        const cs = await request('GET', `/api/data/library/index/${encodeURIComponent(b.id)}`);
+        if (Array.isArray(cs)) tables.chunks.push(...cs);
+      } catch { /* 这本书没有索引，跳过 */ }
+    }
+    return { __app: 'my-workbench', version: 1, exportedAt: new Date().toISOString(), tables };
   },
-  /* 导入同理：只写回 IndexedDB。与服务端集合的一致性由 Stage 6 的完整方案处理。 */
-  importAll: data => IndexedDBAdapter.importAll(data)
+
+  /* 恢复：整体替换。书籍 Blob 先上传再写元数据；chunks 按 bookId 分组写回 index/。 */
+  async importAll(data) {
+    if (!data || data.__app !== 'my-workbench' || !data.tables) throw new Error('不是本工作台的备份文件');
+    const books = Array.isArray(data.tables.books) ? data.tables.books : [];
+    const bookRecords = [];
+    for (const b of books) {
+      if (!b || b.id == null) continue;
+      const rec = { ...b };
+      if (b.file instanceof Blob) {
+        const ext = extOf(b.file.name) || 'epub';
+        await requestRaw('PUT', `${assetUrl(b.id, 'file')}?ext=${ext}`, b.file);
+        rec.file = assetUrl(b.id, 'file');
+      }
+      if (b.cover instanceof Blob) {
+        const ext = extOf(b.cover.name) || 'jpg';
+        await requestRaw('PUT', `${assetUrl(b.id, 'cover')}?ext=${ext}`, b.cover);
+        rec.cover = assetUrl(b.id, 'cover');
+      }
+      bookRecords.push(rec);
+    }
+    for (const col of SERVER_COLLECTIONS) {
+      await importInBatches(col, data.tables[col]);
+    }
+    await importInBatches('books', bookRecords);
+    const chunks = Array.isArray(data.tables.chunks) ? data.tables.chunks : [];
+    const byBook = new Map();
+    for (const c of chunks) {
+      if (!c || !c.bookId) continue;
+      if (!byBook.has(c.bookId)) byBook.set(c.bookId, []);
+      byBook.get(c.bookId).push(c);
+    }
+    for (const [bookId, list] of byBook) {
+      await request('PUT', `/api/data/library/index/${encodeURIComponent(bookId)}`, list);
+    }
+    return true;
+  }
 };
 
 /* ── 适配器选择与对外门面 ── */

@@ -195,14 +195,11 @@ export const data = {
 > 方案、阶段划分与验收标准见 `docs/DATA-MIGRATION.md`；性能与桌面化约束见 `docs/PERF-CONTRACT.md`。
 > 迁移完成后「换端口 / 换浏览器 / 换桌面壳都不丢数据」。
 >
-> **当前进度**：数据迁移 **Stage 0–5 已完成**——`server.js` 已导出 `startServer({ port, dataDir })`，
-> 启动时自动建 `data/`；`dataApi.js` 提供全部 `/api/data/*` 接口（集合 CRUD、设置、书籍/封面/索引/字体二进制、
-> 分批迁移导入、备份恢复），路径校验与原子写入在 `dataStore.js`，ZIP 打包在 `zipStore.js`。
-> **设置**已改为「localStorage 同步缓存 + 服务端写透」（`settingsSync.js`）；
-> **任务管理**、**随手记**、**图书馆的 8 个小集合**（标注/书签/会话/技能/卡片/复习日志/学习记录/元信息）
-> 已改为双适配器，首次访问自动迁移。
-> **书籍文件、封面、全文索引与字体仍是 IndexedDB**（Stage 6）；
-> 因此**当前图书馆备份只含浏览器本地部分**（`exportAll` 带 `__partial` 标记），Stage 6 才补全。
+> **当前进度**：数据迁移 **Stage 0–6 已完成**——**全部业务数据已迁到服务端 `data/`**：
+> 设置、任务、随手记、图书馆（书籍元数据、书籍文件、封面、全文索引、字体、标注/书签/会话/技能/卡片/复习日志/学习记录/元信息）。
+> `server.js` 导出 `startServer({ port, dataDir })`；`dataApi.js` 提供 `/api/data/*`；`dataStore.js` 负责路径校验与原子写入；
+> `zipStore.js` 负责备份打包；各模块用双适配器（`mw.data.mode='idb'` 可回滚到 IndexedDB）。
+> 图书馆备份已补全（含书籍文件与索引）。只剩 Stage 7 收尾（释放旧数据、文档更新）。
 
 ### 三栏布局
 

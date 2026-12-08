@@ -160,6 +160,7 @@ rm -rf _p
 | `_probe79` | **任务管理服务端化（迁移 Stage 3）**：适配器选中 server / 增删改查落盘 / 同 id 更新不重复 / `summaryCounts` 四个数字 / `replaceAll` 整体替换 / IndexedDB 存量任务整批迁移且 id 保留 / 服务端非空时不重复导入。**注意：会改服务端任务，已自带快照与恢复** |
 | `_probe80` | **随手记服务端化（迁移 Stage 4）**：适配器选中 server / 增改不重复 / **排序（置顶优先 + updatedAt 倒序 + order 不参与）** / 回收自动补 `#已回收` 标签与 `recycledAt` / 恢复只移除该标签 / `purge`/`purgeAll` / 导出 JSON+MD / 导入回环 / IndexedDB 存量整批迁移。**注意：会改服务端便签，已自带快照与恢复** |
 | `_probe81` | **图书馆 8 个小集合服务端化（迁移 Stage 5）**：适配器 server / 8 集合 CRUD / 卡片到期队列（排除未来与暂停、按 due 排序）/ 按书队列 / `setCardsState` 保留 SM-2 字段 / 批量取 / 按书聚合 / `reviewLogs` 按 cardId / `meta` 键值 / `summaryStats` / **`books`+`chunks` 仍走 IDB 且服务端无对应文件** / `exportAll` 带 `__partial` / IndexedDB 存量标注迁移。**注意：会改服务端集合，已自带快照与恢复** |
+| `_probe82` | **图书馆书籍与索引服务端化（迁移 Stage 6）**：`putBook` 元数据为 URL 且二进制真的上传 / `listBooks` 封面是带令牌 URL 不含 Blob / `getBook` 取回 Blob 且字节一致 / `chunks` 读写清空 / **删书级联三处 404** / `exportAll` 带书籍 Blob 与平铺 chunks（无 `__partial`）/ `importAll` 回环 / IndexedDB 旧书连同文件迁移。**注意：会改服务端数据，已自带快照与恢复** |
 | `_probe60` `_probe61` `_probe62` | **布局可行性实验**（不是回归断言，保留作依据）：`column-count` 插入时跨列位移 269px → 分列贪心参差 220px → 列优先 + DP 与 `column-count` 参差完全一致 |
 
 ### 纯函数单测
@@ -174,10 +175,10 @@ node assets/js/views/tasks/taskStore.test.mjs  # 11 条：任务字段收口 / �
 node assets/js/lib/lruCache.test.mjs           # 56 条：LRU 淘汰顺序 / has 不续命 / 容量边界 / 非法容量
 node tools/dataStore.test.mjs                  # 91 条：路径越界拒绝 / 原子写 / manifest 幂等 / 损坏拒绝
 node tools/zipStore.test.mjs                   # 69 条：ZIP 往返 / CRC32 / deflate 读取 / Zip Slip 拒绝
-node tools/dataApi.test.mjs                    # 83 条：数据接口 CRUD / 分页过滤(含数值范围) / Range / 迁移分批 / 备份恢复 / 令牌与同源
+node tools/dataApi.test.mjs                    # 111 条：数据接口 CRUD / 分页过滤(含数值范围) / Range / 迁移分批 / 二进制删除 / 备份恢复 / 令牌与同源
 ```
 
-> 合计 **507 条**单测（P3 基线 208 + 本轮新增 299）。服务端用例全部使用系统临时目录，
+> 合计 **535 条**单测（P3 基线 208 + 本轮新增 327）。服务端用例全部使用系统临时目录，
 > 跑完自清理，不会在项目里留下 `data/`。
 > `tools/dataApi.test.mjs` 会真的起一个 `startServer({port:0})` 实例并走 HTTP，
 > 因为这一层的坑几乎都在 HTTP 边界上（令牌、同源、Range、流式上传），mock 掉等于跳过。
