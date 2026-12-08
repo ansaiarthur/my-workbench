@@ -6,20 +6,36 @@
 #
 # 用法：右键 →「使用 PowerShell 运行」，或在终端里 .\start.ps1
 # 可选：.\start.ps1 -Port 8762 换端口
+# 可选：.\start.ps1 -DataDir "D:\我的工作台数据" 把数据放到别的目录
+#       （数据迁移后所有业务数据都在数据目录里，不传就是 <项目>\data）
 
 param(
-    [int]$Port = 8761
+    [int]$Port = 8761,
+    [string]$DataDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
-# 切到脚本所在目录：双击运行时当前目录可能是 System32
+# node 的输出是 UTF-8，Windows 控制台默认 OEM 码页会把中文日志显示成乱码
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 Set-Location -LiteralPath $PSScriptRoot
+
+# 数据目录优先级：显式参数 > 环境变量 MW_DATA_DIR > <项目>\data
+if ($DataDir) {
+    $env:MW_DATA_DIR = $DataDir
+} elseif ($env:MW_DATA_DIR) {
+    $DataDir = $env:MW_DATA_DIR
+} else {
+    $DataDir = Join-Path $PSScriptRoot 'data'
+}
+if (-not [System.IO.Path]::IsPathRooted($DataDir)) {
+    $DataDir = Join-Path $PSScriptRoot $DataDir
+}
+$DataDir = [System.IO.Path]::GetFullPath($DataDir)
 
 $url = "http://127.0.0.1:$Port/"
 
 function Test-PortInUse {
     param([int]$P)
-    # 优先用 Get-NetTCPConnection（Windows 8+）；取不到时退回 .NET 探测
     try {
         return [bool](Get-NetTCPConnection -LocalPort $P -State Listen -ErrorAction SilentlyContinue)
     } catch {
@@ -37,7 +53,6 @@ function Test-PortInUse {
 
 function Test-IsOurServer {
     param([string]$U)
-    # 只认本项目：别的程序也可能占着 8761，那种情况不能当成功
     try {
         $r = Invoke-WebRequest -Uri "${U}api/ping" -UseBasicParsing -TimeoutSec 3
         return ($r.StatusCode -eq 200 -and $r.Content -match 'my-workbench')
@@ -49,12 +64,17 @@ function Test-IsOurServer {
 Write-Host ''
 Write-Host '  我的工作台' -ForegroundColor Cyan
 Write-Host "  目标地址：$url" -ForegroundColor DarkGray
+Write-Host "  数据目录：$DataDir" -ForegroundColor DarkGray
+if (-not (Test-Path -LiteralPath $DataDir)) {
+    Write-Host '            （还不存在，首次启动会自动创建）' -ForegroundColor DarkGray
+}
+Write-Host '  数据都在上面这个目录里；备份/换机器就是复制它。' -ForegroundColor DarkGray
 Write-Host ''
 
 # ---------- 已经在跑：直接开浏览器 ----------
 if (Test-PortInUse -P $Port) {
     if (Test-IsOurServer -U $url) {
-        Write-Host "  服务已经在运行，直接打开浏览器。" -ForegroundColor Green
+        Write-Host '  服务已经在运行，直接打开浏览器。' -ForegroundColor Green
         Start-Process $url
         Write-Host ''
         Write-Host '  如果浏览器里看到的不是最新内容，按 Ctrl+F5 强制刷新。' -ForegroundColor DarkGray
@@ -63,17 +83,15 @@ if (Test-PortInUse -P $Port) {
         $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
         exit 0
     }
-    # 端口被别的程序占了：说清楚是谁，别让用户以为是自己项目的问题
     $owner = (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
         Select-Object -First 1).OwningProcess
-    # 不用 `$x = if (...) {...}` 的写法：Windows PowerShell 5.1 不支持把 if 表达式赋给变量
     $pname = '未知程序'
     if ($owner) {
         $p = Get-Process -Id $owner -ErrorAction SilentlyContinue
         if ($p) { $pname = $p.ProcessName }
     }
     Write-Host "  端口 $Port 被「$pname」占用了，但它不是这个项目。" -ForegroundColor Yellow
-    Write-Host "  换个端口试试：.\start.ps1 -Port 8762" -ForegroundColor Yellow
+    Write-Host '  换个端口试试：.\start.ps1 -Port 8762' -ForegroundColor Yellow
     Write-Host ''
     Write-Host '  按任意键关闭此窗口…' -ForegroundColor DarkGray
     $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
@@ -90,11 +108,9 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host '  正在启动服务…' -ForegroundColor DarkGray
-# 服务在前台跑，这个窗口就是它的控制台；关窗口即停止服务
 $started = $false
 $proc = Start-Process -FilePath 'node' -ArgumentList @('server.js', "$Port") -PassThru -NoNewWindow
 
-# 等它就绪再开浏览器，否则浏览器会看到「无法访问」
 for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 250
     if (Test-IsOurServer -U $url) { $started = $true; break }
@@ -108,12 +124,11 @@ if ($started) {
     Write-Host '  保持这个窗口开着；关掉它就会停止服务。' -ForegroundColor DarkGray
     Write-Host '  按 Ctrl+C 也可以停止。' -ForegroundColor DarkGray
     Write-Host ''
-    # 等 node 进程结束，让窗口一直挂着
     $proc.WaitForExit()
 } else {
     Write-Host '  启动失败。' -ForegroundColor Red
     Write-Host '  常见原因：端口被占用、node 版本过低、或文件被移动过。' -ForegroundColor DarkGray
-    Write-Host "  可以换端口再试：.\start.ps1 -Port 8762" -ForegroundColor DarkGray
+    Write-Host '  可以换端口再试：.\start.ps1 -Port 8762' -ForegroundColor DarkGray
     Write-Host ''
     Write-Host '  按任意键关闭此窗口…' -ForegroundColor DarkGray
     $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
