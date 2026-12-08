@@ -375,13 +375,23 @@ async function render() {
        把拖拽整个挡住（用户实测：进过图书馆再回随手记就会出现）。
        刷新后直接落在 #/notes 时不弹，正是因为图书馆从没挂载过。 */
     const inLibrary = () => (location.hash.replace(/^#\//, '') || 'home').startsWith('library');
-    /* 只有「从系统拖文件进来」才该弹导入遮罩。
-       内部拖书归组也走 HTML5 drag，之前没判断 dataTransfer.types，
-       于是拖书时整个屏幕被这个遮罩盖住，书卡收不到 dragover/drop —— 用户实测反馈「拖了没反应」。
-       types 里含 'Files' 才是系统文件；内部拖拽设的是 text/plain。 */
-    const isFileDrag = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+    /* 只有「从系统拖文件进来」才该弹导入遮罩。内部拖书归组也走 HTML5 drag，
+       遮罩是 position:fixed; inset:0; z-index:700，一出现就盖住整个书架，
+       书卡收不到 dragover/drop —— 用户实测「拖了没反应」。
+
+       ⚠ 不能用 dataTransfer.types 里有没有 'Files' 判断：书卡里有 <img> 封面，
+       拖动卡片时浏览器会把图片本身作为文件塞进 drag data，types 里就带上了 'Files'。
+       结果就是「有封面的书拖不动、没封面的示例书偶尔能成功」。
+       可靠做法是看我们自己在 dragstart 里设的 state.__dragId。 */
+    const isFileDrag = e => {
+      if (state.__dragId) return false;                 // 内部拖书，永远不弹遮罩
+      return Array.from(e.dataTransfer?.types || []).includes('Files');
+    };
     let depth = 0;
     const resetHint = () => { depth = 0; hint.hidden = true; };
+    /* 拖拽可能在窗口外结束，dragend 不一定回到容器上；在 document 上兜底清标记，
+       否则标记残留会让下一次真正的文件拖拽也不弹遮罩。 */
+    document.addEventListener('dragend', () => { state.__dragId = null; }, true);
     document.addEventListener('dragenter', e => {
       if (!inLibrary() || !isFileDrag(e)) return;
       e.preventDefault(); if (++depth === 1) hint.hidden = false;

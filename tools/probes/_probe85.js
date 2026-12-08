@@ -83,22 +83,37 @@ try {
   const dt = new DataTransfer();
   const src = $('.book[data-id="b1"]'), dst = $('.book[data-id="b2"]');
   src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
-  /* 关键回归：内部拖书时不能弹出「松手把 EPUB 放进书架」的全屏遮罩。
+
+  /* 关键回归 1：内部拖书时不能弹出「松手把 EPUB 放进书架」的全屏遮罩。
      那个遮罩 position:fixed; inset:0; z-index:700，一旦出现就盖住所有书卡，
      drop 永远落不到目标上——用户实测「拖了没反应」就是这个。
-     判断依据是 dataTransfer.types 里有没有 'Files'。 */
-  document.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+     这里刻意在 drag data 里塞一个 File 模拟「拖动带 <img> 封面的书卡」：
+     浏览器拖图片时会把图片当文件塞进来，types 里就有 'Files'。
+     所以判断必须看 state.__dragId，不能看 types。 */
+  const imgDt = new DataTransfer();
+  imgDt.items.add(new File(['x'], 'cover.jpg', { type: 'image/jpeg' }));
+  document.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: imgDt }));
   await wait(120);
   check('no-overlay-on-book-drag', document.getElementById('dropHint').hidden === true, document.getElementById('dropHint').hidden);
-  /* 反过来：真的拖一个文件进来时必须弹遮罩 */
+
+  /* 关键回归 2：真的从系统拖文件进来时必须弹遮罩。
+     先派 dragend 清掉内部拖拽标记，否则会被当成内部拖拽。 */
+  document.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+  await wait(60);
   const fileDt = new DataTransfer();
   fileDt.items.add(new File(['x'], 'test.epub', { type: 'application/epub+zip' }));
   document.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: fileDt }));
   await wait(120);
   check('overlay-on-file-drag', document.getElementById('dropHint').hidden === false, document.getElementById('dropHint').hidden);
+  document.dispatchEvent(new DragEvent('dragleave', { bubbles: true, dataTransfer: fileDt }));
   document.getElementById('dropHint').hidden = true;
-  dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-  dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  await wait(60);
+
+  /* 重新发起一次内部拖书（前面的 dragend 把标记清了），完成建组 */
+  const dt2 = new DataTransfer();
+  src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
+  dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
+  dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
   await wait(500);
   check('prompt-shown', !!$('#promptInput'), !!$('#promptInput'));
   check('prompt-prefilled-target-title', ($('#promptInput')?.value || '').includes('未分组二'), $('#promptInput')?.value);
@@ -110,18 +125,15 @@ try {
   check('new-folder-visible', count('.folder-card') === 3, count('.folder-card'));
 
   /* ⑤ 拖一本书到已有文件夹卡片 → 加入该组 */
-  const dt2 = new DataTransfer();
-  const src2 = $('.book[data-id="b5"]');   // 目前没有未分组的书了，从「小说」组里拖？改为先看根层
-  /* 根层现在只剩 0 本未分组；把 b5 从小说组拖到投资卡片上：
-     先进入小说组，取 b5；但拖拽需要同一次渲染内的源与目标，
-     而目标卡片在根层。所以改成：先确保根层有一本未分组的书（b5 移出分组）。 */
+  const dt3 = new DataTransfer();
+  /* 根层现在没有未分组的书了，先把 b5 移出分组，才能从根层拖它到文件夹上 */
   await storage.putBook({ ...(await storage.getBook('b5')), group: '' });
   mountShelf(root); await wait(600);
   const src3 = $('.book[data-id="b5"]');
   const targetFolder = $('.folder-card[data-group="投资"]');
-  src3.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
-  targetFolder.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
-  targetFolder.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt2 }));
+  src3.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt3 }));
+  targetFolder.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt3 }));
+  targetFolder.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt3 }));
   await wait(900);
   const b5 = await storage.getBook('b5');
   check('drag-into-folder', b5?.group === '投资', b5?.group);

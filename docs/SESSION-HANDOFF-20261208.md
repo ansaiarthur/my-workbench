@@ -874,6 +874,25 @@ if (serverCount > 0) return { migrated: 0 };   // ← 错误
 
 **教训**：涉及「遮挡 / 命中测试」的交互，合成事件测不出来，必须用真实鼠标事件或人工确认。
 
+### 🐞 第二次修复：`dataTransfer.types` 判断不可靠（2026-12-08 22:25）
+
+第一版用 `types.includes('Files')` 区分「系统文件」与「内部拖书」——**错的**。
+书卡里有 `<img>` 封面，拖动卡片时浏览器会把图片本身作为文件塞进 drag data，
+`types` 里就带上了 `'Files'`。症状正好是「有封面的书拖不动、没封面的示例书偶尔成功」。
+
+改为看自己在 `dragstart` 设的 `state.__dragId`；另加：
+- `document` 捕获阶段监听 `dragend` 兜底清标记（拖到窗口外结束不会触发容器上的 dragend）
+- `.drop-hint { pointer-events: none }` 兜底，即使误显示也不挡命中测试
+
+**这次用真实鼠标事件验证**（`Input.dispatchMouseEvent` 模拟按下/移动/松开）：
+- `dragstart` 1 次、`dragenter` 6 次、`#dropHint` 全程 hidden
+- 拖书到另一本书 → 正确弹「新建分组」，默认值自动填目标书名；点取消后分组数据未变
+
+**可复用的教训**：
+1. `dataTransfer.types` 会因被拖元素含图片而混入 `'Files'`，不能用来区分内外拖拽。
+2. 涉及遮挡/命中测试的交互，`dispatchEvent` 合成的拖拽事件测不出来，必须用 CDP 的
+   `Input.dispatchMouseEvent` 真实拖一遍（本项目 `_probe85` 已覆盖逻辑，真实拖拽靠脚本人工验）。
+
 ---
 
 **一句话**：项目已回到可日常使用的稳定状态，并在迁移完成后补上了

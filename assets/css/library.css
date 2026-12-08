@@ -594,3 +594,7 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
 .book.drop-target, .book-row.drop-target,
 .folder-card.drop-target, .folder-row.drop-target { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .shelf-crumb .pill.drop-target { outline: 2px dashed var(--accent); outline-offset: 2px; }
+
+/* 兜底：即使遮罩误显示，也不能挡住拖拽的命中测试（它是全屏 fixed + 高 z-index）。
+   pointer-events:none 后拖放事件会落到下面的元素上，仍能冒泡到 document 的文件导入监听。 */
+.drop-hint { pointer-events: none; }
