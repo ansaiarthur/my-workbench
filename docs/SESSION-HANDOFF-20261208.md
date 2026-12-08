@@ -744,5 +744,70 @@ if (serverCount > 0) return { migrated: 0 };   // ← 错误
 
 ---
 
-**一句话**：main 在 P3 基线上完成了迁移 Stage 0–6（含两个上线 bug 修复），并新增字体删除功能；
-535 条单测 + 216 条探针断言全绿。还剩 Stage 7 收尾（释放旧数据、文档更新）。
+## 20. 2026-12-08 21:45 数据迁移 Stage 7 完成 —— 迁移全部结束
+
+### 1. 交付物
+
+| 文件 | 动作 | 说明 |
+|---|---|---|
+| `assets/js/lib/legacyCleanup.js` | 新建 | `inspectLegacy()` / `releaseLegacy()`，三道闸 + 先备份 |
+| `assets/js/shell/appearance.js` | 改 | 外观设置面板加「释放旧数据…」，弹窗展示各旧库条数与是否可释放，二次确认 |
+| `assets/js/lib/storage.js`、`lib/noteStore.js`、`views/tasks/taskStore.js` | 改 | 各加 `closeIdb()`（只关连接），否则 `deleteDatabase` 被本页自己 `onblocked` |
+| `README.md` | 改 | 「数据存储」章节整体重写为服务端 `data/` 布局 + 双适配器 + 释放旧数据说明 |
+| `docs/ARCHITECTURE-MODULES.md` | 改 | 顶部补「迁移已完成」，说明新模块仍照原契约定 |
+| `docs/DATA-MIGRATION.md` | 改 | Stage 7 完成；第 7 节验收清单 7 项全部打勾 |
+| `docs/PERF-CONTRACT.md` | 改 | M2 里程碑标记为 ✅ 完成 |
+| `tools/probes/_probe84.html` / `.js` | 新建 | 15 条断言 |
+
+### 2. 释放旧数据的三道闸（重要）
+
+1. **必须是 `mw.data.mode === 'server'`**。回滚模式下 IDB 就是正在用的库。
+2. **逐 store 比对条数**：浏览器 > 服务端就拒绝，并报出哪一项差多少。
+   `chunks` 不参与比对（可重建的派生数据，服务端按书拆文件）。
+3. **执行前自动 `POST /api/data/backup`**，失败即中止；备份路径 toast 出来。
+
+**删除**：三个库 + `mw.settings`、`mw.settings.migrated`。
+**不删**：`mw.shell`、`mw.module.*`（设置同步仍在用的本地缓存）。
+
+### 3. 验证
+
+| 项 | 结果 |
+|---|---|
+| `_probe84` | ✅ 15 / 15 |
+| 全量单测（10 个文件） | ✅ 535 条（本阶段未改服务端与测试文件） |
+
+**注意**：`_probe84` 会调用真实的 `POST /api/data/backup`，生成一个完整 zip（含书籍文件与字体，
+实测约 100–200MB），跑完应清理 `data/backups/` 里的测试包。
+
+### 4. 迁移整体收官
+
+| Stage | 内容 | 状态 |
+|---|---|---|
+| 0 | `server.js` 导出化 + `dataStore.js` + `data/` 骨架 | ✅ |
+| 1 | `dataApi.js` 全部 `/api/data/*` + `zipStore.js` | ✅ |
+| 2 | 设置服务端化（localStorage 缓存 + 写透 + 首屏主题注入） | ✅ |
+| 3 | 任务管理双适配器 | ✅ |
+| 4 | 随手记双适配器 | ✅ |
+| 5 | 图书馆 8 个小集合双适配器 | ✅ |
+| 6 | 书籍/文件/封面/索引/字体 + 备份补全（含两个上线 bug 修复） | ✅ |
+| 7 | 释放旧数据 + 文档更新 | ✅ |
+
+数据现在只取决于 `data/` 目录在哪。换端口、换浏览器、换桌面壳都不丢数据。
+
+### 5. 交付给用户的操作
+
+左下角「外观设置」→「释放旧数据…」→ 查看各旧库条数 →「先备份并释放」→ 二次确认。
+**建议先手动验证一遍书库/便签/任务都正常，再点这个按钮。**
+
+### 6. 后续可做（不属于迁移）
+
+- Electron 薄壳（`PERF-CONTRACT.md` 阶段 2）：`server.js` 已支持 `startServer({port, dataDir})`，可直接接。
+- M1 性能基线：仍需先埋 `performance.mark`（全仓 0 处）。
+- `fontProvider.add()` 的探针覆盖：需要在 `assets/` 放一个几 KB 的测试字体。
+- Stage 5 记录的 `chunks` 不参与释放比对：如果用户删过书、索引文件可能留孤儿（可加定期清理）。
+
+---
+
+**一句话**：数据迁移 **Stage 0–7 全部完成**——全部业务数据（设置/任务/随手记/图书馆书籍与索引与字体）由
+`server.js` 托管在 `data/`，备份补全，旧数据释放入口上线且有三道安全闸；535 条单测 + 231 条探针断言全绿。
+项目回到可日常使用的稳定状态。

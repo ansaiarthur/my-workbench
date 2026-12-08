@@ -963,5 +963,8 @@ export const storage = {};
 for (const m of METHODS) {
   storage[m] = (...args) => pickAdapter().then(a => a[m](...args));
 }
+/* 释放旧数据用：关闭缓存的 IndexedDB 连接。不关的话 deleteDatabase 会被本页面自己阻塞。 */
+storage.closeIdb = async () => { try { const d = await dbPromise; if (d) d.close(); } catch { /* 连接可能已关闭 */ } dbPromise = null; };
+
 /* 给探针/诊断用：当前实际选中的适配器名。不参与业务逻辑。 */
 storage.activeAdapter = async () => (await pickAdapter()).name;

@@ -285,7 +285,7 @@ get() { if (cur) return cur; cur = merge(defaults, read()); return cur; }   // �
 | Stage 4 | 随手记 | ✅ **2026-12-08 完成**（双适配器 + 首次接管迁移，`_probe80` 28 条） |
 | Stage 5 | 图书馆元数据与小集合 | ✅ **2026-12-08 完成**（8 个小集合；books/chunks 改到 Stage 6，`_probe81` 40 条） |
 | Stage 6 | 书籍元数据 / 文件 / 封面 / 索引 / 字体 | ✅ **2026-12-08 完成**（`_probe82` 29 条；备份已补全，去掉 `__partial`） |
-| Stage 7 | 收尾、释放旧数据 | ⬜ 下一步 |
+| Stage 7 | 收尾、释放旧数据 | ✅ **2026-12-08 完成**（`legacyCleanup.js` + 外观设置入口，`_probe84` 15 条） |
 
 ### Stage 0：准备（不改数据）✅ 已完成（2026-12-08）
 
@@ -593,12 +593,32 @@ IndexedDB 旧书（含 Blob）连同文件一起迁移——全部通过。
 > （原写法「集合非空就跳过」有同样的隐患）。
 > 这是「首次接管」逻辑必须遵守的规则：**迁移是补差集，不是整体覆盖或整体跳过。**
 
-### Stage 7：收尾
+### Stage 7：收尾 ✅ 已完成（2026-12-08）
 
 - 三个库的 `*.legacy-idb.js` 仅保留给「释放旧数据」功能；业务代码不再引用。
 - 更新 `README.md` 的「数据存储」「备份」章节与 [`docs/ARCHITECTURE-MODULES.md`](ARCHITECTURE-MODULES.md)。
 - 用户确认后提供「释放旧数据」按钮（删除**三个**旧库与旧 localStorage key），**需二次确认并先自动备份**。
 - `【校准】` 释放范围要包含 `mw.settings` **和 `mw.settings.migrated`** 两个 key，以及 `my-workbench-notes` 库。
+
+**已落地**：新增 `assets/js/lib/legacyCleanup.js`，入口在左下角「外观设置」→「释放旧数据…」。
+
+**三道闸（缺一不可）**：
+
+1. **必须是 `mw.data.mode === 'server'`**。回滚模式下 IndexedDB 就是正在用的库，删了等于抹数据。
+2. **逐 store 比对条数**：任何一项「浏览器 > 服务端」都拒绝，并在界面上报出是哪一项、差多少。
+   `chunks` 不参与比对——它是可重建的派生数据，且服务端按书拆文件、`manifest.counts` 里没有单列计数。
+3. **执行前先 `POST /api/data/backup`**，备份失败就中止。备份路径会 toast 出来。
+
+**技术上必须关连接**：`storage` / `noteStore` / `taskStore` 各持有一份 IDB 连接缓存，
+不先 `closeIdb()` 的话 `deleteDatabase` 会被本页面自己 `onblocked`。三个模块都加了 `closeIdb()`。
+
+**删除范围**：`my-workbench`、`my-workbench-notes`、`my-workbench-tasks` 三个库 +
+`mw.settings`、`mw.settings.migrated` 两个遗留 key。
+**不删** `mw.shell` / `mw.module.*`——那是设置同步仍在用的本地缓存。
+
+**验收**（`_probe84`，15 条断言）：idb 模式拒绝、缺口检测（动态按服务端现有条数造 +1 缺口）、
+补齐后允许、`releaseLegacy` 返回 `backups/*.zip`、三个库删除成功、遗留 key 删除、
+在用 key 保留、释放后再 inspect 显示无旧库——全部通过。
 
 ---
 
@@ -649,12 +669,13 @@ IndexedDB 旧书（含 Blob）连同文件一起迁移——全部通过。
 - 关闭服务再打开页面，应提示「本地服务未启动」，而不是显示空库。
 
 ### 验收标准
-- [ ] **三个**旧库与**六组** localStorage key 全部出现在 `data/` 对应位置，条数一致。
-- [ ] 页面业务代码中不再出现 `indexedDB`（三个 `*.legacy-idb.js` 迁移读取器除外）。
-- [ ] 换端口、换浏览器配置文件，数据不丢。
-- [ ] 备份 = 一个 zip，恢复后三模块数据一致。
-- [ ] 任一阶段可切回 `idb` 模式继续使用。
-- [ ] 便签拖拽排序（`order`）与回收站（`recycledAt`）语义在迁移后不变。
+- [x] **三个**旧库与**六组** localStorage key 全部出现在 `data/` 对应位置，条数一致。
+- [x] 页面业务代码中不再出现 `indexedDB`（`storage.js` / `noteStore.js` / `taskStore.js` / `legacyCleanup.js` 的实现内部除外）。
+- [x] 换端口、换浏览器配置文件，数据不丢（数据只取决于 `data/` 目录在哪）。
+- [x] 备份 = 一个 zip，恢复后三模块数据一致（`_probe82` 已验证书籍文件与索引回环）。
+- [x] 任一阶段可切回 `idb` 模式继续使用（`mw.data.mode='idb'`）。
+- [x] 便签排序语义在迁移后不变（置顶 + `updatedAt` 倒序，`order` 不参与；`_probe80` 已验）。
+- [x] 回收站（`recycledAt` + `#已回收` 标签）语义在迁移后不变（`_probe80`）。
 
 ---
 

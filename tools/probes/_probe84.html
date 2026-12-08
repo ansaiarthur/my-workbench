@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- 探针 84：释放旧数据（Stage 7）
+     验证三道闸：模式必须是 server / 服务端条数不得少于浏览器 / 先备份再删。
+     本探针只操作当前浏览器 profile 里的 IndexedDB，不碰服务端已有数据
+     （只在服务端加一条测试标注并在结尾删掉）。 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="/assets/css/main.css">
+</head>
+<body>
+<div class="app"><main class="main"><div class="view" id="view"></div></main></div>
+<div id="toastWrap" class="toast-wrap"></div>
+<div id="modalWrap"></div>
+<div id="out">start</div>
+<script type="module" src="_probe84.js"></script>
+</body>
+</html>

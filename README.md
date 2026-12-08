@@ -181,25 +181,35 @@ export const data = {
 
 ### 数据存储
 
-- **IndexedDB（三个独立库）**：
-  - `my-workbench`，version 2，10 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta / cards / reviewLogs / studySessions`，`keyPath: 'id'`；索引按 store 分别声明（见 `storage.js` 的 `STORE_INDEXES`）。
-  - `my-workbench-notes`，version 1，store `notes`（随手记独立库，见 `lib/noteStore.js`）。
-  - `my-workbench-tasks`，version 1，store `tasks`（任务管理独立库，见 `views/tasks/taskStore.js`）。
-- **books 记录**：`id, hash, title, author, publisher, published, language, isbn, cover(Blob), file(Blob), size, addedAt, lastOpen, progress, lastLoc(CFI), status, fav, tags[], group, chapters, words, indexed, layout?`。
-- **chunks**：`{ id: bookId:index, bookId, index, chapter, href, text, tokens[] }`，仅服务站内搜索。
-- **localStorage**：设置**按模块分 key** —— 全局 `mw.shell`（theme / privacyNoticeShown）、`mw.module.library`（AI/排版/三栏/陪读）、`mw.module.notes`（列数/视图）、`mw.module.tasks`（默认视图/隐藏已完成）。旧版单 key `mw.settings` 会在首次启动时一次性拆分迁移，旧 key 与迁移标记 `mw.settings.migrated` 保留一个版本以便回滚。
-- **字体**：自定义字体以 `ArrayBuffer` 存在 `my-workbench` 库的 `meta` store，key 为 `fonts`（`lib/fontProvider.js`）。
-- 内存缓存：`storage` 内置写缓存（写入立即可见、异步落盘）；`search` 缓存 chunks 与 token 集合；`data.annotations` 按书缓存标注列表。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
+**当前（数据迁移 Stage 0–7 完成后）：数据由本地服务 `server.js` 托管在 `data/` 目录，浏览器只做缓存。**
 
-> **迁移进行中**：以上数据将来整体迁到由 `server.js` 托管的 `data/` 目录，页面改走 `/api/data/*`。
-> 方案、阶段划分与验收标准见 `docs/DATA-MIGRATION.md`；性能与桌面化约束见 `docs/PERF-CONTRACT.md`。
-> 迁移完成后「换端口 / 换浏览器 / 换桌面壳都不丢数据」。
->
-> **当前进度**：数据迁移 **Stage 0–6 已完成**——**全部业务数据已迁到服务端 `data/`**：
-> 设置、任务、随手记、图书馆（书籍元数据、书籍文件、封面、全文索引、字体、标注/书签/会话/技能/卡片/复习日志/学习记录/元信息）。
-> `server.js` 导出 `startServer({ port, dataDir })`；`dataApi.js` 提供 `/api/data/*`；`dataStore.js` 负责路径校验与原子写入；
-> `zipStore.js` 负责备份打包；各模块用双适配器（`mw.data.mode='idb'` 可回滚到 IndexedDB）。
-> 图书馆备份已补全（含书籍文件与索引）。只剩 Stage 7 收尾（释放旧数据、文档更新）。
+- **`data/` 目录**（`MW_DATA_DIR` 可覆盖；开发期默认 `<项目>/data/`，打包后为 userData）
+  - `manifest.json`：`dataVersion`、`createdAt`、`migrations[]`、`lastMigration`
+  - `settings/<scope>.json`：`shell` / `library` / `notes` / `tasks` 四组设置
+  - `library/collections/*.json`：`books`（元数据，`file`/`cover` 是 URL 字符串）、`annotations`、`bookmarks`、`sessions`、`skills`、`cards`、`reviewLogs`、`studySessions`、`meta`
+  - `library/books/<id>.<ext>`、`library/covers/<id>.<ext>`：书籍文件与封面（流式读写，支持 Range）
+  - `library/index/<bookId>.json`：全文索引（按书拆文件，删书即删索引）
+  - `library/fonts/<名字>.<ext>`：自定义字体文件
+  - `notes/notes.json`、`tasks/tasks.json`
+  - `backups/`：`POST /api/data/backup` 生成的 zip（保留最近 10 份）；`tmp/`：原子写入中转目录
+- **接口**：`/api/data/*`，全部需要本机令牌（`x-wb-token` 请求头；GET/HEAD 也接受 `?t=`，
+  因为 `<img src>` 带不了自定义头）。实现在 `dataApi.js`，路径校验与原子写入在 `dataStore.js`。
+- **设置**：`localStorage` 仍是**同步读写缓存**（`mw.shell` / `mw.module.*`），改动防抖 200ms 写透到
+  `data/settings/*.json`；本地为空时从服务端回填。首屏主题由服务端注入 `<html data-theme>` 保证不闪。
+  详见 `lib/settingsSync.js`。
+- **双适配器回滚**：`storage.js` / `noteStore.js` / `taskStore.js` 都有「服务端 / IndexedDB」两套实现。
+  把 `mw.data.mode` 设为 `'idb'` 即回滚到浏览器本地库（数据在 `my-workbench`、`my-workbench-notes`、
+  `my-workbench-tasks` 三个旧库里；迁移不会删除它们，直到你主动「释放旧数据」）。
+- **释放旧数据**：左下角「外观设置」→「释放旧数据…」。三道闸：必须是 server 模式、
+  服务端每个集合的条数不少于浏览器、执行前自动备份到 `data/backups/`。删除不可恢复。
+- **字体**：服务端模式存 `library/fonts/` + `meta` 只记文件名；IndexedDB 模式存 `meta` 的 `ArrayBuffer`。
+  两者 `restore()` 都认，老数据不用迁。
+- 内存缓存：`search` 的 chunks 缓存与 `state.js` 的标注缓存都是 **LRU（上限 20 本书）**；
+  `storage` 的 IDB 写缓存只在回滚模式使用。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
+
+> **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
+> 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
+> 现在「换端口 / 换浏览器 / 换桌面壳」都不会丢数据——它只取决于 `data/` 目录在哪。
 
 ### 三栏布局
 

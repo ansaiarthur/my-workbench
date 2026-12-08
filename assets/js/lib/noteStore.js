@@ -339,6 +339,9 @@ export const noteStore = {
 
   async init() { const a = await pickAdapter(); await a.init(); return a.name; },
 
+  /* 释放旧数据用：关闭缓存的 IndexedDB 连接。不关的话 deleteDatabase 会被本页面自己阻塞。 */
+  async closeIdb() { try { const d = await dbPromise; if (d) d.close(); } catch { /* 已关闭 */ } dbPromise = null; },
+
   /* 给探针/诊断用：当前实际选中的适配器名。不参与业务逻辑。 */
   async activeAdapter() { return (await pickAdapter()).name; },
 

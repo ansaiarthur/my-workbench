@@ -354,6 +354,9 @@ export const taskStore = {
   normalizeTask,
 
   async init() { return (await pickAdapter()).init(); },
+
+  /* 释放旧数据用：关闭缓存的 IndexedDB 连接。不关的话 deleteDatabase 会被本页面自己阻塞。 */
+  async closeIdb() { try { const d = await dbPromise; if (d) d.close(); } catch { /* 已关闭 */ } dbPromise = null; },
   async listTasks() { return (await pickAdapter()).listTasks(); },
   async getTask(id) { return (await pickAdapter()).getTask(id); },
   async saveTask(task) { return (await pickAdapter()).saveTask(task); },

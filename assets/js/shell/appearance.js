@@ -6,8 +6,9 @@
 
    面板挂在 body 上（absolute/fixed），因为 sidebar 是 flex + overflow 容器，
    面板留在里面会被裁掉。点面板外或按 Esc 关闭。 */
-import { $, esc } from '../lib/ui.js';
+import { $, esc, modal, closeModal, confirmBox, toast } from '../lib/ui.js';
 import { THEMES, applyTheme, currentTheme } from '../lib/theme.js';
+import { inspectLegacy, releaseLegacy } from '../lib/legacyCleanup.js';
 
 let panel = null;
 let bound = false;
@@ -62,7 +63,10 @@ function open() {
               style="--swatch:${esc(t.color)}"></button>`).join('')}
         </div>
       </div>`).join('')}
-    <div class="ap-hint">当前：<b id="apCurrent">${esc(nameOf(cur))}</b></div>`;
+    <div class="ap-hint">当前：<b id="apCurrent">${esc(nameOf(cur))}</b></div>
+    <div style="height:1px;background:var(--border);margin:10px 0 8px"></div>
+    <button class="btn sm wide" id="apLegacy" style="width:100%">释放旧数据…</button>
+    <div class="ap-hint" style="margin-top:6px">数据已存到本地服务目录；这里清理浏览器里的旧副本。</div>`;
 
   document.body.appendChild(panel);
   panel.addEventListener('click', e => {
@@ -73,6 +77,8 @@ function open() {
     if (curEl) curEl.textContent = nameOf(dot.dataset.themeId);
     syncActive();
   });
+  const legacyBtn = panel.querySelector('#apLegacy');
+  if (legacyBtn) legacyBtn.addEventListener('click', () => { close(); void openLegacyDialog(); });
 
   /* 贴在按钮上方；窗口太矮时面板自己滚动 */
   panel.style.left = Math.max(8, Math.round(r.left)) + 'px';
@@ -88,4 +94,50 @@ function syncActive() {
   if (!panel) return;
   const cur = currentTheme();
   panel.querySelectorAll('.ap-dot').forEach(d => d.classList.toggle('on', d.dataset.themeId === cur));
+}
+
+/* 释放旧数据面板。
+   流程刻意做重：先展示每个旧库的条数与「服务端是否覆盖」，再要求二次确认，
+   执行时先打备份。删的是不可恢复的数据，不能做成一个「点一下就没了」的按钮。 */
+async function openLegacyDialog() {
+  let info;
+  try { info = await inspectLegacy(); }
+  catch (e) { toast('检查旧数据失败：' + (e.message || e), 'warn'); return; }
+
+  const rows = info.dbs.length
+    ? info.dbs.map(d => `<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0">
+        <span>${esc(d.label)} · <span class="hint">${esc(d.name)}</span></span><b>${d.total} 条</b></div>`).join('')
+    : '<div class="hint">没有发现旧数据库</div>';
+  const keys = info.keys.length
+    ? `<div class="hint" style="margin-top:8px">遗留设置 key：${info.keys.map(esc).join('、')}</div>` : '';
+
+  modal('释放旧数据', `
+    <div style="font-size:13px;line-height:1.8">
+      <div>浏览器里还留着迁移前的本地副本：</div>
+      <div style="margin:8px 0;padding:8px 10px;border:1px solid var(--border);border-radius:6px">${rows}</div>
+      ${keys}
+      <div class="hint" style="margin-top:10px">${esc(info.safe
+        ? '服务端数据完整，可以释放。释放前会自动备份到 data/backups/。'
+        : info.reason)}</div>
+    </div>`,
+    `<button class="btn sm" data-act="close-modal">关闭</button>
+     <button class="btn sm danger" data-act="legacy-release" ${info.safe ? '' : 'disabled'}>先备份并释放</button>`);
+
+  const mask = document.querySelector('.modal-mask');
+  mask.addEventListener('click', async e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act !== 'legacy-release') return;
+    const yes = await confirmBox('确认释放',
+      '将删除浏览器里的三个旧数据库与遗留设置 key，删除后无法恢复。会先自动备份到 data/backups/。确定继续？');
+    if (!yes) return;
+    try {
+      const r = await releaseLegacy();
+      const blocked = r.deleted.filter(d => !d.ok).map(d => d.name);
+      if (blocked.length) toast(`部分数据库被占用，请刷新页面后再试：${blocked.join('、')}`, 'warn');
+      else toast(`旧数据已释放，备份：${r.backup}`, 'ok');
+      closeModal();
+    } catch (err) {
+      toast('释放失败：' + (err.message || err), 'warn');
+    }
+  });
 }
