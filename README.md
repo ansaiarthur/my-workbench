@@ -15,14 +15,17 @@
 | 文档 | 内容 |
 |---|---|
 | **`docs/SESSION-HANDOFF-20261208.md`** | **最新交接**：2026-12-08 回退到 P3 基线（`5d63b62`）、根目录整理与新会话开场清单 |
-| `docs/SESSION-HANDOFF-20261207.md` | 上一阶段完整交接：P0–P3 实现、测试基线、踩坑与架构说明 |
+| **`docs/DATA-MIGRATION.md`** | **数据迁移方案**：浏览器存储（三个 IndexedDB 库 + localStorage）迁到服务端 `data/`，8 个阶段与验收标准 |
+| **`docs/PERF-CONTRACT.md`** | **性能契约**：C1–C5 五条规矩、性能预算表、新模块准入清单、桌面化路线（Electron） |
 | `docs/ARCHITECTURE-MODULES.md` | 模块化架构评估与决策记录（每模块 data 门面、备份信封、版本策略） |
-| `docs/SESSION-HANDOFF-20261206.md` | 上一会话交接：阅读排版修复 + 随手记模块（6 个提交、18 条硬约束、6 次误判） |
-| `docs/HANDOFF-20261206.md` | 项目全局进度与架构总览（截至随手记第四轮） |
-| `docs/HANDOFF-1204-V1.md` | 项目原始交接（含大量历史细节） |
-| `docs/STAGE*-CONTRACT.md` | 逐阶段技术契约（接口定义的权威依据） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明.md` | 逐次改动记录 |
+
+> **历史文档已归档到 `过期文件/`**（不入库）。那里有：逐阶段技术契约 `STAGE1–STAGE6-CONTRACT.md`、
+> 旧交接 `SESSION-HANDOFF-20261206/07`、`HANDOFF-20261206`、`HANDOFF-1204-V1`、
+> 进度图 `PROGRESS.md` + `progress-chart.png/svg`、已修复 bug 的复盘 `BUG-20261206-drag-jitter.md`，
+> 以及根目录的个人副本与原始规格 docx。
+> 需要查历史时去那个目录看；**新开发一律以上表为准**。
 
 ## 快速开始
 
@@ -178,11 +181,19 @@ export const data = {
 
 ### 数据存储
 
-- **IndexedDB**：库名 `my-workbench`，version 2，10 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta / cards / reviewLogs / studySessions`，`keyPath: 'id'`；索引按 store 分别声明（见 `storage.js` 的 `STORE_INDEXES`）。
+- **IndexedDB（三个独立库）**：
+  - `my-workbench`，version 2，10 个 store：`books / annotations / bookmarks / sessions / skills / chunks / meta / cards / reviewLogs / studySessions`，`keyPath: 'id'`；索引按 store 分别声明（见 `storage.js` 的 `STORE_INDEXES`）。
+  - `my-workbench-notes`，version 1，store `notes`（随手记独立库，见 `lib/noteStore.js`）。
+  - `my-workbench-tasks`，version 1，store `tasks`（任务管理独立库，见 `views/tasks/taskStore.js`）。
 - **books 记录**：`id, hash, title, author, publisher, published, language, isbn, cover(Blob), file(Blob), size, addedAt, lastOpen, progress, lastLoc(CFI), status, fav, tags[], group, chapters, words, indexed, layout?`。
 - **chunks**：`{ id: bookId:index, bookId, index, chapter, href, text, tokens[] }`，仅服务站内搜索。
-- **localStorage**：设置**按模块分 key** —— 全局 `mw.shell`（theme / privacyNoticeShown）、`mw.module.library`（AI/排版/三栏/陪读）、`mw.module.notes`（列数/视图）、`mw.module.tasks`（默认视图/隐藏已完成）。旧版单 key `mw.settings` 会在首次启动时一次性拆分迁移，旧 key 保留一个版本以便回滚。
+- **localStorage**：设置**按模块分 key** —— 全局 `mw.shell`（theme / privacyNoticeShown）、`mw.module.library`（AI/排版/三栏/陪读）、`mw.module.notes`（列数/视图）、`mw.module.tasks`（默认视图/隐藏已完成）。旧版单 key `mw.settings` 会在首次启动时一次性拆分迁移，旧 key 与迁移标记 `mw.settings.migrated` 保留一个版本以便回滚。
+- **字体**：自定义字体以 `ArrayBuffer` 存在 `my-workbench` 库的 `meta` store，key 为 `fonts`（`lib/fontProvider.js`）。
 - 内存缓存：`storage` 内置写缓存（写入立即可见、异步落盘）；`search` 缓存 chunks 与 token 集合；`data.annotations` 按书缓存标注列表。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
+
+> **规划中**：以上数据将来整体迁到由 `server.js` 托管的 `data/` 目录，页面改走 `/api/data/*`。
+> 方案、阶段划分与验收标准见 `docs/DATA-MIGRATION.md`；性能与桌面化约束见 `docs/PERF-CONTRACT.md`。
+> 迁移完成后「换端口 / 换浏览器 / 换桌面壳都不丢数据」。
 
 ### 三栏布局
 
@@ -250,7 +261,7 @@ export const data = {
 - 命中判定用 `layoutBox()`（`offsetLeft/offsetTop`），**不能用 `getBoundingClientRect()`**：后者包含 FLIP 动画的 `transform`，动画期间会把指针算到隔壁卡片
 - 指针落在占位块自己矩形内时直接 return（稳态）
 
-详见 `docs/BUG-20261206-drag-jitter.md`（含两次误判的完整排查记录）。
+详见 `过期文件/BUG-20261206-drag-jitter.md`（含两次误判的完整排查记录）。
 
 ### 主题与阅读器
 

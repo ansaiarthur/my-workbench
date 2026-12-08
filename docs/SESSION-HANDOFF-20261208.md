@@ -1,7 +1,12 @@
-# 会话交接 · 2026-12-08（回退到 P3 基线）
+# 会话交接 · 2026-12-08（回退到 P3 基线 + 新增两份规划文档）
 
 > **当前状态：项目已硬重置回 `5d63b62`（P3 复习统计面板），TXT/PDF 与 Electron 预览已从 main 移除。**
-> 本文写给下一个新会话；上一阶段的详细技术交接见 `docs/SESSION-HANDOFF-20261207.md`。
+> 本文写给下一个新会话；上一阶段的详细技术交接见 `过期文件/SESSION-HANDOFF-20261207.md`（已归档）。
+
+> **2026-12-08 17:00 补记**：本轮把用户提供的两份外部方案整合进仓库并做了代码核对，新增
+> [`docs/DATA-MIGRATION.md`](DATA-MIGRATION.md) 与 [`docs/PERF-CONTRACT.md`](PERF-CONTRACT.md)。
+> **只改文档，代码未动**（`git status` 应仍只有 `开发过程中的问题.xlsx`）。
+> 详见本文第 8 节。
 
 ---
 
@@ -44,15 +49,18 @@
   - `screenshots/README.md` 说明该目录用途。
   - 以后新增截图建议也放到 `screenshots/`。
 - **历史交接文档**：`HANDOFF-20261206.md`、`HANDOFF-1204-V1.md` 已从根目录移到 `docs/`，与其它交接文档集中。
+  **2026-12-08 17:20 再调整**：所有过期开发文档已统一归档到 `过期文件/`（不入库），见第 9 节。
   - 根目录现在只保留 `README.md`、`SELF-TEST.md`、`变更说明.md` 三份主要文档。
 - **已清理**：之前为 Electron 安装的 `node_modules/` 已删除；当前项目恢复为零依赖浏览器版。
 - **不要删除**：`~$开发过程中的问题.xlsx` 和 `~$陪读与复习功能技术方案.docx` 是 Office 临时锁文件；如果对应文件已关闭，可自行清理。
 
 ## 5. 新会话开场清单
 
-1. 读本文件和 `docs/SESSION-HANDOFF-20261207.md`（P0–P3 的完整细节）。
-2. `git log --oneline -6` 确认 HEAD 是 `5d63b62`。
-3. `git status --short` 应只有 `开发过程中的问题.xlsx`。
+1. 读本文件、两份规划文档 `docs/DATA-MIGRATION.md` / `docs/PERF-CONTRACT.md`，
+   以及 `docs/ARCHITECTURE-MODULES.md`（模块契约权威依据）。
+   历史阶段细节在 `过期文件/` 里按需查，不要默认全部读完。
+2. `git log --oneline -6` 确认 HEAD 是文档提交（`102fa79` 或更新），其父提交是 `5d63b62`。
+3. `git status --short` 应只有 `开发过程中的问题.xlsx`（历史文档已从 git 索引移除，见第 9 节）。
 4. 启动 `node server.js`，按需跑关键探针：
    - `_probe68`（模块壳）
    - `_probe71`（首页汇总）
@@ -75,6 +83,110 @@
 
 当前没有必须继续的开发任务；等用户给新方向。若要继续代码工作，优先从当前 P3 基线和上述决策出发，不要默默恢复已回退的 TXT/PDF/Electron 版本。
 
+**如果用户要开始做存储迁移或性能治理**，按这两份文档走，不要凭记忆：
+
+- `docs/DATA-MIGRATION.md` —— 先做 Stage 0（`server.js` 导出化 + `data/` 骨架 + `inDataRoot()` + `.gitignore` 加 `data/`）。
+  动手前先看它的第 9 节「待核对事项」，其中第 4、6 项（`chapters` 体量）仍未定。
+- `docs/PERF-CONTRACT.md` —— M1「基线建立」需要先埋 `performance.mark`（当前全仓 0 处），
+  不是跑一次就有数据。最便宜的第一笔修复是把 `chunkCache` 与 `annCache` 两个无上限 `Map` 换成 LRU。
+
 ---
 
-**一句话**：main 已回到 P3 的干净基线，截图归档在 `screenshots/`，下一会话先读这里再等用户的新需求。
+## 8. 2026-12-08 17:00 本轮改动（文档整合）
+
+### 做了什么
+把用户提供的两份外部方案（`性能契约与桌面化路线.md`、`数据迁移开发方案.md`）整合进 `docs/`，
+并**逐条对照代码校准**，改正了原文中与现状不符的说法。
+
+| 文件 | 动作 |
+|---|---|
+| `docs/DATA-MIGRATION.md` | **新建**（整合 + 14 条勘误） |
+| `docs/PERF-CONTRACT.md` | **新建**（整合 + 9 条校准） |
+| `README.md` | 文档索引加两行；「数据存储」章节补全三个库、字体位置、迁移规划提示 |
+| `SELF-TEST.md` | Node 版本 22 → v26.12.1；新增第三节「性能基线」表；章节重新编号 |
+| `docs/ARCHITECTURE-MODULES.md` | 顶部加后续文档交叉引用 |
+| `docs/SESSION-HANDOFF-20261208.md` | 本补记 |
+| `变更说明.md` | 追加本轮条目 |
+
+### 核对出的关键事实（下次不用再查）
+
+1. **IndexedDB 是三个库，不是两个**：`my-workbench`（10 store）、`my-workbench-tasks`、`my-workbench-notes`。
+   随手记与任务各有独立 `indexedDB.open()`，不经过 `storage.js`。原始迁移方案漏了这一点，
+   会导致「迁移完成后随手记还在往浏览器写」。
+2. **`server.js` 不能被 `require` 复用**：377 行 `createServer`、408 行 `listen` 在模块顶层，无 `module.exports`。
+   桌面壳与 `dataDir` 注入都需要先做结构性改动。
+3. **字体存在 `meta.fonts`，值是 `ArrayBuffer`**，不是 localStorage base64。
+4. **`createSettingsStore` 是纯同步接口**，改成 HTTP 后必然断裂，19 处调用点受影响。
+   原方案说设置层「最小、最独立」是低估了，需「启动预载」方案。
+5. **`npm run check` / `npm run selfcheck` 都不存在**，`package.json` 只有 `dev`/`start`/`server`。
+   原方案的回归流程引用了它们，已改为「语法检查 + `tools/cdp-run.js`」。
+6. **全仓 0 处 `performance.mark/measure`**，性能基线要从埋点开始，不能直接测。
+7. **`chunkCache`（search.js）与 `annCache`（state.js）都是无上限 `Map`**，已是性能契约 C3 的现存违规。
+8. **Node v26.12.1**，`node:sqlite` 内置可用（将来换 SQLite 不必引入 `better-sqlite3`）。
+9. **`.gitignore` 里没有 `data/`**，迁移 Stage 0 必须加，否则测试数据会被误提交。
+
+### 本轮决策（已按用户选择落定）
+- 形态：两份专题文档各自成篇进 `docs/`，不合并。
+- 范围：**只改文档，不动代码**。
+- `data/` 位置：开发期项目内、打包期用户数据目录，`MW_DATA_DIR` 可覆盖。
+- 桌面壳：选 **Electron**（不选 WebView2 宿主）。
+- 归档：原始记录 1 年、回收站 30 天自动清理。
+
+### 未做
+- 没有改任何代码（`server.js`、`package.json`、`assets/**` 全部未动）。
+- `docs/DATA-MIGRATION.md` 第 9 节第 4、6 项（`chapters`/`sessions` 体量是否需再拆文件）仍待实测决定。
+- 没有提交 git；改动留给用户 review。
+
+---
+
+## 9. 2026-12-08 17:20 过期文档归档
+
+### 做了什么
+在项目根目录新建 `过期文件/`，把**所有已过期的开发文档**移进去，`docs/` 只保留最新一版。
+该目录**不入库**（`.gitignore` + 从 git 索引移除），历史仍可从 git 提交记录找回。
+
+### 归档清单（19 个文件）
+
+| 类别 | 文件 | 归档理由 |
+|---|---|---|
+| 逐阶段技术契约 | `STAGE1/2/3A/3B/4A/4B/5/6-CONTRACT.md`（8 份） | 阶段已全部完成；README 原称「接口定义权威依据」已不成立 |
+| 旧会话交接 | `SESSION-HANDOFF-20261206.md`、`SESSION-HANDOFF-20261207.md` | 已被本文取代 |
+| 旧全局交接 | `HANDOFF-20261206.md`、`HANDOFF-1204-V1.md` | 同上，且内容更早 |
+| 进度图 | `PROGRESS.md`、`progress-chart.png`、`progress-chart.svg` | 数据截止 `f93e601`（2026-12-05），严重滞后 |
+| 已修复 bug 复盘 | `BUG-20261206-drag-jitter.md` | 已修复；原文自述「保留是因为排查过程值得留档」 |
+| 根目录个人副本 | `项目开发进度Git-20261205.md`、`Git开发进度图-20261205.png` | 与 `PROGRESS.md` 重复，本来就在 `.gitignore` |
+| 原始规格 | `AI陪读与复习功能技术方案.docx` | 用户提供的初始规格，已被实现取代 |
+
+### 保留在 `docs/` 的（最新一版）
+
+| 文件 | 地位 |
+|---|---|
+| `SESSION-HANDOFF-20261208.md` | 最新交接 |
+| `DATA-MIGRATION.md` | 数据迁移方案（2026-12-08 新增） |
+| `PERF-CONTRACT.md` | 性能契约（2026-12-08 新增） |
+| `ARCHITECTURE-MODULES.md` | 模块契约权威依据（仍在用） |
+
+根目录保留：`README.md`、`SELF-TEST.md`、`变更说明.md`。
+
+### 引用修复
+
+| 位置 | 处理 |
+|---|---|
+| `README.md` 文档索引表 | 删掉 6 行已归档文档；表下新增一段说明「历史文档已归档到 `过期文件/`」 |
+| `README.md` 拖拽章节 | `docs/BUG-20261206-drag-jitter.md` → `过期文件/BUG-20261206-drag-jitter.md` |
+| `docs/ARCHITECTURE-MODULES.md` 顶部 | `docs/SESSION-HANDOFF-20261207.md` → `过期文件/SESSION-HANDOFF-20261207.md` |
+| `docs/SESSION-HANDOFF-20261208.md` 顶部与第 4/5 节 | 指向 20261207 的路径改为 `过期文件/`，开场清单改为「历史细节按需查」 |
+| `变更说明.md` | **不改历史记录**（它是逐次改动日志，改写会失真）；仅在文末追加本次归档条目 |
+
+### 未动
+- `开发过程中的问题.xlsx`（用户个人工作文件，不是开发文档）
+- `screenshots/`（截图目录，已有 README 说明）
+- `assets/`、`tools/`、`server.js` 等代码目录
+
+### 校验
+`git status --short` 应显示：`docs/` 下 16 个文件被删除（`D`）、`过期文件/` 不被列出（已忽略）、
+以及本轮修改的 5 个文档。**没有任何代码改动。**
+
+---
+
+**一句话**：main 仍在 P3 的干净基线，`docs/` 只保留 4 份最新文档（交接 + 迁移方案 + 性能契约 + 模块架构），其余 19 个历史文件归档到不入库的 `过期文件/`，代码一行未改。
