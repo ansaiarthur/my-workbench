@@ -9,6 +9,8 @@ _mdshot2/
 
 # ---------- 调试截图（开发过程产物，不入库）----------
 preview-*.png
+# UI 优化截图矩阵（tools/cdp-ui-matrix.js 生成，可随时重跑，不入库）
+screenshots/ui-optimization/
 # 本地随手截的图，留着不动但不上传
 Github仓库.png
 
