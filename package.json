@@ -35,8 +35,17 @@
       "package.json"
     ],
     "win": {
+      "icon": "electron/icon-256.png",
       "target": "nsis",
       "artifactName": "${productName}-${version}-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "我的工作台"
     }
   }
 }
