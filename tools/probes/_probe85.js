@@ -2,7 +2,7 @@
    ────────────────────────────────────────────────────────────────
    验证：
    ① 根层把 book.group 聚成文件夹卡片，未分组的书单独显示
-   ② 点文件夹进入组内（面包屑出现，只显示组内书）；点「我的书库」返回
+   ② 点文件夹弹浮窗（不切页面），浮窗里可拖书移出分组
    ③ 标签 pill 只在有标签时出现，点它平铺筛选，点「清除」恢复
    ④ 把一本书拖到另一本书上弹框起名，两本一起进新分组（用户明确要的交互）
    ⑤ 拖到已有文件夹卡片上 → 加入该组
@@ -56,17 +56,28 @@ try {
   const folderNames = [...document.querySelectorAll('.folder-card')].map(e => e.dataset.group).sort();
   check('folder-names', folderNames.join(',') === '小说,投资', j(folderNames));
 
-  /* ② 进入组 → 返回 */
+  /* ② 点击文件夹 → 浮窗（不切页面） */
   $('.folder-card[data-group="投资"]').click();
-  await wait(500);
-  check('crumb-shown', !!$('.shelf-crumb'), !!$('.shelf-crumb'));
-  check('crumb-text', ($('.shelf-crumb')?.textContent || '').includes('投资'), $('.shelf-crumb')?.textContent);
-  check('group-only-books', count('.book') === 2, count('.book'));
-  check('group-no-folders', count('.folder-card') === 0, count('.folder-card'));
-  $('.shelf-crumb [data-act="root"]').click();
-  await wait(500);
-  check('back-to-root-folders', count('.folder-card') === 2, count('.folder-card'));
-  check('back-to-root-books', count('.book') === 2, count('.book'));
+  await wait(700);
+  check('folder-pop-shown', !!$('.folder-pop'), !!$('.folder-pop'));
+  check('folder-pop-title', ($('.folder-pop-title')?.textContent || '').includes('投资'), $('.folder-pop-title')?.textContent);
+  check('folder-pop-items', count('.folder-pop-item') === 2, count('.folder-pop-item'));
+  check('folder-pop-no-crumb', !$('.shelf-crumb'), !!$('.shelf-crumb'));
+
+  /* 从浮窗里拖一本书到「移出分组」区 → 直接回到书库根层 */
+  const popItem = $('.folder-pop-item[data-drag-id="b3"]');
+  const dropZone = $('.folder-pop-drop');
+  const dtOut = new DataTransfer();
+  popItem.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dtOut }));
+  dropZone.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dtOut }));
+  dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dtOut }));
+  await wait(900);
+  const b3 = await storage.getBook('b3');
+  check('drag-out-of-folder', b3?.group === '', b3?.group);
+  check('folder-pop-closed-after-drop', !$('.folder-pop'), !!$('.folder-pop'));
+  mountShelf(root); await wait(600);
+  check('back-to-root-folders-2', count('.folder-card') === 2, count('.folder-card'));
+  check('back-to-root-books-3', count('.book') === 3, count('.book'));
 
   /* ③ 标签筛选 */
   check('tag-pill-count', count('.shelf-tags .pill.tag') === 1, count('.shelf-tags .pill.tag'));

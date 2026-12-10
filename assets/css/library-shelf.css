@@ -136,6 +136,7 @@
 
 /* ---------- 文件夹卡片：底部与书卡对齐，纸堆高度随网格宽度缩放 ---------- */
 .folder-card { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden; }
+.folder-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .folder-stack {
   position: relative;
   width: calc(100% + 20px);
@@ -160,6 +161,34 @@
   text-align: center;
   box-shadow: 0 2px 8px var(--mask);
 }
+/* 文件夹封面拼贴：最多 4 本真实封面，2×2 排布；1 本时居中放大一点 */
+.folder-covers {
+  position: absolute;
+  inset: 0 0 24px 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px 12px;
+  align-content: center;
+}
+.folder-covers[data-count="1"] { grid-template-columns: minmax(0, 1fr); padding: 10px 24%; }
+.folder-covers[data-count="0"] { display: none; }
+.folder-mini { min-width: 0; aspect-ratio: 2 / 3; }
+.folder-mini .rc { width: 100%; height: 100%; border-radius: 5px; font-size: 10px; }
+.folder-more {
+  position: absolute;
+  right: 5px;
+  bottom: 25px;
+  min-width: 24px;
+  padding: 1px 6px;
+  border-radius: 20px;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: center;
+}
 .folder-info { margin-top: auto; padding-top: 8px; min-width: 0; }
 .folder-card .book-name {
   min-height: 0;
@@ -169,6 +198,96 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---------- 文件夹浮窗 ----------
+   点击文件夹后在卡片旁弹出，不切换页面；组内书卡可拖到浮窗底部或书库空白处移出。 */
+.folder-pop {
+  position: fixed;
+  z-index: 650;
+  display: flex;
+  flex-direction: column;
+  max-height: min(70vh, 560px);
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: 12px;
+  box-shadow: 0 16px 44px var(--mask);
+}
+.folder-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 2px 9px;
+  border-bottom: 1px solid var(--border);
+}
+.folder-pop-head-main { min-width: 0; }
+.folder-pop-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-pop-sub { margin-top: 2px; font-size: 11.5px; color: var(--text-3); }
+.folder-pop-close { flex: 0 0 auto; width: 26px; height: 26px; font-size: 18px; line-height: 1; }
+.folder-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 2px;
+}
+.folder-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: grab;
+  user-select: none;
+}
+.folder-pop-item:hover { background: var(--accent-soft); border-color: var(--accent-line); }
+.folder-pop-item:active { cursor: grabbing; }
+.folder-pop-item.dragging { opacity: .45; }
+.folder-pop-cover { flex: 0 0 30px; width: 30px; height: 42px; }
+.folder-pop-cover .rc { width: 30px; height: 42px; border-radius: 4px; font-size: 9px; }
+.folder-pop-info { flex: 1 1 auto; min-width: 0; }
+.folder-pop-book {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-pop-meta { margin-top: 1px; font-size: 11px; line-height: 1.4; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-pop-grip { flex: 0 0 auto; color: var(--text-3); font-size: 14px; letter-spacing: -1px; }
+.folder-pop-drop {
+  flex: 0 0 auto;
+  margin-top: 6px;
+  padding: 10px 8px;
+  border: 1px dashed var(--border-2);
+  border-radius: 8px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-align: center;
+  transition: border-color .12s, background .12s, color .12s;
+}
+.folder-pop-drop.drop-target {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  .folder-pop { max-height: 62vh; }
+  .folder-pop-item { padding: 6px; }
 }
 
 /* ---------- 标题与空态间距 ---------- */

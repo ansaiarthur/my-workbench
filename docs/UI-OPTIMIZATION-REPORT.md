@@ -181,3 +181,11 @@ node tools/dataApi.test.mjs
 2. **超宽屏布局**：`library-ui.css` 将所有页面改为居中（书库/统计最大 1600，复习 1400，技能 1280，设置 1120；≥2000px 时复习 1600 / 技能 1440 / 设置 1280），避免 2560 / 2840 宽屏上右侧出现大片空白。重跑完整矩阵 → `SHOTS: 30/30 / CHECKS: 30/30 PASS / JS ERRORS: 0`；另做 2560px 宽专项检查 10/10 PASS、无横向溢出。
 3. 最终截图以 `screenshots/ui-optimization/` 下最新 30 张为准；截图目录为本地验证产物，已加入 `.gitignore`（可由 `node tools/cdp-ui-matrix.js` 随时重建）。
 
+## 10. 专项补充：文件夹封面与浮窗（2026-12-10）
+
+- 文件夹卡片改为最多 4 本真实书籍封面拼贴（2×2），超过 4 本显示 `+N` 角标；小封面按 2:3 比例裁切。
+- 点击文件夹不再进入组内页面，而是在卡片右侧弹出浮窗；浮窗列出组内书卡，书卡可拖到浮窗底部「拖到这里移出」区、书库空白处或另一个文件夹，直接完成移出/归组。
+- 浮窗支持 `Esc` 关闭、点击外部关闭、滚动时自动收起；点击书卡仍可打开书籍。
+- `_probe85` 已更新为浮窗语义并加入「从浮窗拖出」断言：`RESULT pass=23 fail=0`。
+- 截图：`screenshots/ui-optimization/folder-card-before.png`、`screenshots/ui-optimization/folder-pop.png`（本地验证产物，不入库）。
+

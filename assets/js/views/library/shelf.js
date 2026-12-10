@@ -10,6 +10,10 @@ let rootEl = null;
    现在只更新 state，200ms 后统一重绘，并在重绘后恢复焦点与选区；IME 组字期间不重绘。 */
 let searchTimer = null;
 let composing = false;
+/* 文件夹浮窗：记录当前浮窗、外部点击/ESC 监听，以及异步打开时的竞态序号。 */
+let folderPop = null;
+let folderPopCleanup = null;
+let folderPopSeq = 0;
 const fmt = x => !x ? '' : (typeof x === 'string' ? x : (typeof x === 'object' ? String(x[Object.keys(x)[0]] ?? '') : String(x)));
 const fmtA = x => Array.isArray(x) ? x.map(fmt).filter(Boolean).join(' / ') : fmt(x);
 const statusText = b => b.status === 'done' ? '已读完' : b.status === 'reading' ? '在读' : '未读';
@@ -156,13 +160,20 @@ async function setGroup(ids, group) {
 }
 
 function folderCardHTML(name, books) {
-  const first = books[0];
-  return `<div class="folder-card" data-act="open-group" data-group="${esc(name)}" data-drop-group="${esc(name)}">
+  /* 文件夹封面用书库内最多 4 本真实封面拼贴，让用户不打开就知道里面大概有什么。
+     书籍数量超过 4 时在右下角显示 +N，避免把 20 本全塞进一张卡片。 */
+  const preview = books.slice(0, 4);
+  const extra = Math.max(0, books.length - preview.length);
+  return `<div class="folder-card" data-act="open-group" data-group="${esc(name)}" data-drop-group="${esc(name)}"
+      role="button" tabindex="0" aria-haspopup="dialog" aria-label="打开分组 ${esc(name)}，共 ${books.length} 本">
     <button class="btn sm book-del" data-act="folder-menu" data-group="${esc(name)}" title="分组操作">···</button>
     <div class="folder-stack">
       <div class="folder-back f2"></div>
       <div class="folder-back f1"></div>
-      <div class="folder-front">${coverHTML(first, true)}</div>
+      <div class="folder-covers" data-count="${preview.length}">
+        ${preview.map(b => `<div class="folder-mini">${coverHTML(b, true)}</div>`).join('')}
+      </div>
+      ${extra ? `<span class="folder-more">+${extra}</span>` : ''}
     </div>
     <div class="folder-info">
       <div class="book-name" title="${esc(name)}">${esc(name)}</div>
@@ -253,8 +264,98 @@ async function folderMenu(group) {
   });
 }
 
+/* ---------- 文件夹浮窗 ----------
+   点击文件夹不再切到「组内页面」，而是在文件夹卡片旁弹出浮窗：
+   - 浮窗里直接列出组内书卡，书卡可拖拽；
+   - 拖到浮窗底部「移出分组」区、书库空白处或另一个文件夹，都走现有 applyDrop 逻辑；
+   - 这样不需要先进入一个页面才能把书取出来。 */
+function closeFolderPop() {
+  folderPopSeq++;
+  if (folderPopCleanup) { folderPopCleanup(); folderPopCleanup = null; }
+  if (folderPop) { folderPop.remove(); folderPop = null; }
+  if (rootEl) rootEl.removeAttribute('data-drop-root');
+}
+
+function folderPopItemHTML(b) {
+  const status = statusText(b);
+  return `<div class="folder-pop-item" draggable="true" data-drag-id="${esc(b.id)}" data-act="book-open" data-id="${esc(b.id)}"
+      title="点击打开《${esc(b.title)}》；拖动可移出分组">
+    <div class="folder-pop-cover">${coverHTML(b, true)}</div>
+    <div class="folder-pop-info">
+      <div class="folder-pop-book">${esc(b.title)}</div>
+      <div class="folder-pop-meta">${esc(b.author || '未知作者')} · ${status}${b.progress ? ' ' + Math.round(b.progress * 100) + '%' : ''}</div>
+    </div>
+    <span class="folder-pop-grip" aria-hidden="true">⠿</span>
+  </div>`;
+}
+
+async function openFolderPop(name, anchor) {
+  if (!rootEl || !anchor) return;
+  closeFolderPop();
+  const seq = folderPopSeq;
+  const books = (await data.books())
+    .filter(b => String(b.group || '').trim() === name)
+    .sort((a, b) => (b.lastOpen || b.addedAt || 0) - (a.lastOpen || a.addedAt || 0));
+  if (seq !== folderPopSeq || !rootEl) return;
+
+  const pop = document.createElement('div');
+  pop.className = 'folder-pop';
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', `分组 ${name}`);
+  pop.innerHTML = `
+    <div class="folder-pop-head">
+      <div class="folder-pop-head-main">
+        <div class="folder-pop-title" title="${esc(name)}">${esc(name)}</div>
+        <div class="folder-pop-sub">${books.length} 本 · 拖动书卡可移出分组</div>
+      </div>
+      <button type="button" class="icon-btn folder-pop-close" data-act="folder-pop-close" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="folder-pop-list">${books.length ? books.map(folderPopItemHTML).join('') : '<div class="empty">这个分组暂时没有书</div>'}</div>
+    <div class="folder-pop-drop" data-drop-root="1">拖到这里移出「${esc(name)}」</div>`;
+  rootEl.appendChild(pop);
+  folderPop = pop;
+  rootEl.setAttribute('data-drop-root', '1');
+
+  /* 浮窗宽度按视口收窄。优先放在文件夹卡片右侧（不遮挡顶部工具栏）；
+     右侧放不下时退到左侧，再放不下就放到卡片下方/上方并夹在视口内。 */
+  const rect = anchor.getBoundingClientRect();
+  const width = Math.min(380, window.innerWidth - 24);
+  pop.style.width = `${width}px`;
+  const popRect = pop.getBoundingClientRect();
+  let left = rect.right + 12;
+  let top = Math.min(rect.top, Math.max(12, window.innerHeight - popRect.height - 12));
+  if (left + width > window.innerWidth - 12) {
+    left = rect.left - width - 12;
+    if (left < 12) {
+      left = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - width - 12));
+      top = rect.bottom + 8;
+      if (top + popRect.height > window.innerHeight - 12) top = Math.max(12, rect.top - popRect.height - 8);
+    }
+  }
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  const onDocPointer = e => {
+    if (!folderPop) return;
+    if (e.target.closest('.folder-pop') || e.target.closest('.folder-card') || e.target.closest('.folder-row')) return;
+    closeFolderPop();
+  };
+  const onKey = e => { if (e.key === 'Escape') closeFolderPop(); };
+  const view = rootEl.closest('.view');
+  const onScroll = () => closeFolderPop();
+  document.addEventListener('pointerdown', onDocPointer, true);
+  document.addEventListener('keydown', onKey);
+  view?.addEventListener('scroll', onScroll, { once: true, passive: true });
+  folderPopCleanup = () => {
+    document.removeEventListener('pointerdown', onDocPointer, true);
+    document.removeEventListener('keydown', onKey);
+    view?.removeEventListener('scroll', onScroll);
+  };
+}
+
 async function render() {
   if (!rootEl) return;
+  closeFolderPop();
   /* IME 组字期间绝不重绘：重绘会销毁正在组字的输入节点，中文输入直接中断 */
   if (composing) { scheduleSearchRender(); return; }
   const books = await data.books();
@@ -364,18 +465,27 @@ async function render() {
 
   rootEl.onclick = async e => {
     const fm = e.target.closest('[data-act="folder-menu"]');
-    if (fm) { e.stopPropagation(); e.preventDefault(); folderMenu(fm.dataset.group); return; }
+    if (fm) { e.stopPropagation(); e.preventDefault(); closeFolderPop(); folderMenu(fm.dataset.group); return; }
     const bm = e.target.closest('[data-act="book-menu"]');
     if (bm) { e.stopPropagation(); e.preventDefault(); bookMenu(bm.dataset.id); return; }
     const el = e.target.closest('[data-act]'); if (!el) return;
     const act = el.dataset.act;
+    if (act === 'folder-pop-close') { closeFolderPop(); return; }
     if (act === 'import') { $('#fileInput').click(); }
     else if (act === 'view') { state.shelfView = el.dataset.v; render(); }
     else if (act === 'filter') { state.shelfFilter = el.dataset.k; render(); }
     else if (act === 'tag') { const t = el.dataset.t; state.shelfTag = state.shelfTag === t ? '' : t; render(); }
-    else if (act === 'open-group') { state.shelfGroup = el.dataset.group; state.shelfTag = ''; render(); }
+    else if (act === 'open-group') { void openFolderPop(el.dataset.group, el); }
     else if (act === 'root') { state.shelfGroup = ''; render(); }
-    else if (act === 'book-open') bus.emit('open-book', el.dataset.id);
+    else if (act === 'book-open') { closeFolderPop(); bus.emit('open-book', el.dataset.id); }
+  };
+  rootEl.onkeydown = e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('.folder-card[data-act="open-group"]');
+    if (card && e.target === card) {
+      e.preventDefault();
+      void openFolderPop(card.dataset.group, card);
+    }
   };
   rootEl.oninput = e => {
     if (e.target.id !== 'shelfSearch') return;
