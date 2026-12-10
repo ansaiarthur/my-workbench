@@ -178,6 +178,6 @@ node tools/dataApi.test.mjs
 在首轮验证之后，主智能体又做了两处收尾并复验：
 
 1. **统计页零数据空态**：`stats.js` / `library-stats.css` 增加「暂无复习记录」「暂无学习记录」提示。复跑 `_probe77.html` → `RESULT pass=10 fail=0`。
-2. **统一左边界**：`library-ui.css` 将所有页面改为统一左边界（`#libBody` 不再自动居中；书库/统计仅超过 1600px 时居中）。重跑完整矩阵 → `SHOTS: 30/30 / CHECKS: 30/30 PASS / JS ERRORS: 0`。
+2. **超宽屏布局**：`library-ui.css` 将所有页面改为居中（书库/统计最大 1600，复习 1400，技能 1280，设置 1120；≥2000px 时复习 1600 / 技能 1440 / 设置 1280），避免 2560 / 2840 宽屏上右侧出现大片空白。重跑完整矩阵 → `SHOTS: 30/30 / CHECKS: 30/30 PASS / JS ERRORS: 0`；另做 2560px 宽专项检查 10/10 PASS、无横向溢出。
 3. 最终截图以 `screenshots/ui-optimization/` 下最新 30 张为准；截图目录为本地验证产物，已加入 `.gitignore`（可由 `node tools/cdp-ui-matrix.js` 随时重建）。
 

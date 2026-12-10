@@ -11,10 +11,9 @@
 @media (max-width: 1100px) { .view.lib-view { padding: 20px 24px 32px; } }
 @media (max-width: 720px)  { .view.lib-view { padding: 16px 14px 28px; } }
 
-/* 统一左边界：所有页面都从 .view 的左内边距起步；只有书库/统计在超过 1600px 时居中。
-   这样书库、复习、技能、设置的左边线一致，不会出现「这页全宽、那页居中窄栏」。 */
-#libBody { width: 100%; margin: 0; }
-#libBody.lib-page-shelf, #libBody.lib-page-stats { margin-inline: auto; }
+/* 页面容器：所有页面居中，宽度按任务类型限制；超宽屏（≥2000px）适当放宽上限，
+   避免右侧出现大片无意义的空白，同时保持阅读/表单列的舒适宽度。 */
+#libBody { width: 100%; margin: 0 auto; }
 
 .lib-page {
   --lib-gap: 16px;
@@ -24,10 +23,17 @@
   font-size: 14px;
 }
 .lib-page-shelf    { max-width: 1600px; }
-.lib-page-review   { max-width: 1200px; }
+.lib-page-review   { max-width: 1400px; }
 .lib-page-stats    { max-width: 1600px; }
-.lib-page-skills   { max-width: 1100px; }
-.lib-page-settings { max-width: 1040px; }
+.lib-page-skills   { max-width: 1280px; }
+.lib-page-settings { max-width: 1120px; }
+
+/* 超宽屏：内容列也适当放宽，但书库/统计保持 1600 上限 */
+@media (min-width: 2000px) {
+  .lib-page-review   { max-width: 1600px; }
+  .lib-page-skills   { max-width: 1440px; }
+  .lib-page-settings { max-width: 1280px; }
+}
 
 /* 卡片与标题：只在本模块内统一圆角与内边距 */
 .lib-page .card { border-radius: var(--lib-radius); padding: var(--lib-card-pad); }

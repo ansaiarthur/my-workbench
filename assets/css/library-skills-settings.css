@@ -197,10 +197,9 @@
 }
 
 /* ========== 设置页 ========== */
-/* 内容宽度由 .lib-page-settings 的 1040px 上限约束
-   （library-ui.css 已定义，这里再声明一次，避免以后加载顺序变化失守）；
+/* 内容宽度由 .lib-page-settings 的上限约束（library-ui.css 定义为 1120，超宽屏 1280）；
    这里只在其中排「左标题/说明 + 右控件」，组间用细分隔线。 */
-.lib-page-settings { max-width: 1040px; margin-left: auto; margin-right: auto; }
+.lib-page-settings { max-width: 1120px; margin-left: auto; margin-right: auto; }
 .lib-page .set-sheet { padding: 4px 28px; }
 .set-group {
   display: grid;
