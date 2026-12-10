@@ -9,7 +9,7 @@
     "dev": "node server.js",
     "start": "node server.js",
     "server": "node server.js",
-    "desktop": "electron .",
+    "desktop": "node electron/launch.js",
     "desktop:dist": "electron-builder --win nsis"
   },
   "devDependencies": {

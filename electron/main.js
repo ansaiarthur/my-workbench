@@ -20,6 +20,21 @@ let tray = null;
 let server = null;
 let quitting = false;
 
+/* 桌面版排查日志：窗口没弹出来时先看 %APPDATA%\我的工作台\desktop.log。 */
+function desktopLog(message) {
+  try {
+    const file = path.join(app.getPath('userData'), 'desktop.log');
+    fs.appendFileSync(file, `[${new Date().toISOString()}] ${message}\n`, 'utf8');
+  } catch { /* 日志失败不能影响主流程 */ }
+}
+process.on('uncaughtException', err => {
+  desktopLog('UNCAUGHT ' + (err && err.stack ? err.stack : err));
+  try { dialog.showErrorBox('桌面版内部错误', err && err.message ? err.message : String(err)); } catch {}
+});
+process.on('unhandledRejection', err => {
+  desktopLog('UNHANDLED ' + (err && err.stack ? err.stack : err));
+});
+
 /* ---------- 窗口状态：记住位置/大小，重新打开不跳屏 ---------- */
 function readWindowState() {
   try {
@@ -105,6 +120,7 @@ function buildTray(port) {
 /* ---------- 主窗口 ---------- */
 function createWindow(port) {
   if (!port) return;
+  desktopLog('createWindow port=' + port);
   const saved = readWindowState();
   const bounds = saved && isVisibleOnSomeDisplay(saved)
     ? saved
@@ -123,10 +139,15 @@ function createWindow(port) {
       sandbox: true
     }
   });
+  desktopLog('BrowserWindow created');
 
   const url = `http://127.0.0.1:${port}/`;
   mainWindow.loadURL(url).catch(err => {
+    desktopLog('loadURL failed: ' + (err.message || err));
     dialog.showErrorBox('页面加载失败', `${url}\n${err.message || err}`);
+  });
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, failedUrl) => {
+    desktopLog(`did-fail-load ${code} ${desc} ${failedUrl}`);
   });
 
   /* 外链交给系统浏览器；同源页面内导航保持原样 */
@@ -140,7 +161,17 @@ function createWindow(port) {
     if (/^https?:\/\//i.test(target)) void shell.openExternal(target);
   });
 
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => {
+    desktopLog('ready-to-show');
+    mainWindow.show();
+  });
+  /* 极少数环境 ready-to-show 不触发：3 秒后兜底显示，避免「进程在、窗口不出现」。 */
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      desktopLog('fallback show');
+      mainWindow.show();
+    }
+  }, 3000);
   mainWindow.on('resize', saveWindowState);
   mainWindow.on('move', saveWindowState);
   mainWindow.on('close', e => {
@@ -156,19 +187,25 @@ function createWindow(port) {
 
 /* ---------- 单实例 ---------- */
 const gotLock = app.requestSingleInstanceLock();
+desktopLog('single-instance-lock=' + gotLock);
 if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => showMainWindow());
   app.whenReady().then(async () => {
+    desktopLog('app ready');
     app.setAppUserModelId(APP_ID);
     try {
       const dataDir = dataDirForThisRun();
+      desktopLog('startServer dataDir=' + dataDir + ' preferredPort=' + preferredPort);
       server = require('../server.js').startServer({ port: preferredPort, dataDir });
       const port = await waitListening(server);
+      desktopLog('server listening port=' + port);
       buildTray(port);
+      desktopLog('tray ready=' + !!tray);
       createWindow(port);
     } catch (e) {
+      desktopLog('STARTUP FAILED ' + (e && e.stack ? e.stack : e));
       dialog.showErrorBox('桌面版启动失败', e && e.message ? e.message : String(e));
       app.quit();
     }
@@ -183,6 +220,7 @@ app.on('window-all-closed', () => {
   if (!tray && process.platform !== 'darwin') app.quit();
 });
 app.on('before-quit', () => {
+  desktopLog('before-quit');
   quitting = true;
   if (server) {
     try { server.close(); } catch {}
