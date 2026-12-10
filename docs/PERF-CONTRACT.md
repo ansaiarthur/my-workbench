@@ -169,13 +169,13 @@ M1 若要「一条命令跑基线」，应新增一个**零依赖**的 `tools/pe
 3. 任一指标劣化超过 **20%** 且超出预算，视为回归，必须在提交前处理或在交接文档中记录原因。
 
 ### 里程碑 M1 的具体做法
-当前全仓没有任何 `performance.mark`，所以「基线」不能靠「跑一次」得到，必须先埋点：
+M1 已按以下方式落地（2026-12-10）：
 
-1. 在 `app.js` 的路由切换处加 `performance.mark('route-start')` / `measure('module-mount')`；
-2. 在 `shell/registry.js` 的 `load()` 前后加 `measure('module-first-load')`；
-3. 在 `search.js` 的 `search()` 入口/出口加 `measure('search')`；
-4. 新增 `tools/cdp-perf.js`，用 CDP 读取 `performance.getEntriesByType('measure')` 输出 JSON；
-5. 把首轮结果写进 `SELF-TEST.md`。
+1. `app.js` 路由切换处使用 `mw:route-start` / `mw:module-mount`，启动处使用 `mw:boot-start` / `mw:first-screen`；
+2. `shell/registry.js` 的 `loadModule()` 前后使用 `mw:module-first-load`；
+3. `views/library/search.js` 的 `search()` 入口/出口使用 `mw:search`；
+4. 新增零依赖 `tools/perf-baseline.js`，用 CDP 读取 `performance.getEntriesByType('measure')` 并输出 JSON；
+5. 首轮结果写入 `SELF-TEST.md` 第三节，原始 JSON 为 `docs/perf-baseline-20261210.json`。
 
 ---
 
