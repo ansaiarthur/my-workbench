@@ -10,10 +10,10 @@ let rootEl = null;
    现在只更新 state，200ms 后统一重绘，并在重绘后恢复焦点与选区；IME 组字期间不重绘。 */
 let searchTimer = null;
 let composing = false;
-/* 文件夹浮窗：记录当前浮窗、外部点击/ESC 监听，以及异步打开时的竞态序号。 */
-let folderPop = null;
-let folderPopCleanup = null;
-let folderPopSeq = 0;
+/* 文件夹展开浮层：记录浮层 DOM、外部监听清理函数与异步打开竞态序号。 */
+let folderFx = null;
+let folderFxCleanup = null;
+let folderFxSeq = 0;
 const fmt = x => !x ? '' : (typeof x === 'string' ? x : (typeof x === 'object' ? String(x[Object.keys(x)[0]] ?? '') : String(x)));
 const fmtA = x => Array.isArray(x) ? x.map(fmt).filter(Boolean).join(' / ') : fmt(x);
 const statusText = b => b.status === 'done' ? '已读完' : b.status === 'reading' ? '在读' : '未读';
@@ -160,20 +160,13 @@ async function setGroup(ids, group) {
 }
 
 function folderCardHTML(name, books) {
-  /* 文件夹封面用书库内最多 4 本真实封面拼贴，让用户不打开就知道里面大概有什么。
-     书籍数量超过 4 时在右下角显示 +N，避免把 20 本全塞进一张卡片。 */
-  const preview = books.slice(0, 4);
-  const extra = Math.max(0, books.length - preview.length);
-  return `<div class="folder-card" data-act="open-group" data-group="${esc(name)}" data-drop-group="${esc(name)}"
-      role="button" tabindex="0" aria-haspopup="dialog" aria-label="打开分组 ${esc(name)}，共 ${books.length} 本">
+  const first = books[0];
+  return `<div class="folder-card" data-act="open-group" data-group="${esc(name)}" data-drop-group="${esc(name)}">
     <button class="btn sm book-del" data-act="folder-menu" data-group="${esc(name)}" title="分组操作">···</button>
     <div class="folder-stack">
       <div class="folder-back f2"></div>
       <div class="folder-back f1"></div>
-      <div class="folder-covers" data-count="${preview.length}">
-        ${preview.map(b => `<div class="folder-mini">${coverHTML(b, true)}</div>`).join('')}
-      </div>
-      ${extra ? `<span class="folder-more">+${extra}</span>` : ''}
+      <div class="folder-front">${coverHTML(first, true)}</div>
     </div>
     <div class="folder-info">
       <div class="book-name" title="${esc(name)}">${esc(name)}</div>
@@ -264,98 +257,103 @@ async function folderMenu(group) {
   });
 }
 
-/* ---------- 文件夹浮窗 ----------
-   点击文件夹不再切到「组内页面」，而是在文件夹卡片旁弹出浮窗：
-   - 浮窗里直接列出组内书卡，书卡可拖拽；
-   - 拖到浮窗底部「移出分组」区、书库空白处或另一个文件夹，都走现有 applyDrop 逻辑；
-   - 这样不需要先进入一个页面才能把书取出来。 */
-function closeFolderPop() {
-  folderPopSeq++;
-  if (folderPopCleanup) { folderPopCleanup(); folderPopCleanup = null; }
-  if (folderPop) { folderPop.remove(); folderPop = null; }
+/* ---------- 文件夹展开浮层（类手机桌面文件夹） ----------
+   点击文件夹后在原卡片附近展开一个圆角磨砂浮层：
+   - 背景轻遮罩 + 模糊，书库仍隐约可见；
+   - 内部按网格显示封面与书名，最多 4 列，超出内部滚动；
+   - 保留拖拽：把书拖到浮层底部条目或书库空白处即可移出分组。 */
+function closeFolderFx(immediate = false) {
+  folderFxSeq++;
+  const el = folderFx;
+  folderFx = null;
+  if (folderFxCleanup) { folderFxCleanup(); folderFxCleanup = null; }
+  document.body.classList.remove('folder-fx-open');
   if (rootEl) rootEl.removeAttribute('data-drop-root');
+  if (!el) return;
+  if (immediate) { el.remove(); return; }
+  el.classList.remove('on');
+  el.classList.add('closing');
+  el.querySelector('.folder-fx-panel')?.classList.add('closing');
+  setTimeout(() => el.remove(), 220);
 }
 
-function folderPopItemHTML(b) {
-  const status = statusText(b);
-  return `<div class="folder-pop-item" draggable="true" data-drag-id="${esc(b.id)}" data-act="book-open" data-id="${esc(b.id)}"
-      title="点击打开《${esc(b.title)}》；拖动可移出分组">
-    <div class="folder-pop-cover">${coverHTML(b, true)}</div>
-    <div class="folder-pop-info">
-      <div class="folder-pop-book">${esc(b.title)}</div>
-      <div class="folder-pop-meta">${esc(b.author || '未知作者')} · ${status}${b.progress ? ' ' + Math.round(b.progress * 100) + '%' : ''}</div>
-    </div>
-    <span class="folder-pop-grip" aria-hidden="true">⠿</span>
+/* 离开图书馆路由时兜底收起浮层，避免 body 的滚动锁残留到其它模块。 */
+window.addEventListener('hashchange', () => {
+  const route = location.hash.replace(/^#\//, '') || 'home';
+  if (!route.startsWith('library')) closeFolderFx(true);
+});
+
+function folderFxBookHTML(b) {
+  return `<div class="folder-fx-book" role="button" tabindex="0" draggable="true" data-drag-id="${esc(b.id)}" data-act="book-open" data-id="${esc(b.id)}"
+      title="点击阅读《${esc(b.title)}》；拖动可移出分组">
+    <div class="folder-fx-cover">${coverHTML(b, true)}</div>
+    <div class="folder-fx-name">${esc(b.title)}</div>
   </div>`;
 }
 
-async function openFolderPop(name, anchor) {
+async function openFolderFx(name, anchor) {
   if (!rootEl || !anchor) return;
-  closeFolderPop();
-  const seq = folderPopSeq;
+  closeFolderFx(true);
+  const seq = folderFxSeq;
   const books = (await data.books())
     .filter(b => String(b.group || '').trim() === name)
     .sort((a, b) => (b.lastOpen || b.addedAt || 0) - (a.lastOpen || a.addedAt || 0));
-  if (seq !== folderPopSeq || !rootEl) return;
+  if (seq !== folderFxSeq || !rootEl) return;
 
-  const pop = document.createElement('div');
-  pop.className = 'folder-pop';
-  pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', `分组 ${name}`);
-  pop.innerHTML = `
-    <div class="folder-pop-head">
-      <div class="folder-pop-head-main">
-        <div class="folder-pop-title" title="${esc(name)}">${esc(name)}</div>
-        <div class="folder-pop-sub">${books.length} 本 · 拖动书卡可移出分组</div>
+  const overlay = document.createElement('div');
+  overlay.className = 'folder-fx-overlay';
+  overlay.innerHTML = `
+    <div class="folder-fx-panel" role="dialog" aria-modal="true" aria-label="分组 ${esc(name)}">
+      <div class="folder-fx-head">
+        <div class="folder-fx-title">${esc(name)}<span class="folder-fx-count">· ${books.length} 本</span></div>
+        <button type="button" class="icon-btn folder-fx-close" data-act="folder-fx-close" title="关闭" aria-label="关闭">×</button>
       </div>
-      <button type="button" class="icon-btn folder-pop-close" data-act="folder-pop-close" title="关闭" aria-label="关闭">×</button>
-    </div>
-    <div class="folder-pop-list">${books.length ? books.map(folderPopItemHTML).join('') : '<div class="empty">这个分组暂时没有书</div>'}</div>
-    <div class="folder-pop-drop" data-drop-root="1">拖到这里移出「${esc(name)}」</div>`;
-  rootEl.appendChild(pop);
-  folderPop = pop;
+      <div class="folder-fx-grid">${books.length ? books.map(folderFxBookHTML).join('') : '<div class="folder-fx-empty">这个分组暂时没有书</div>'}</div>
+      <div class="folder-fx-drop" data-drop-root="1">拖到这里移出分组</div>
+    </div>`;
+  rootEl.appendChild(overlay);
+  folderFx = overlay;
   rootEl.setAttribute('data-drop-root', '1');
+  document.body.classList.add('folder-fx-open');
 
-  /* 浮窗宽度按视口收窄。优先放在文件夹卡片右侧（不遮挡顶部工具栏）；
-     右侧放不下时退到左侧，再放不下就放到卡片下方/上方并夹在视口内。 */
-  const rect = anchor.getBoundingClientRect();
-  const width = Math.min(380, window.innerWidth - 24);
-  pop.style.width = `${width}px`;
-  const popRect = pop.getBoundingClientRect();
-  let left = rect.right + 12;
-  let top = Math.min(rect.top, Math.max(12, window.innerHeight - popRect.height - 12));
-  if (left + width > window.innerWidth - 12) {
-    left = rect.left - width - 12;
-    if (left < 12) {
-      left = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - width - 12));
-      top = rect.bottom + 8;
-      if (top + popRect.height > window.innerHeight - 12) top = Math.max(12, rect.top - popRect.height - 8);
-    }
-  }
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
+  /* 以被点击文件夹为锚点计算位置，四边留 8px 安全距离；面板尺寸自适应内容。 */
+  const panel = overlay.querySelector('.folder-fx-panel');
+  const view = rootEl.closest('.view') || rootEl;
+  const vr = view.getBoundingClientRect();
+  const ar = anchor.getBoundingClientRect();
+  const width = Math.min(560, Math.max(300, window.innerWidth - 32));
+  panel.style.width = `${width}px`;
+  const pr = panel.getBoundingClientRect();
+  const minLeft = Math.max(8, vr.left + 8);
+  const maxLeft = Math.max(minLeft, Math.min(window.innerWidth - width - 8, vr.right - width - 8));
+  const minTop = Math.max(8, vr.top + 8);
+  const maxTop = Math.max(minTop, Math.min(window.innerHeight - pr.height - 8, vr.bottom - pr.height - 8));
+  const left = Math.min(Math.max(minLeft, ar.left + ar.width / 2 - width / 2), maxLeft);
+  const top = Math.min(Math.max(minTop, ar.top + ar.height / 2 - pr.height / 2), maxTop);
+  panel.style.left = `${left}px`;
+  panel.style.top = `${top}px`;
+  panel.style.transformOrigin = `${Math.max(0, Math.min(width, ar.left + ar.width / 2 - left))}px ${Math.max(0, Math.min(pr.height, ar.top + ar.height / 2 - top))}px`;
 
-  const onDocPointer = e => {
-    if (!folderPop) return;
-    if (e.target.closest('.folder-pop') || e.target.closest('.folder-card') || e.target.closest('.folder-row')) return;
-    closeFolderPop();
-  };
-  const onKey = e => { if (e.key === 'Escape') closeFolderPop(); };
-  const view = rootEl.closest('.view');
-  const onScroll = () => closeFolderPop();
-  document.addEventListener('pointerdown', onDocPointer, true);
+  /* 下一帧加 on：让 scale(.88) + opacity 0 过渡到 scale(1) + opacity 1。 */
+  requestAnimationFrame(() => overlay.classList.add('on'));
+
+  const onOverlayClick = e => { if (e.target === overlay) closeFolderFx(); };
+  const onKey = e => { if (e.key === 'Escape') closeFolderFx(); };
+  const onResize = () => closeFolderFx(true);
+  overlay.addEventListener('click', onOverlayClick);
   document.addEventListener('keydown', onKey);
-  view?.addEventListener('scroll', onScroll, { once: true, passive: true });
-  folderPopCleanup = () => {
-    document.removeEventListener('pointerdown', onDocPointer, true);
+  window.addEventListener('resize', onResize);
+  folderFxCleanup = () => {
+    overlay.removeEventListener('click', onOverlayClick);
     document.removeEventListener('keydown', onKey);
-    view?.removeEventListener('scroll', onScroll);
+    window.removeEventListener('resize', onResize);
   };
+  setTimeout(() => overlay.querySelector('.folder-fx-close')?.focus({ preventScroll: true }), 30);
 }
 
 async function render() {
   if (!rootEl) return;
-  closeFolderPop();
+  closeFolderFx(true);
   /* IME 组字期间绝不重绘：重绘会销毁正在组字的输入节点，中文输入直接中断 */
   if (composing) { scheduleSearchRender(); return; }
   const books = await data.books();
@@ -383,7 +381,10 @@ async function render() {
   list.sort((a, b) => (b.lastOpen || b.addedAt || 0) - (a.lastOpen || a.addedAt || 0));
 
   const recent = books.filter(b => b.status === 'reading').sort((a, b) => (b.lastOpen || 0) - (a.lastOpen || 0))[0];
-  const ungrouped = books.filter(b => !String(b.group || '').trim());
+  /* 根层未分组的书按最近阅读排序：lastOpen 在打开阅读器时写入；
+     没有阅读记录的新书用 addedAt 兜底，保证「最近点开的书」永远在最前面。 */
+  const ungrouped = books.filter(b => !String(b.group || '').trim())
+    .sort((a, b) => (b.lastOpen || b.addedAt || 0) - (a.lastOpen || a.addedAt || 0));
 
   /* 标签条：按出现次数取前 10 个，够用又不至于占满一行 */
   const tagCount = new Map();
@@ -465,26 +466,33 @@ async function render() {
 
   rootEl.onclick = async e => {
     const fm = e.target.closest('[data-act="folder-menu"]');
-    if (fm) { e.stopPropagation(); e.preventDefault(); closeFolderPop(); folderMenu(fm.dataset.group); return; }
+    if (fm) { e.stopPropagation(); e.preventDefault(); closeFolderFx(true); folderMenu(fm.dataset.group); return; }
     const bm = e.target.closest('[data-act="book-menu"]');
     if (bm) { e.stopPropagation(); e.preventDefault(); bookMenu(bm.dataset.id); return; }
     const el = e.target.closest('[data-act]'); if (!el) return;
     const act = el.dataset.act;
-    if (act === 'folder-pop-close') { closeFolderPop(); return; }
+    if (act === 'folder-fx-close') { closeFolderFx(); return; }
     if (act === 'import') { $('#fileInput').click(); }
     else if (act === 'view') { state.shelfView = el.dataset.v; render(); }
     else if (act === 'filter') { state.shelfFilter = el.dataset.k; render(); }
     else if (act === 'tag') { const t = el.dataset.t; state.shelfTag = state.shelfTag === t ? '' : t; render(); }
-    else if (act === 'open-group') { void openFolderPop(el.dataset.group, el); }
+    else if (act === 'open-group') { void openFolderFx(el.dataset.group, el); }
     else if (act === 'root') { state.shelfGroup = ''; render(); }
-    else if (act === 'book-open') { closeFolderPop(); bus.emit('open-book', el.dataset.id); }
+    else if (act === 'book-open') { closeFolderFx(true); bus.emit('open-book', el.dataset.id); }
   };
   rootEl.onkeydown = e => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const card = e.target.closest('.folder-card[data-act="open-group"]');
     if (card && e.target === card) {
       e.preventDefault();
-      void openFolderPop(card.dataset.group, card);
+      void openFolderFx(card.dataset.group, card);
+      return;
+    }
+    const fxBook = e.target.closest('.folder-fx-book[data-act="book-open"]');
+    if (fxBook && e.target === fxBook) {
+      e.preventDefault();
+      closeFolderFx(true);
+      bus.emit('open-book', fxBook.dataset.id);
     }
   };
   rootEl.oninput = e => {
