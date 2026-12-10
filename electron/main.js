@@ -11,7 +11,13 @@ const path = require('path');
 
 const APP_ID = 'com.myworkbench.desktop';
 const APP_NAME = '我的工作台';
-app.setName(APP_NAME);
+/* 注意：不要在 Electron 37 上调用 app.setName()——本机实测会在启动阶段崩溃；
+   窗口标题/产品名由 BrowserWindow title 和 electron-builder productName 控制。
+   开发期把 Electron 的 userData（单实例锁/缓存）放到项目内，避免某些沙箱终端
+   无法写 %APPDATA% 时 requestSingleInstanceLock 失败、进程静默退出。 */
+if (!app.isPackaged) {
+  try { app.setPath('userData', path.join(__dirname, '..', '.desktop-userdata')); } catch {}
+}
 const preferredPort = Number(process.env.WB_DESKTOP_PORT || 0) || 0;
 const windowStateFile = () => path.join(app.getPath('userData'), 'window-state.json');
 

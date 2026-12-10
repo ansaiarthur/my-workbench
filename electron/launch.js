@@ -9,7 +9,7 @@ const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 console.log(`[desktop] 启动 Electron：${electronPath}`);
 
-const child = spawn(electronPath, ['.'], {
+const child = spawn(electronPath, ['.', '--no-sandbox'], {
   cwd: path.join(__dirname, '..'),
   env,
   stdio: 'inherit',
