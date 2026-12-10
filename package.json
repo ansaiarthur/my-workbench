@@ -4,9 +4,39 @@
   "private": true,
   "description": "我的工作台：可联网的个人图书馆",
   "license": "MIT",
+  "main": "electron/main.js",
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "server": "node server.js"
+    "server": "node server.js",
+    "desktop": "electron .",
+    "desktop:dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.myworkbench.desktop",
+    "productName": "我的工作台",
+    "asar": false,
+    "directories": {
+      "output": "dist-desktop"
+    },
+    "files": [
+      "index.html",
+      "assets/**/*",
+      "server.js",
+      "dataApi.js",
+      "dataStore.js",
+      "zipStore.js",
+      "demo-book.epub",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "artifactName": "${productName}-${version}-setup.${ext}"
+    }
   }
 }

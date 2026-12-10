@@ -22,6 +22,7 @@ AI陪读与复习功能技术方案.docx
 
 # ---------- 依赖与系统文件 ----------
 node_modules/
+dist-desktop/
 .DS_Store
 Thumbs.db
 desktop.ini

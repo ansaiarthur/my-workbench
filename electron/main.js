@@ -1,0 +1,191 @@
+/* Electron 薄壳：只负责窗口 / 托盘 / 单实例 / 数据目录，不复制任何业务逻辑。
+   ────────────────────────────────────────────────────────────────
+   - 复用 server.js 的 startServer({ port, dataDir })（同进程启动，不再 spawn 子进程）
+   - 页面走 http://127.0.0.1:<实际端口>/，前端仍是原浏览器版
+   - 开发时 dataDir = 项目内 data/；打包后 dataDir = app.getPath('userData')/data
+   - 浏览器版与桌面版共用同一套代码；只要 dataDir 指向同一目录，数据就共用
+   用法：npm install && npm run desktop */
+const { app, BrowserWindow, Tray, Menu, dialog, shell, nativeImage, screen } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+const APP_ID = 'com.myworkbench.desktop';
+const APP_NAME = '我的工作台';
+app.setName(APP_NAME);
+const preferredPort = Number(process.env.WB_DESKTOP_PORT || 0) || 0;
+const windowStateFile = () => path.join(app.getPath('userData'), 'window-state.json');
+
+let mainWindow = null;
+let tray = null;
+let server = null;
+let quitting = false;
+
+/* ---------- 窗口状态：记住位置/大小，重新打开不跳屏 ---------- */
+function readWindowState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(windowStateFile(), 'utf8'));
+    if (s && Number.isFinite(s.width) && Number.isFinite(s.height)) return s;
+  } catch {}
+  return null;
+}
+function isVisibleOnSomeDisplay(bounds) {
+  if (!bounds) return false;
+  return screen.getAllDisplays().some(d => {
+    const w = d.workArea;
+    return bounds.x < w.x + w.width && bounds.x + bounds.width > w.x
+      && bounds.y < w.y + w.height && bounds.y + bounds.height > w.y;
+  });
+}
+function saveWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized()) return;
+  try {
+    const b = mainWindow.getBounds();
+    fs.writeFileSync(windowStateFile(), JSON.stringify(b), 'utf8');
+  } catch (e) { console.warn('[desktop] 保存窗口状态失败', e); }
+}
+
+/* ---------- 本地服务：同进程启动，等 listening 后拿真实端口 ---------- */
+function waitListening(httpServer, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`本地服务在 ${timeoutMs / 1000} 秒内没有启动`)), timeoutMs);
+    httpServer.once('listening', () => {
+      clearTimeout(timer);
+      const addr = httpServer.address();
+      if (addr && typeof addr === 'object') resolve(addr.port);
+      else reject(new Error('无法读取本地服务端口'));
+    });
+    httpServer.once('error', err => { clearTimeout(timer); reject(err); });
+  });
+}
+
+function dataDirForThisRun() {
+  if (process.env.MW_DATA_DIR) return path.resolve(process.env.MW_DATA_DIR);
+  if (app.isPackaged) return path.join(app.getPath('userData'), 'data');
+  /* 开发期直接用项目内 data/，与 node server.js 看到的是同一份数据 */
+  return path.join(__dirname, '..', 'data');
+}
+
+/* ---------- 托盘 ---------- */
+function showMainWindow() {
+  if (!mainWindow) return createWindow(server?.address()?.port);
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+function buildTray(port) {
+  let icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+  if (icon.isEmpty()) icon = nativeImage.createEmpty();
+  try {
+    tray = new Tray(icon);
+    const menu = Menu.buildFromTemplate([
+      { label: '打开我的工作台', click: showMainWindow },
+      { type: 'separator' },
+      {
+        label: '开机自启',
+        type: 'checkbox',
+        checked: app.getLoginItemSettings().openAtLogin,
+        click: item => {
+          try { app.setLoginItemSettings({ openAtLogin: item.checked }); }
+          catch (e) { dialog.showErrorBox('设置开机自启失败', e.message || String(e)); }
+        }
+      },
+      { type: 'separator' },
+      { label: '退出（同时停止本地服务）', click: () => { quitting = true; app.quit(); } }
+    ]);
+    tray.setToolTip(`${APP_NAME} · 127.0.0.1:${port}`);
+    tray.setContextMenu(menu);
+    tray.on('double-click', showMainWindow);
+  } catch (e) {
+    /* 无托盘的环境（某些 Linux 桌面）不阻塞主窗口 */
+    console.warn('[desktop] 创建托盘失败', e);
+    tray = null;
+  }
+}
+
+/* ---------- 主窗口 ---------- */
+function createWindow(port) {
+  if (!port) return;
+  const saved = readWindowState();
+  const bounds = saved && isVisibleOnSomeDisplay(saved)
+    ? saved
+    : { width: 1440, height: 900 };
+  mainWindow = new BrowserWindow({
+    ...bounds,
+    minWidth: 1100,
+    minHeight: 700,
+    title: APP_NAME,
+    backgroundColor: '#FAF9F7',
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  const url = `http://127.0.0.1:${port}/`;
+  mainWindow.loadURL(url).catch(err => {
+    dialog.showErrorBox('页面加载失败', `${url}\n${err.message || err}`);
+  });
+
+  /* 外链交给系统浏览器；同源页面内导航保持原样 */
+  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (/^https?:\/\//i.test(target)) void shell.openExternal(target);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, target) => {
+    if (target.startsWith(url)) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(target)) void shell.openExternal(target);
+  });
+
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.on('resize', saveWindowState);
+  mainWindow.on('move', saveWindowState);
+  mainWindow.on('close', e => {
+    if (!quitting && tray) {
+      e.preventDefault();
+      mainWindow.hide();
+    } else {
+      saveWindowState();
+    }
+  });
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+/* ---------- 单实例 ---------- */
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showMainWindow());
+  app.whenReady().then(async () => {
+    app.setAppUserModelId(APP_ID);
+    try {
+      const dataDir = dataDirForThisRun();
+      server = require('../server.js').startServer({ port: preferredPort, dataDir });
+      const port = await waitListening(server);
+      buildTray(port);
+      createWindow(port);
+    } catch (e) {
+      dialog.showErrorBox('桌面版启动失败', e && e.message ? e.message : String(e));
+      app.quit();
+    }
+  });
+}
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) showMainWindow();
+});
+app.on('window-all-closed', () => {
+  /* 有托盘时保持后台；没有托盘（Linux 某些环境）才退出 */
+  if (!tray && process.platform !== 'darwin') app.quit();
+});
+app.on('before-quit', () => {
+  quitting = true;
+  if (server) {
+    try { server.close(); } catch {}
+    server = null;
+  }
+});
