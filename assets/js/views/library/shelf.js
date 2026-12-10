@@ -6,11 +6,32 @@ import { state, bus, data } from './state.js';
 import { buildIndex } from './search.js';
 
 let rootEl = null;
+/* 搜索框重绘防抖：旧实现每输入一个字符就整块重绘，输入节点被替换、焦点掉到 body。
+   现在只更新 state，200ms 后统一重绘，并在重绘后恢复焦点与选区；IME 组字期间不重绘。 */
+let searchTimer = null;
+let composing = false;
 const fmt = x => !x ? '' : (typeof x === 'string' ? x : (typeof x === 'object' ? String(x[Object.keys(x)[0]] ?? '') : String(x)));
 const fmtA = x => Array.isArray(x) ? x.map(fmt).filter(Boolean).join(' / ') : fmt(x);
 const statusText = b => b.status === 'done' ? '已读完' : b.status === 'reading' ? '在读' : '未读';
 
-export function mountShelf(root) { rootEl = root; render(); }
+function scheduleSearchRender(delay = 200) {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    if (composing) return;   // 组字结束时会再排一次
+    render();
+  }, delay);
+}
+
+export function mountShelf(root) {
+  if (rootEl !== root) {
+    composing = false;
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  rootEl = root;
+  render();
+}
 
 function blankBook(file, hash, title, author) {
   return {
@@ -98,7 +119,7 @@ export async function importFiles(files, quiet = false) {
 function coverHTML(b, small = false) {
   const url = b.cover instanceof Blob ? URL.createObjectURL(b.cover) : (typeof b.cover === 'string' ? b.cover : '');
   const inner = url ? `<img src="${esc(url)}" alt="">` : '';
-  const style = `background:linear-gradient(135deg, var(--accent), var(--surface-3));color:var(--on-accent)`;
+  const style = `background:linear-gradient(135deg, var(--accent), var(--accent-hover));color:var(--on-accent)`;
   if (small) return `<div class="rc" style="${style}">${inner || esc((b.title || '书').slice(0, 4))}</div>`;
   return `<div class="book-cover" style="${style}">
     ${inner}
@@ -143,8 +164,10 @@ function folderCardHTML(name, books) {
       <div class="folder-back f1"></div>
       <div class="folder-front">${coverHTML(first, true)}</div>
     </div>
-    <div class="book-name">${esc(name)}</div>
-    <div class="book-meta">${books.length} 本</div>
+    <div class="folder-info">
+      <div class="book-name" title="${esc(name)}">${esc(name)}</div>
+      <div class="book-meta">${books.length} 本</div>
+    </div>
   </div>`;
 }
 
@@ -160,10 +183,12 @@ function bookCardHTML(b) {
   return `<div class="book" data-act="book-open" data-id="${esc(b.id)}" draggable="true" data-drag-id="${esc(b.id)}">
     ${bookOps(b)}
     ${coverHTML(b)}
-    <div class="book-name">${esc(b.title)}</div>
-    <div class="book-meta">${esc(b.author)} · ${statusText(b)}${b.progress ? ' ' + Math.round(b.progress * 100) + '%' : ''}</div>
-    <div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
-    <div class="book-meta" data-idx="${esc(b.id)}">${b.indexed ? `${fmtSize(b.size)} · ${b.chapters} 章` : '建索引中…'}</div>
+    <div class="book-info">
+      <div class="book-name" title="${esc(b.title)}">${esc(b.title)}</div>
+      <div class="book-meta">${esc(b.author)} · ${statusText(b)}${b.progress ? ' ' + Math.round(b.progress * 100) + '%' : ''}</div>
+      <div class="mini-progress"><i style="width:${Math.round((b.progress || 0) * 100)}%"></i></div>
+    </div>
+    <div class="book-meta book-foot" data-idx="${esc(b.id)}">${b.indexed ? `${fmtSize(b.size)} · ${b.chapters} 章` : '建索引中…'}</div>
   </div>`;
 }
 
@@ -230,6 +255,8 @@ async function folderMenu(group) {
 
 async function render() {
   if (!rootEl) return;
+  /* IME 组字期间绝不重绘：重绘会销毁正在组字的输入节点，中文输入直接中断 */
+  if (composing) { scheduleSearchRender(); return; }
   const books = await data.books();
   const q = (state.shelfQuery || '').toLowerCase();
   const filter = state.shelfFilter || 'all';
@@ -276,29 +303,46 @@ async function render() {
   ].join('');
   const isEmpty = (searching || inGroup) ? !list.length : (!groups.size && !ungrouped.length);
 
-  rootEl.innerHTML = `
-    ${recent && !searching && !inGroup ? `<div class="shelf-hero">
+  /* 重绘前记住搜索框焦点与选区：innerHTML 整块替换会销毁输入节点（activeElement 掉到 body），
+     重绘完成后必须把焦点和光标放回同一个位置，用户才能连续输入。 */
+  const prevSearch = rootEl.querySelector('#shelfSearch');
+  const searchFocused = !!prevSearch && document.activeElement === prevSearch;
+  const selStart = searchFocused ? prevSearch.selectionStart : null;
+  const selEnd = searchFocused ? prevSearch.selectionEnd : null;
+
+  const filterPills = [['all', '全部'], ['reading', '在读'], ['unread', '未读'], ['done', '已读完'], ['fav', '收藏']]
+    .map(([k, n]) => `<span class="pill shelf-filter-pill ${filter === k ? 'on' : ''}" data-act="filter" data-k="${k}">${n}</span>`).join('');
+  const tagsHTML = topTags.length ? `<span class="shelf-tools-sep" aria-hidden="true"></span>
+    <div class="shelf-tags"><span class="hint shelf-tags-label">标签</span>${topTags.map(t =>
+      `<span class="pill tag ${tag === t ? 'on' : ''}" data-act="tag" data-t="${esc(t)}">#${esc(t)}</span>`).join('')}
+      ${tag ? '<span class="pill" data-act="tag" data-t="">清除 ×</span>' : ''}</div>` : '';
+  const heroHTML = recent && !searching && !inGroup ? `<div class="shelf-hero">
       ${coverHTML(recent, true)}
-      <div style="flex:1;min-width:0">
-        <div class="hint">继续阅读</div>
-        <h3>${esc(recent.title)}</h3>
-        <div class="hint">${esc(recent.author)} · 已读 ${Math.round((recent.progress || 0) * 100)}% · ${fmtTime(recent.lastOpen)}</div>
-        <div class="progress mini-progress" style="margin-top:8px"><i style="width:${Math.round((recent.progress || 0) * 100)}%"></i></div>
+      <div class="shelf-hero-info">
+        <div class="shelf-hero-kicker">继续阅读</div>
+        <div class="shelf-hero-title" title="${esc(recent.title)}">${esc(recent.title)}</div>
+        <div class="shelf-hero-meta">${esc(recent.author)} · 已读 ${Math.round((recent.progress || 0) * 100)}% · ${fmtTime(recent.lastOpen)}</div>
+        <div class="mini-progress"><i style="width:${Math.round((recent.progress || 0) * 100)}%"></i></div>
       </div>
-      <button class="btn primary sm" data-act="book-open" data-id="${esc(recent.id)}">继续读</button>
-    </div>` : ''}
+      <button class="btn primary sm shelf-hero-go" data-act="book-open" data-id="${esc(recent.id)}">继续读</button>
+    </div>` : '';
+
+  rootEl.innerHTML = `
+    ${heroHTML}
     <div class="shelf-tools">
-      <button class="btn primary sm" data-act="import">导入 EPUB</button>
-      <input id="shelfSearch" class="inp grow" placeholder="搜索书名 / 作者 / 标签" value="${esc(state.shelfQuery || '')}" style="max-width:260px">
-      <button class="btn sm ${view === 'grid' ? 'on' : ''}" data-act="view" data-v="grid">封面墙</button>
-      <button class="btn sm ${view === 'list' ? 'on' : ''}" data-act="view" data-v="list">列表</button>
-      <span style="flex:1"></span>
-      ${[['all', '全部'], ['reading', '在读'], ['unread', '未读'], ['done', '已读完'], ['fav', '收藏']].map(([k, n]) =>
-        `<span class="pill ${filter === k ? 'on' : ''}" data-act="filter" data-k="${k}" style="cursor:pointer">${n}</span>`).join('')}
+      <div class="shelf-tools-main">
+        <button class="btn primary sm" data-act="import">导入 EPUB</button>
+        <input id="shelfSearch" class="inp shelf-search" type="text" autocomplete="off" spellcheck="false" placeholder="搜索书名 / 作者 / 标签" value="${esc(state.shelfQuery || '')}">
+        <div class="shelf-view-switch" role="group" aria-label="视图切换">
+          <button class="btn sm ${view === 'grid' ? 'on' : ''}" data-act="view" data-v="grid" aria-pressed="${view === 'grid'}">封面墙</button>
+          <button class="btn sm ${view === 'list' ? 'on' : ''}" data-act="view" data-v="list" aria-pressed="${view === 'list'}">列表</button>
+        </div>
+      </div>
+      <div class="shelf-tools-filter">
+        <div class="shelf-filters">${filterPills}</div>
+        ${tagsHTML}
+      </div>
     </div>
-    ${topTags.length ? `<div class="shelf-tags"><span class="hint">标签</span>${topTags.map(t =>
-      `<span class="pill tag ${tag === t ? 'on' : ''}" data-act="tag" data-t="${esc(t)}" style="cursor:pointer">#${esc(t)}</span>`).join('')}
-      ${tag ? '<span class="pill" data-act="tag" data-t="" style="cursor:pointer">清除 ×</span>' : ''}</div>` : ''}
     ${inGroup ? `<div class="shelf-crumb"><span class="pill" data-act="root" data-drop-root="1">← 我的书库</span><span class="crumb-sep">/</span><b>${esc(state.shelfGroup)}</b><span class="hint" style="margin-left:8px">把书拖到这里可移出分组</span></div>` : ''}
     <div class="section-title">${inGroup ? esc(state.shelfGroup) : '我的书库'} <span class="hint">共 ${books.length} 本 · 当前显示 ${searching ? list.length : inGroup ? list.length : (groups.size ? groups.size + ' 个分组 · ' : '') + ungrouped.length + ' 本'}</span></div>
     ${isEmpty ? `<div class="card"><div class="empty"><div class="empty-ill">书</div>
@@ -306,6 +350,17 @@ async function render() {
         <div style="margin-top:6px">把 EPUB 拖进窗口，或点「导入 EPUB」开始</div></div></div>`
       : (view === 'grid' ? `<div class="book-grid">${gridInner}</div>` : `<div class="book-list">${listInner}</div>`)}
     <div class="hint mt16">文件哈希去重，重复导入会提示而不是静默覆盖。书籍与索引都存储在本地服务目录（data/），首次导入会自动建立全文索引。把一本书拖到另一本书上可以新建分组。</div>`;
+
+  if (searchFocused) {
+    const nextSearch = rootEl.querySelector('#shelfSearch');
+    if (nextSearch) {
+      nextSearch.focus({ preventScroll: true });
+      try {
+        const s = selStart == null ? nextSearch.value.length : selStart;
+        nextSearch.setSelectionRange(s, selEnd == null ? s : selEnd);
+      } catch { /* 某些输入类型不支持 setSelectionRange */ }
+    }
+  }
 
   rootEl.onclick = async e => {
     const fm = e.target.closest('[data-act="folder-menu"]');
@@ -322,7 +377,21 @@ async function render() {
     else if (act === 'root') { state.shelfGroup = ''; render(); }
     else if (act === 'book-open') bus.emit('open-book', el.dataset.id);
   };
-  rootEl.oninput = e => { if (e.target.id === 'shelfSearch') { state.shelfQuery = e.target.value; render(); } };
+  rootEl.oninput = e => {
+    if (e.target.id !== 'shelfSearch') return;
+    state.shelfQuery = e.target.value;
+    if (e.isComposing || composing) return;   // 组字中：先不重绘，等 compositionend
+    scheduleSearchRender();
+  };
+  rootEl.oncompositionstart = e => {
+    if (e.target.id === 'shelfSearch') composing = true;
+  };
+  rootEl.oncompositionend = e => {
+    if (e.target.id !== 'shelfSearch') return;
+    composing = false;
+    state.shelfQuery = e.target.value;
+    scheduleSearchRender();
+  };
 
   /* 拖拽归组：监听挂在容器上，不给每张卡片单独挂 dragover——
      随手记的拖拽抖动就是「每一行都监听」导致的，这里直接避开。 */

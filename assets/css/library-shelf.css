@@ -1,0 +1,190 @@
+/* =========================================================
+   书库页专属样式（UI 优化增量层）
+   - 覆盖 library.css 中旧的书架规则，加载顺序保证在最后
+   - 颜色全部使用主题变量 var(--...)，15 套主题自动适配
+   - 布局只作用于 .lib-page-shelf / 书架自身类名，不影响其它模块
+   ========================================================= */
+
+/* ---------- 继续阅读：横向紧凑卡（封面 64×86 + 中部信息 + 右侧固定按钮） ---------- */
+.shelf-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 16px;
+  min-height: 108px;
+  margin-bottom: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+}
+.shelf-hero .rc {
+  width: 64px;
+  height: 86px;
+  flex: 0 0 64px;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-accent);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 1px;
+  text-align: center;
+  box-shadow: 0 2px 8px var(--mask);
+}
+.shelf-hero-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.shelf-hero-kicker { font-size: 11px; line-height: 1.4; color: var(--text-3); letter-spacing: .06em; }
+.shelf-hero-title { font-size: 15px; font-weight: 500; line-height: 1.4; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shelf-hero-meta { font-size: 12px; line-height: 1.5; color: var(--text-3); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shelf-hero .mini-progress { width: 240px; max-width: 100%; margin-top: 8px; }
+.shelf-hero-go { flex: 0 0 auto; margin-left: 8px; min-height: 32px; padding: 0 16px; }
+
+/* ---------- 工具栏：第一行导入 / 搜索 / 视图，第二行筛选 / 标签 ---------- */
+.shelf-tools { display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 10px; margin-bottom: 14px; }
+.shelf-tools-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+.lib-page .shelf-tools-main > .btn,
+.shelf-tools-main > .btn { flex: 0 0 auto; min-height: 36px; }
+.shelf-search {
+  flex: 1 1 260px;
+  width: auto;
+  min-width: 180px;
+  max-width: none;
+  min-height: 34px;
+  padding: 6px 11px;
+}
+.shelf-search::placeholder { color: var(--text-3); }
+.shelf-view-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: var(--surface);
+}
+.lib-page .shelf-view-switch .btn,
+.shelf-view-switch .btn {
+  border: 0;
+  border-radius: 0;
+  min-height: 34px;
+  padding: 0 14px;
+  background: transparent;
+  color: var(--text-2);
+}
+.shelf-view-switch .btn:hover { background: var(--surface-2); color: var(--text); }
+.shelf-view-switch .btn.on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.shelf-view-switch .btn + .btn { border-left: 1px solid var(--border); }
+.shelf-tools-filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; min-height: 28px; }
+.shelf-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.shelf-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.shelf-filter-pill:hover { border-color: var(--accent-line); color: var(--accent); }
+.shelf-tools-sep { flex: 0 0 1px; width: 1px; height: 16px; margin: 0 2px; background: var(--border); }
+.shelf-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0; }
+.shelf-tags-label { margin-right: 2px; }
+.shelf-tags .pill.tag { font-size: 12px; padding: 2px 9px; cursor: pointer; }
+.shelf-tags .pill { cursor: pointer; }
+
+/* ---------- 封面墙：144px 起跳的响应式网格，封面严格 2:3 ---------- */
+.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); gap: 16px; align-items: stretch; }
+.book { display: flex; flex-direction: column; min-width: 0; height: 100%; cursor: pointer; position: relative; }
+.book-cover {
+  aspect-ratio: 2 / 3;
+  border-radius: 8px;
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--on-accent);
+  box-shadow: 0 3px 10px var(--mask);
+  transition: transform .14s, box-shadow .14s;
+  overflow: hidden;
+  position: relative;
+}
+.book:hover .book-cover { transform: translateY(-3px); box-shadow: 0 10px 24px var(--mask); }
+.book-cover .bt { font-size: 14px; font-weight: 500; line-height: 1.4; letter-spacing: .5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.book-cover .ba { font-size: 10.5px; line-height: 1.4; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-info { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.book-name {
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 9px;
+  min-height: 2.9em;
+  max-height: 2.9em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+  word-break: break-word;
+}
+.book-meta { font-size: 11.5px; line-height: 1.4; color: var(--text-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.book-foot { margin-top: auto; padding-top: 4px; }
+.book-info .mini-progress { margin-top: 7px; }
+.book-del { position: absolute; top: 6px; right: 6px; z-index: 2; opacity: 0; transition: opacity .12s; }
+.book:hover .book-del, .book:focus-within .book-del, .folder-card:hover .book-del, .folder-card:focus-within .book-del { opacity: 1; }
+.book-row .rc { color: var(--on-accent); }
+
+/* ---------- 文件夹卡片：底部与书卡对齐，纸堆高度随网格宽度缩放 ---------- */
+.folder-card { display: flex; flex-direction: column; height: 100%; min-width: 0; overflow: hidden; }
+.folder-stack {
+  position: relative;
+  width: calc(100% + 20px);
+  height: auto;
+  aspect-ratio: 2 / 3;
+  flex: 0 0 auto;
+  margin: -10px -10px 8px;
+}
+.folder-front .rc {
+  width: 60%;
+  height: auto;
+  aspect-ratio: 2 / 3;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 1px;
+  text-align: center;
+  box-shadow: 0 2px 8px var(--mask);
+}
+.folder-info { margin-top: auto; padding-top: 8px; min-width: 0; }
+.folder-card .book-name {
+  min-height: 0;
+  max-height: none;
+  margin-top: 0;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 标题与空态间距 ---------- */
+.section-title { margin: 6px 0 12px; }
+.shelf-crumb { margin: 2px 0 10px; }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 720px) {
+  .shelf-hero { gap: 10px; padding: 10px 12px; min-height: 0; }
+  .shelf-hero .rc { width: 56px; height: 75px; flex-basis: 56px; }
+  .shelf-hero-title { font-size: 14px; }
+  .shelf-hero .mini-progress { width: 100%; }
+  .shelf-hero-go { margin-left: 2px; padding: 0 12px; }
+  .shelf-search { flex: 1 1 100%; order: 3; min-width: 0; }
+  .lib-page .shelf-tools-main > .btn,
+  .shelf-tools-main > .btn { min-height: 32px; }
+  .lib-page .shelf-view-switch .btn,
+  .shelf-view-switch .btn { min-height: 30px; padding: 0 11px; }
+}

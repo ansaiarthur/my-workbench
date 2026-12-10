@@ -1,0 +1,264 @@
+/* 复习页专属样式（UI 优化增量写入；覆盖 library.css 中旧复习书架规则）
+   设计：首屏从「封面网格」改为「横向任务卡片」——
+     左侧 6px 色条表达每本书的封面色相（data-cover 0–7），
+     中间是书名 / 卡片数 / 上次复习 / 掌握度进度条，
+     右侧是大号待复习数字 + 状态徽章。
+   颜色一律走主题变量或由色相计算出的 HSL，不写死 hex，15 套主题自动跟随。 */
+
+/* ---------- 页面宽度：书架比复习队列宽，宽屏才放得下两列横卡 ---------- */
+.review-shelf { max-width: 1200px; }
+
+/* ---------- 顶部「全部书籍 · 今日混合复习」通栏 ----------
+   行为完全沿用旧结构（button + data-act="all-review"），这里只调整视觉。
+   整条可点：这一条只有一个动作，不拆成「标题 + 小按钮」两段。 */
+.review-shelf-top {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  margin-bottom: 18px;
+  padding: 15px 18px;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-lg);
+  background: var(--accent-soft);
+  color: var(--text);
+  transition: border-color .15s, box-shadow .15s;
+}
+.review-shelf-top:hover { border-color: var(--accent); box-shadow: 0 4px 14px var(--mask); }
+.review-shelf-top:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.review-shelf-top-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.review-shelf-top-t { font-size: 15px; font-weight: 500; color: var(--text); }
+.review-shelf-top-m { font-size: 11.5px; color: var(--text-3); }
+.review-shelf-top-act { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; }
+.review-shelf-due { font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
+/* 数字放大是这一条唯一需要抢眼的地方：用户扫一眼就知道今天有多少活 */
+.review-shelf-due b { font-size: 23px; font-weight: 500; color: var(--accent); margin: 0 2px; line-height: 1; }
+.review-shelf-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 14px;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background .15s;
+}
+.review-shelf-top:hover .review-shelf-go { background: var(--accent-hover); }
+
+/* ---------- 「我的书架」标题行 ---------- */
+.review-shelf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.review-shelf-title { display: flex; align-items: baseline; gap: 8px; font-size: 14.5px; font-weight: 500; color: var(--text); }
+.review-shelf-n { font-size: 11.5px; font-weight: 400; color: var(--text-3); }
+.review-shelf-note { font-size: 11.5px; color: var(--text-3); }
+
+/* ---------- 任务卡片网格 ----------
+   窄屏单列；≥1100px 两列 repeat(2,minmax(0,1fr))。
+   align-items:start 让每张卡的高度由自己的内容决定，不被同一行的另一张拉高。
+   旧规则里的层板线（.review-shelf-grid::after）属于封面网格，横卡列表不再需要。 */
+.review-shelf-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.review-shelf-grid::after { content: none; }
+@media (min-width: 1100px) {
+  .review-shelf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+}
+
+.review-shelf-book { display: block; min-width: 0; }
+
+/* ---------- 横向书卡 ----------
+   用 button 承载：点进书内列表是这一屏唯一的主动作，原生 button 才能键盘 Tab 到。
+   注意背景必须是 var(--surface)：整块涂封面色会在深色主题下变成刺眼亮块；
+   每本书的色相只由左侧 6px 色条（::before）表达。 */
+.review-shelf .review-cover[data-cover] {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  aspect-ratio: auto;
+  padding: 16px 18px 16px 24px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px var(--mask);
+  overflow: hidden;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.review-shelf .review-cover[data-cover]:hover {
+  border-color: var(--accent-line);
+  box-shadow: 0 6px 18px var(--mask);
+  transform: translateY(-1px);
+}
+.review-shelf .review-cover[data-cover]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 左侧 6px 主题色条：data-cover 0–7 决定色相，S/L 固定成中等明度，
+   浅色与深色主题下都能看清，不会出现某套主题里色条消失的问题 */
+.review-shelf .review-cover[data-cover]::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background: hsl(var(--review-hue, 200) 44% 50%);
+}
+.review-cover[data-cover="0"] { --review-hue: 160; }
+.review-cover[data-cover="1"] { --review-hue: 200; }
+.review-cover[data-cover="2"] { --review-hue: 30; }
+.review-cover[data-cover="3"] { --review-hue: 270; }
+.review-cover[data-cover="4"] { --review-hue: 350; }
+.review-cover[data-cover="5"] { --review-hue: 45; }
+.review-cover[data-cover="6"] { --review-hue: 185; }
+.review-cover[data-cover="7"] { --review-hue: 220; }
+
+/* 中间信息列：书名、卡片数 / 上次复习、掌握度进度条 */
+.review-cover-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 7px; }
+.review-cover-t {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: .2px;
+  word-break: break-word;
+  text-align: left;
+}
+.review-cover-m {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-cover-progress { display: flex; align-items: center; gap: 9px; margin-top: 1px; }
+.review-shelf .review-cover-bar {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  flex: 1 1 auto;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.review-shelf .review-cover-bar::before { content: none; }
+.review-shelf .review-cover-bar > i {
+  position: static;
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: hsl(var(--review-hue, 200) 44% 50%);
+  opacity: 1;
+  transition: width .2s;
+}
+.review-cover-pct { flex: 0 0 auto; font-size: 10.5px; line-height: 1; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* 右侧：大号待复习数字 + 状态徽章。用一条虚线分隔信息区，弱化视觉重量 */
+.review-cover-side {
+  flex: 0 0 auto;
+  min-width: 98px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 9px;
+  padding-left: 16px;
+  border-left: 1px dashed var(--border);
+}
+.review-cover-due { display: flex; align-items: baseline; gap: 5px; line-height: 1; }
+/* .review-cover-badge 仍是旧的「角标」节点：仅 due>0 输出，探针也依赖它。
+   这里把它改造成右侧的大号数字，不再使用旧版的绝对定位小药丸。 */
+.review-shelf .review-cover-badge {
+  position: static;
+  min-width: 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: .92;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+/* due=0 时不能输出 .review-cover-badge（探针按它判断「无角标」），用独立类保持同一视觉 */
+.review-cover-zero {
+  color: var(--text-3);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: .92;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.review-cover-due-l { font-size: 10.5px; color: var(--text-3); letter-spacing: .06em; }
+
+/* 状态徽章：只借主题语义色——学习中=琥珀、复习中=强调色、已掌握=绿 */
+.review-shelf .review-cover-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 20px;
+  border: 1px solid var(--border-2);
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.review-shelf .review-cover-tag[data-st="learning"] { border-color: var(--line-amber); background: var(--amber-soft); color: var(--amber); }
+.review-shelf .review-cover-tag[data-st="review"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.review-shelf .review-cover-tag[data-st="mastered"] { border-color: var(--line-green); background: var(--green-soft); color: var(--green); }
+
+/* 空书占位（边界情况）：保留旧结构，视觉上跟横卡一致，不画假进度条 */
+.review-shelf .review-cover-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  aspect-ratio: auto;
+  padding: 18px 18px 18px 24px;
+  border: 1px dashed var(--border-2);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.review-shelf .review-cover-meta { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.review-shelf .review-cover-meta .review-cover-m { font-size: 11.5px; line-height: 1.6; color: var(--text-3); }
+.review-shelf .review-cover-foot { display: flex; align-items: center; gap: 6px; }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 640px) {
+  .review-shelf-top { flex-wrap: wrap; gap: 12px; padding: 14px; }
+  .review-shelf-top-act { width: 100%; justify-content: space-between; }
+  .review-shelf-grid { gap: 10px; }
+  .review-shelf .review-cover[data-cover] { gap: 12px; padding: 13px 13px 13px 20px; }
+  .review-cover-t { font-size: 13.5px; }
+  .review-cover-side { min-width: 76px; gap: 7px; padding-left: 12px; }
+  .review-shelf .review-cover-badge,
+  .review-cover-zero { font-size: 26px; }
+  .review-cover-pct { display: none; }
+}

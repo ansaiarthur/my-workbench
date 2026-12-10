@@ -1,0 +1,56 @@
+/* =========================================================
+   图书馆 UI 统一层（2026-12-10）
+   - 只作用于图书馆模块，不动随手记 / 任务 / 首页
+   - 页面宽度按任务类型分档，而不是统一 1280-1440
+   - 间距使用 8px 体系：8 / 16 / 24 / 32
+   - 颜色全部走主题变量，不写死 hex（15 套主题都要能切换）
+   ========================================================= */
+
+/* 图书馆专属外壳留白：比全局 .view 的 22px 略宽，但只影响 #libBody 所在的模块 */
+.view.lib-view { padding: 24px 32px 40px; }
+@media (max-width: 1100px) { .view.lib-view { padding: 20px 24px 32px; } }
+@media (max-width: 720px)  { .view.lib-view { padding: 16px 14px 28px; } }
+
+/* 统一左边界：所有页面都从 .view 的左内边距起步；只有书库/统计在超过 1600px 时居中。
+   这样书库、复习、技能、设置的左边线一致，不会出现「这页全宽、那页居中窄栏」。 */
+#libBody { width: 100%; margin: 0; }
+#libBody.lib-page-shelf, #libBody.lib-page-stats { margin-inline: auto; }
+
+.lib-page {
+  --lib-gap: 16px;
+  --lib-gap-lg: 24px;
+  --lib-card-pad: 20px 24px;
+  --lib-radius: 12px;
+  font-size: 14px;
+}
+.lib-page-shelf    { max-width: 1600px; }
+.lib-page-review   { max-width: 1200px; }
+.lib-page-stats    { max-width: 1600px; }
+.lib-page-skills   { max-width: 1100px; }
+.lib-page-settings { max-width: 1040px; }
+
+/* 卡片与标题：只在本模块内统一圆角与内边距 */
+.lib-page .card { border-radius: var(--lib-radius); padding: var(--lib-card-pad); }
+.lib-page .card + .card { margin-top: var(--lib-gap); }
+.lib-page .card-title { font-size: 15px; }
+.lib-page .card-head { margin-bottom: 14px; }
+
+/* 控件高度：按钮 32/40，输入类 36，统一到一套尺度 */
+.lib-page .btn { min-height: 32px; }
+.lib-page .btn.sm { min-height: 30px; }
+.lib-page .inp,
+.lib-page input:not([type="checkbox"]):not([type="radio"]),
+.lib-page select { min-height: 36px; }
+
+/* 键盘焦点：不依赖 hover，也不只用细微色差 */
+.lib-page :is(button, [role="button"], a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 模块内页签：44px 高，但只影响图书馆（全站只有这里用 .tabbar） */
+.lib-page .tabbar { gap: 4px; margin-bottom: 20px; }
+.lib-page .tab { min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; font-size: 13.5px; }
+
+/* 通用空态：给出可执行的下一步描述，不画假内容 */
+.lib-page .empty { padding: 36px 16px; }

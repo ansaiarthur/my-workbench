@@ -517,19 +517,53 @@ export async function saveAnswer(kind, text) {
 }
 
 /* ---------- 技能管理视图 ---------- */
+/* 变量参考面板：技能数 ≥3 时作为右侧栏，<3 时作为列表下方说明区。
+   五个变量与 renderTemplate / 阅读器注入的键一一对应，不要只改这里。 */
+const SKILL_VARS = [
+  ['selection', '当前选中的文本'],
+  ['chapter', '当前章节标题'],
+  ['book_title', '当前书名'],
+  ['context', '检索到的书籍片段'],
+  ['question', '用户的补充提问']
+];
+function skillVarsHTML() {
+  return `
+    <div class="sk-vars-head">
+      <span class="sk-vars-title">变量参考</span>
+      <span class="sk-vars-tag">运行时自动替换</span>
+    </div>
+    <p class="sk-vars-desc">在 System Prompt / User Prompt 模板里直接写变量名，执行时会替换成当前阅读上下文。</p>
+    <div class="sk-var-list">${SKILL_VARS.map(([k, d]) => `
+      <div class="sk-var"><code>{{${k}}}</code><span>${d}</span></div>`).join('')}</div>`;
+}
 export async function mountSkills(root) {
   const skills = await ensureSkills();
+  const hasAside = skills.length >= 3;
+  const vars = skillVarsHTML();
   root.innerHTML = `
-    <div class="card">
-      <div class="card-head"><div><div class="card-title">AI 技能</div><div class="hint mt6">提示词模板，配置随备份导出。变量：{{selection}} {{chapter}} {{book_title}} {{context}} {{question}}</div></div>
-        <button class="btn primary sm" data-act="skill-add">新建技能</button></div>
-      <div class="skill-grid mt12">${skills.map(s => `
-        <div class="skill-card" data-act="skill-edit" data-id="${esc(s.id)}">
-          <div class="sn">${esc(s.icon || '·')} ${esc(s.name)} ${s.defaultForSelection ? '<span class="pill on">选段默认</span>' : ''}
-            <span class="pill ${s.enabled === false ? '' : 'on'}" data-act="skill-toggle" data-id="${esc(s.id)}" title="点击启用 / 关闭" style="margin-left:auto;cursor:pointer">${s.enabled === false ? '已关闭' : '启用'}</span>
-          </div>
-          <div class="sd">${esc(s.desc || '')}</div>
-        </div>`).join('')}</div>
+    <div class="sk-page">
+      <div class="sk-head">
+        <div class="sk-head-main">
+          <h2 class="sk-title">AI 技能</h2>
+          <p class="sk-sub">提示词模板：把常用问法保存为技能，阅读时一键调用；配置随图书馆备份导出。</p>
+        </div>
+        <button class="btn primary" data-act="skill-add">新建技能</button>
+      </div>
+      <div class="sk-layout${hasAside ? '' : ' sk-layout--single'}">
+        <div class="sk-list">${skills.length ? skills.map(s => `
+          <div class="skill-card" data-act="skill-edit" data-id="${esc(s.id)}">
+            <span class="skill-icon" aria-hidden="true">${esc(s.icon || '·')}</span>
+            <div class="skill-main">
+              <div class="skill-title-row">
+                <span class="sn">${esc(s.name)}</span>
+                ${s.defaultForSelection ? '<span class="pill on sk-flag">选段默认</span>' : ''}
+              </div>
+              <div class="sd">${esc(s.desc || '未填写描述')}</div>
+            </div>
+            <span class="pill ${s.enabled === false ? 'sk-switch-off' : 'on'} sk-switch" data-act="skill-toggle" data-id="${esc(s.id)}" title="点击启用 / 关闭" role="switch" aria-checked="${s.enabled === false ? 'false' : 'true'}">${s.enabled === false ? '已关闭' : '启用'}</span>
+          </div>`).join('') : '<div class="empty">还没有技能，点右上角「新建技能」创建第一个。</div>'}</div>
+        ${hasAside ? `<aside class="sk-vars">${vars}</aside>` : `<section class="sk-vars sk-vars--below">${vars}</section>`}
+      </div>
     </div>`;
   root.onclick = async e => {
     const el = e.target.closest('[data-act]'); if (!el) return;
@@ -587,71 +621,118 @@ const PRESETS = {
 };
 export function mountSettings(root) {
   const s = settings.get();
+  /* 每组设置统一「左标题/说明 + 右控件」两列；组间只用细分隔线，避免层层卡片。 */
   root.innerHTML = `
-    <div class="card">
-      <div class="card-head"><div><div class="card-title">连接链路</div><div class="hint mt6">默认经本地服务转发，不受 CORS 与混合内容影响；直连需模型服务端放行来源。</div></div>
-        <span class="pill on">当前：${esc(llmClient.linkLabel())}</span></div>
-      <div class="seg mt12" style="max-width:320px">
-        <button data-act="link" data-v="proxy" class="${s.linkMode === 'proxy' ? 'on' : ''}">本地代理（推荐）</button>
-        <button data-act="link" data-v="direct" class="${s.linkMode === 'direct' ? 'on' : ''}">直连</button>
+    <div class="set-page">
+      <div class="set-head">
+        <div class="set-head-main">
+          <h2 class="set-title">设置</h2>
+          <p class="set-sub">AI 连接、联网搜索、陪读与数据备份；修改后自动保存。</p>
+        </div>
       </div>
-      <div class="hint mt12">一键预填端点：
-        ${Object.keys(PRESETS).map(k => `<button class="btn sm" data-act="preset" data-k="${k}" style="margin:4px 4px 0 0">${({ ollama: 'Ollama', lmstudio: 'LM Studio', vllm: 'vLLM', deepseek: 'DeepSeek', openrouter: 'OpenRouter' })[k]}</button>`).join('')}
-      </div>
-    </div>
+      <div class="set-sheet card">
+        <section class="set-group">
+          <div class="set-group-info">
+            <h3 class="set-group-title">连接链路</h3>
+            <p class="set-group-desc">默认经本地服务转发，不受 CORS 与混合内容影响；直连需模型服务端放行来源。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-link-row">
+              <div class="seg set-seg">
+                <button data-act="link" data-v="proxy" class="${s.linkMode === 'proxy' ? 'on' : ''}">本地代理（推荐）</button>
+                <button data-act="link" data-v="direct" class="${s.linkMode === 'direct' ? 'on' : ''}">直连</button>
+              </div>
+              <span class="pill on">当前：${esc(llmClient.linkLabel())}</span>
+            </div>
+            <div class="set-presets">
+              <span class="set-presets-label">一键预填端点</span>
+              <div class="set-presets-list">${Object.keys(PRESETS).map(k => `<button class="btn sm" data-act="preset" data-k="${k}">${({ ollama: 'Ollama', lmstudio: 'LM Studio', vllm: 'vLLM', deepseek: 'DeepSeek', openrouter: 'OpenRouter' })[k]}</button>`).join('')}</div>
+            </div>
+          </div>
+        </section>
 
-    <div class="card">
-      <div class="card-head"><div class="card-title">对话模型 · OpenAI 格式 /chat/completions</div>
-        <button class="btn sm" data-act="test-chat">测试连接</button></div>
-      <div class="row2 mt12">
-        <label class="field"><span>Base URL</span><input id="chatUrl" value="${esc(s.chat.baseUrl)}" placeholder="http://localhost:11434/v1"></label>
-        <label class="field"><span>模型名</span><input id="chatModel" value="${esc(s.chat.model)}" placeholder="qwen2.5:7b"></label>
-      </div>
-      <div class="row2">
-        <label class="field"><span>API Key（只存本机）</span><input id="chatKey" type="password" value="${esc(s.chat.apiKey)}" placeholder="本地模型可留空"></label>
-        <label class="field"><span>温度</span><input id="chatTemp" type="number" step="0.1" min="0" max="2" value="${s.chat.temperature}"></label>
-      </div>
-      <label class="field"><span>最大输出 token</span><input id="chatMax" type="number" min="128" max="32768" value="${s.chat.maxTokens}"></label>
-      <div id="chatTestMsg" class="hint"></div>
-    </div>
+        <section class="set-group">
+          <div class="set-group-info">
+            <h3 class="set-group-title">对话模型</h3>
+            <p class="set-group-desc">OpenAI 格式 /chat/completions 接口，兼容 Ollama、LM Studio、vLLM 与在线服务。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-group-tools"><button class="btn sm" data-act="test-chat">测试连接</button></div>
+            <div class="set-fields set-fields--model">
+              <label class="field"><span>Base URL</span><input id="chatUrl" value="${esc(s.chat.baseUrl)}" placeholder="http://localhost:11434/v1"></label>
+              <label class="field"><span>模型名</span><input id="chatModel" value="${esc(s.chat.model)}" placeholder="qwen2.5:7b"></label>
+            </div>
+            <div class="set-fields set-fields--key">
+              <label class="field"><span>API Key（只存本机）</span><input id="chatKey" type="password" value="${esc(s.chat.apiKey)}" placeholder="本地模型可留空"></label>
+              <label class="field"><span>温度</span><input id="chatTemp" type="number" step="0.1" min="0" max="2" value="${s.chat.temperature}"></label>
+            </div>
+            <div class="set-fields set-fields--token">
+              <label class="field"><span>最大输出 token</span><input id="chatMax" type="number" min="128" max="32768" value="${s.chat.maxTokens}"></label>
+            </div>
+            <div id="chatTestMsg" class="hint set-test-msg"></div>
+          </div>
+        </section>
 
-    <div class="card">
-      <div class="card-head"><div><div class="card-title">联网搜索</div><div class="hint mt6">开启后模型可以在回答过程中自行联网搜索（由模型决定搜什么、搜几次，最多 4 轮）。默认 Bing，无需 Key；填 Tavily Key 质量更好。搜索由本机服务转发，只发送搜索词。</div></div></div>
-      <div class="row2 mt12">
-        <label class="field"><span><input type="checkbox" id="webEnabled" ${s.webSearch?.enabled ? 'checked' : ''} style="width:auto"> 允许模型在回答时联网搜索</span></label>
-        <label class="field"><span>Tavily API Key（可选，留空用 Bing）</span><input id="webTavily" type="password" value="${esc(s.webSearch?.tavilyKey || '')}" placeholder="tvly-..."></label>
-      </div>
-    </div>
+        <section class="set-group">
+          <div class="set-group-info">
+            <h3 class="set-group-title">联网搜索</h3>
+            <p class="set-group-desc">开启后模型可以在回答过程中自行联网搜索，由模型决定搜什么、搜几次，最多 4 轮。</p>
+          </div>
+          <div class="set-group-body">
+            <label class="set-check"><input type="checkbox" id="webEnabled" ${s.webSearch?.enabled ? 'checked' : ''}><span>允许模型在回答时联网搜索</span></label>
+            <div class="set-fields set-fields--search">
+              <label class="field"><span>Tavily API Key（可选，留空用 Bing）</span><input id="webTavily" type="password" value="${esc(s.webSearch?.tavilyKey || '')}" placeholder="tvly-..."></label>
+            </div>
+            <p class="hint set-under-hint">默认 Bing 无需 Key；填写 Tavily Key 检索质量更好。搜索由本机服务转发，只发送搜索词。</p>
+          </div>
+        </section>
 
-    <div class="card">
-      <div class="card-head"><div><div class="card-title">AI 陪读</div><div class="hint mt6">读完一章后，AI 会在右侧「陪读」面板问你几个问题，检查有没有读懂。每次提问都会调用一次模型。</div></div></div>
-      <div class="row2 mt12">
-        <label class="field"><span><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''} style="width:auto"> 章节结束时自动开始陪读</span></label>
-        <label class="field"><span>每次提问数量</span>
-          <select id="compCount" class="inp">
-            ${[2, 3].map(n => `<option value="${n}" ${(s.study?.trigger?.chapterEnd?.count || 3) === n ? 'selected' : ''}>${n} 个问题</option>`).join('')}
-          </select></label>
-      </div>
-      <div class="hint mt12">关掉后不会自动弹出；随时可以在「陪读」面板点「现在问我」手动开始。</div>
-    </div>
+        <section class="set-group">
+          <div class="set-group-info">
+            <h3 class="set-group-title">AI 陪读</h3>
+            <p class="set-group-desc">读完一章后，AI 会在右侧「陪读」面板问你几个问题，检查有没有读懂。每次提问都会调用一次模型。</p>
+          </div>
+          <div class="set-group-body">
+            <label class="set-check"><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''}><span>章节结束时自动开始陪读</span></label>
+            <div class="set-fields set-fields--companion">
+              <label class="field"><span>每次提问数量</span>
+                <select id="compCount" class="inp">
+                  ${[2, 3].map(n => `<option value="${n}" ${(s.study?.trigger?.chapterEnd?.count || 3) === n ? 'selected' : ''}>${n} 个问题</option>`).join('')}
+                </select></label>
+            </div>
+            <p class="hint set-under-hint">关掉后不会自动弹出；随时可以在「陪读」面板点「现在问我」手动开始。</p>
+          </div>
+        </section>
 
-    <div class="card">
-      <div class="card-head"><div><div class="card-title">索引与隐私</div><div class="hint mt6">导入时建立关键词索引，仅用于本书库内的全文搜索；AI 提问不再检索书籍，问题会直接发送给你配置的模型。</div></div></div>
-      <div class="hint mt12">首次提问前，AI 面板会明确提示「本次将把书籍片段 N 段 + 你的问题发送到你所配置的模型端点」。API Key 只存在本机浏览器，不写入服务端日志。</div>
-    </div>
+        <section class="set-group">
+          <div class="set-group-info">
+            <h3 class="set-group-title">索引与隐私</h3>
+            <p class="set-group-desc">索引只用于本书库内的全文搜索，不参与 AI 提问。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-note">
+              <p>导入时建立关键词索引，仅用于本书库内的全文搜索；AI 提问不再检索书籍，问题会直接发送给你配置的模型。</p>
+              <p>首次提问前，AI 面板会明确提示「本次将把书籍片段 N 段 + 你的问题发送到你所配置的模型端点」。API Key 只存在本机浏览器，不写入服务端日志。</p>
+            </div>
+          </div>
+        </section>
 
-    <!-- P0-3：备份从全局侧栏下沉到图书馆自己的设置里。
-         只备份图书馆的数据，不包含随手记等其它模块。 -->
-    <div class="card">
-      <div class="card-head"><div>
-        <div class="card-title">备份与恢复</div>
-        <div class="hint mt6">只备份<b>图书馆模块</b>自己的数据：书籍文件、标注、书签、会话、技能模板、阅读统计与图书馆设置。不包含随手记等其它模块。</div>
-      </div></div>
-      <div class="mt12" style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn primary sm" data-act="bk-export">导出图书馆备份</button>
-        <button class="btn sm" data-act="bk-import">从备份恢复</button>
+        <!-- P0-3：备份从全局侧栏下沉到图书馆自己的设置里。
+             只备份图书馆的数据，不包含随手记等其它模块。 -->
+        <section class="set-group">
+          <div class="set-group-info">
+            <h3 class="set-group-title">备份与恢复</h3>
+            <p class="set-group-desc">只备份<b>图书馆模块</b>自己的数据：书籍文件、标注、书签、会话、技能模板、阅读统计与图书馆设置。不包含随手记等其它模块。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-btn-row">
+              <button class="btn primary sm" data-act="bk-export">导出图书馆备份</button>
+              <button class="btn sm" data-act="bk-import">从备份恢复</button>
+            </div>
+            <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip</div>
+          </div>
+        </section>
       </div>
-      <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip</div>
     </div>`;
   root.onclick = async e => {
     const el = e.target.closest('[data-act]'); if (!el) return;

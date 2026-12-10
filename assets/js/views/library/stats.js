@@ -94,6 +94,20 @@ export function resetStatsCache() { statsCache = null; }
 window.addEventListener('wb:data-restored', resetStatsCache);
 
 const fmtMin = sec => sec < 60 ? `${Math.round(sec)} 秒` : sec < 3600 ? `${Math.round(sec / 60)} 分钟` : `${(sec / 3600).toFixed(1)} 小时`;
+/* KPI 带需要把数字和单位分开排版，所以单独给一个拆好的版本。 */
+function fmtMinParts(sec) {
+  sec = Number(sec);
+  if (!Number.isFinite(sec) || sec <= 0) return { n: '0', u: '秒' };
+  if (sec < 60) return { n: String(Math.round(sec)), u: '秒' };
+  if (sec < 3600) return { n: String(Math.round(sec / 60)), u: '分钟' };
+  return { n: (sec / 3600).toFixed(1), u: '小时' };
+}
+function kpiHTML(parts, label) {
+  return `<div class="stats-kpi" role="listitem">
+    <div class="stats-kpi-v"><span class="stats-kpi-n">${parts.n}</span><span class="stats-kpi-u">${parts.u}</span></div>
+    <div class="stats-kpi-l">${label}</div>
+  </div>`;
+}
 function streakDays(daily) {
   let n = 0;
   for (let i = 0; ; i++) { if ((daily[dateAdd(-i)] || 0) > 0) n++; else break; }
@@ -110,14 +124,21 @@ function heatSVG(daily) {
     const col = Math.floor(i / 7), row = i % 7;
     cells.push(`<rect x="${col * 15}" y="${row * 15}" width="12" height="12" rx="2" fill="var(--accent)" opacity="${op.toFixed(2)}"><title>${key} · ${fmtMin(v)}</title></rect>`);
   }
-  return `<svg viewBox="0 0 180 105" width="100%" style="max-width:200px" role="img" aria-label="近 12 周阅读热力图">${cells.join('')}</svg>`;
+  return `<svg viewBox="0 0 180 105" width="100%" style="max-width:240px" role="img" aria-label="近 12 周阅读热力图">${cells.join('')}</svg>`;
 }
+/* 7 天柱状图：viewBox 保持宽幅，宽度交给 CSS 自适应；零值不画柱，避免造假趋势。 */
 function barsSVG(daily) {
   const days = Array.from({ length: 7 }, (_, i) => dateAdd(i - 6));
-  const vals = days.map(d => daily[d] || 0), max = Math.max(...vals, 60);
-  const bars = vals.map((v, i) => `<rect x="${i * 34 + 6}" y="${90 - (v / max) * 78}" width="22" height="${Math.max(2, (v / max) * 78)}" rx="3" fill="${i === 6 ? 'var(--accent)' : 'var(--accent-line)'}"><title>${days[i]} · ${fmtMin(v)}</title></rect>
-    <text x="${i * 34 + 17}" y="103" text-anchor="middle" font-size="9" fill="var(--text-3)">${days[i].slice(8)}</text>`).join('');
-  return `<svg viewBox="0 0 240 108" width="100%" role="img" aria-label="近 7 天阅读时长">${bars}</svg>`;
+  const vals = days.map(d => daily[d] || 0), max = Math.max(...vals, 1);
+  const bars = vals.map((v, i) => {
+    const h = v > 0 ? Math.max(3, (v / max) * 118) : 0;
+    const x = i * 100 + 22;
+    return `<rect x="${x}" y="${142 - h}" width="56" height="${h}" rx="3" fill="${i === 6 ? 'var(--accent)' : 'var(--accent-line)'}"><title>${days[i]} · ${fmtMin(v)}</title></rect>
+      <rect x="${i * 100}" y="0" width="100" height="172" fill="transparent"><title>${days[i]} · ${fmtMin(v)}</title></rect>
+      <text x="${i * 100 + 50}" y="162" text-anchor="middle" font-size="10" fill="var(--text-3)">${days[i].slice(8)}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 720 172" width="100%" role="img" aria-label="近 7 天阅读时长">
+    <line x1="0" y1="142" x2="720" y2="142" stroke="var(--border)" stroke-width="1"/>${bars}</svg>`;
 }
 
 /* P3 复习统计面板的小图。统一用 14 天窗口，和复习会话/学习会话的明细一起看。 */
@@ -132,12 +153,14 @@ function dayBarsSVG(values, color, ariaLabel, titleOf) {
   const days = Array.from({ length: 14 }, (_, i) => dateAdd(i - 13));
   const max = Math.max(...values, 1);
   const bars = values.map((v, i) => {
-    const h = Math.max(2, (v / max) * 78);
-    const fill = i === values.length - 1 ? color : 'var(--accent-line)';
-    return `<rect x="${i * 21 + 3}" y="${88 - h}" width="14" height="${h}" rx="2" style="fill:${fill};stroke:none"><title>${days[i]} · ${esc(titleOf(v, i))}</title></rect>
-      <text x="${i * 21 + 10}" y="102" text-anchor="middle" font-size="7.5" fill="var(--text-3)">${days[i].slice(8)}</text>`;
+    const h = v > 0 ? Math.max(3, (v / max) * 118) : 0;
+    const x = i * 50 + 10;
+    return `<rect x="${x}" y="${142 - h}" width="30" height="${h}" rx="3" style="fill:${color};stroke:none"><title>${days[i]} · ${esc(titleOf(v, i))}</title></rect>
+      <rect x="${i * 50}" y="0" width="50" height="172" fill="transparent"><title>${days[i]} · ${esc(titleOf(v, i))}</title></rect>
+      <text x="${i * 50 + 25}" y="162" text-anchor="middle" font-size="10" fill="var(--text-3)">${days[i].slice(8)}</text>`;
   }).join('');
-  return `<svg viewBox="0 0 300 108" width="100%" role="img" aria-label="${esc(ariaLabel)}">${bars}</svg>`;
+  return `<svg viewBox="0 0 720 172" width="100%" role="img" aria-label="${esc(ariaLabel)}">
+    <line x1="0" y1="142" x2="720" y2="142" stroke="var(--border)" stroke-width="1"/>${bars}</svg>`;
 }
 function reviewBarsSVG(review) {
   const days = Array.from({ length: 14 }, (_, i) => dateAdd(i - 13));
@@ -163,11 +186,17 @@ function cardStateHTML(stats) {
     `<span class="rs-legend-item"><i class="rs-dot" style="background:${color}"></i>${label} ${stats[k]}</span>`).join('');
   return `<div class="rs-statebar" role="img" aria-label="卡片状态分布">${bar || '<i class="rs-seg" style="width:100%;background:var(--border)"></i>'}</div><div class="rs-legend">${legend}</div>`;
 }
+function metricRowHTML(label, value) {
+  return `<div class="stats-metric"><span class="stats-metric-k">${label}</span><span class="stats-metric-v">${value}</span></div>`;
+}
 function reviewBookRowHTML(r) {
   const reviewText = r.review
     ? `复习 ${r.review.total} 次 · 正确率 ${pctText(r.review.correctRate)} · 最近 ${r.review.lastTs ? fmtTime(r.review.lastTs) : '—'}`
     : '暂无复习';
-  return `<div class="kv"><span class="k">${esc(r.title)}</span><span>${reviewText} · 卡片 ${r.cards}</span></div>`;
+  return `<div class="stats-book-row">
+    <div class="stats-book-title" title="${esc(r.title)}">${esc(r.title)}</div>
+    <div class="stats-book-meta">${reviewText} · 卡片 ${r.cards}</div>
+  </div>`;
 }
 
 export async function mountStats(root) {
@@ -199,51 +228,79 @@ export async function mountStats(root) {
     .slice(0, 8);
 
   root.innerHTML = `
-    <div class="stat-cards">
-      <div class="stat-card"><div class="n">${fmtMin(week)}</div><div class="l">本周阅读</div></div>
-      <div class="stat-card"><div class="n">${fmtMin(month)}</div><div class="l">本月阅读</div></div>
-      <div class="stat-card"><div class="n">${activeDays ? fmtMin(month / Math.min(activeDays, 30)) : '0 秒'}</div><div class="l">日均（近 30 天）</div></div>
-      <div class="stat-card"><div class="n">${streakDays(daily)} 天</div><div class="l">连续阅读</div></div>
-      <div class="stat-card"><div class="n">${doneCount} 本</div><div class="l">已读完</div></div>
+    <div class="stats-kpi-band" role="list" aria-label="阅读概览">
+      ${kpiHTML(fmtMinParts(week), '本周阅读')}
+      ${kpiHTML(fmtMinParts(month), '本月阅读')}
+      ${kpiHTML(fmtMinParts(activeDays ? month / Math.min(activeDays, 30) : 0), '日均（近 30 天）')}
+      ${kpiHTML({ n: String(streakDays(daily)), u: '天' }, '连续阅读')}
+      ${kpiHTML({ n: String(doneCount), u: '本' }, '已读完')}
     </div>
-    <div class="card">
-      <div class="card-title">复习统计（近 30 天）</div>
-      <div class="stat-cards" style="margin-bottom:0">
-        <div class="stat-card"><div class="n">${review.total}</div><div class="l">复习次数</div></div>
-        <div class="stat-card"><div class="n">${pctText(review.correctRate)}</div><div class="l">正确率</div></div>
-        <div class="stat-card"><div class="n">${latencyText(review.avgLatencyMs)}</div><div class="l">平均耗时</div></div>
-        <div class="stat-card"><div class="n">${cardStats.total}</div><div class="l">卡片总数</div></div>
-        <div class="stat-card"><div class="n">${cardStats.due}</div><div class="l">待复习</div></div>
+
+    <div class="stats-row stats-row-main">
+      <div class="card stats-chart-card">
+        <div class="card-title">近 14 天复习次数</div>
+        ${review.total ? reviewBarsSVG(review) : '<div class="stats-chart-empty">暂无复习记录</div>'}
       </div>
-      <div class="grid grid-2 mt12">
-        <div><div class="card-title">近 14 天复习次数</div>${reviewBarsSVG(review)}</div>
-        <div><div class="card-title">卡片状态</div>${cardStateHTML(cardStats)}</div>
+      <div class="card stats-side-card">
+        <div class="card-title">复习统计（近 30 天）</div>
+        <div class="stats-metrics">
+          ${metricRowHTML('复习次数', review.total)}
+          ${metricRowHTML('正确率', pctText(review.correctRate))}
+          ${metricRowHTML('平均耗时', latencyText(review.avgLatencyMs))}
+          ${metricRowHTML('卡片总数', cardStats.total)}
+          ${metricRowHTML('待复习', cardStats.due)}
+        </div>
+        <div class="stats-state-block">
+          <div class="card-title">卡片状态</div>
+          ${cardStateHTML(cardStats)}
+        </div>
+        <div class="hint stats-note">正确率按 grade ≥ 3 计算；平均耗时只统计带 latencyMs 的复习记录。</div>
       </div>
-      <div class="hint mt12">正确率按 grade ≥ 3 计算；平均耗时只统计带 latencyMs 的复习记录。</div>
     </div>
-    <div class="card">
-      <div class="card-title">学习时长（近 14 天）</div>
-      ${studyBarsSVG(study)}
-      <div class="hint mt12">共 ${study.count} 次学习会话，累计 ${fmtMin(study.totalMs / 1000)}；包含阅读计时与 AI 陪读。</div>
+
+    <div class="stats-row stats-row-study">
+      <div class="card stats-chart-card">
+        <div class="card-title">学习时长（近 14 天）</div>
+        ${study.count ? studyBarsSVG(study) : '<div class="stats-chart-empty">暂无学习记录</div>'}
+        <div class="hint mt12">共 ${study.count} 次学习会话，累计 ${fmtMin(study.totalMs / 1000)}；包含阅读计时与 AI 陪读。</div>
+      </div>
+      <div class="card stats-side-card">
+        <div class="card-title">按书复习</div>
+        <div class="stats-book-list">
+          ${reviewBookRows.length ? reviewBookRows.map(reviewBookRowHTML).join('') : '<div class="empty">还没有复习记录或卡片</div>'}
+        </div>
+      </div>
     </div>
-    <div class="card">
-      <div class="card-title">按书复习</div>
-      ${reviewBookRows.length ? reviewBookRows.map(reviewBookRowHTML).join('') : '<div class="empty">还没有复习记录或卡片</div>'}
-    </div>
-    <div class="grid grid-2">
-      <div class="card"><div class="card-title">近 7 天时长</div>${barsSVG(daily)}</div>
-      <div class="card"><div class="card-title">阅读日历（近 12 周）</div><div style="margin-top:12px">${heatSVG(daily)}</div></div>
-    </div>
-    <div class="card">
-      <div class="card-title">按书分布</div>
-      ${bookRows.length ? bookRows.map(([id, v]) => `<div class="kv"><span class="k">${esc(nameOf(id))}</span><span>${fmtMin(v.sec)} · ${v.days?.length || 0} 天</span></div>`).join('') : '<div class="empty">还没有阅读记录</div>'}
-    </div>
-    ${state.bookId ? `<div class="card">
-      <div class="card-title">《${esc(state.book?.title || '')}》单本数据</div>
-      <div class="kv"><span class="k">累计时长</span><span>${fmtMin(per?.sec || 0)}</span></div>
-      <div class="kv"><span class="k">已读</span><span>${Math.round((state.book?.progress || 0) * 100)}% · 约 ${Math.round((state.book?.words || 0) * (state.book?.progress || 0))} 字</span></div>
-      <div class="kv"><span class="k">阅读天数</span><span>${per?.days?.length || 0} 天</span></div>
-      <div class="kv"><span class="k">标注 / 笔记</span><span>${anns.length} 条</span></div>
-    </div>` : ''}
+
+    <details class="card stats-more">
+      <summary>
+        <span class="stats-more-title">更多统计</span>
+        <span class="stats-more-desc">近 7 天时长 · 阅读日历（近 12 周） · 按书分布${state.bookId ? ' · 单本数据' : ''}</span>
+      </summary>
+      <div class="stats-more-body">
+        <div class="stats-more-grid">
+          <section class="stats-subcard">
+            <div class="card-title">近 7 天时长</div>
+            <div class="stats-chart">${barsSVG(daily)}</div>
+          </section>
+          <section class="stats-subcard">
+            <div class="card-title">阅读日历（近 12 周）</div>
+            <div class="stats-heat">${heatSVG(daily)}</div>
+          </section>
+          <section class="stats-subcard">
+            <div class="card-title">按书分布</div>
+            ${bookRows.length ? bookRows.map(([id, v]) => `<div class="kv"><span class="k">${esc(nameOf(id))}</span><span>${fmtMin(v.sec)} · ${v.days?.length || 0} 天</span></div>`).join('') : '<div class="empty">还没有阅读记录</div>'}
+          </section>
+          ${state.bookId ? `<section class="stats-subcard">
+            <div class="card-title">《${esc(state.book?.title || '')}》单本数据</div>
+            <div class="kv"><span class="k">累计时长</span><span>${fmtMin(per?.sec || 0)}</span></div>
+            <div class="kv"><span class="k">已读</span><span>${Math.round((state.book?.progress || 0) * 100)}% · 约 ${Math.round((state.book?.words || 0) * (state.book?.progress || 0))} 字</span></div>
+            <div class="kv"><span class="k">阅读天数</span><span>${per?.days?.length || 0} 天</span></div>
+            <div class="kv"><span class="k">标注 / 笔记</span><span>${anns.length} 条</span></div>
+          </section>` : ''}
+        </div>
+      </div>
+    </details>
+
     <div class="hint mt12">计时规则：页面可见且有交互才计；切到后台或连续 60 秒无操作即暂停，每 10 秒结算一次。</div>`;
 }

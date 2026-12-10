@@ -51,9 +51,9 @@ export function unmount() {
 function redraw(root) {
   if (!root) return;
   state.screen = state.screen === 'reader' ? 'shelf' : state.screen;
-  root.className = 'view';
+  root.className = 'view lib-view';
   root.innerHTML = `<div class="tabbar" id="libTabs">${TABS.map(([k, n]) =>
-    `<div class="tab ${state.screen === k ? 'on' : ''}" data-tab="${k}">${n}</div>`).join('')}</div><div id="libBody"></div>`;
+    `<div class="tab ${state.screen === k ? 'on' : ''}" data-tab="${k}">${n}</div>`).join('')}</div><div id="libBody" class="lib-page lib-page-${state.screen}"></div>`;
   const body = $('#libBody');
   if (state.screen === 'shelf') mountShelf(body);
   else if (state.screen === 'review') mountReview(body);

@@ -197,7 +197,7 @@ function renderFolders(rows, books, globalDue) {
       <div class="review-card review-done">
         <div class="empty-ill">复</div>
         <div class="review-big">还没有任何卡片</div>
-        <div class="hint mt6">在阅读器里读完一章后，点工具栏的『生成卡片』，这里就会出现这本书的封面。</div>
+        <div class="hint mt6">在阅读器里读完一章后，点工具栏的『生成卡片』，这里就会出现这本书的复习卡片。</div>
         <div class="review-foot"><button class="btn primary sm" data-act="shelf">去书库读书</button></div>
       </div></div>`;
     return;
@@ -211,18 +211,22 @@ function renderFolders(rows, books, globalDue) {
   host.innerHTML = `<div class="review-wrap review-shelf">${banner}${head}<div class="review-shelf-grid">${list}</div></div>`;
 }
 
-/* 一本书 = 书架上的一个封面格子（第四阶段B 契约 2.4）。
-   为什么封面用 button 而不是 div：点进书内列表是这一屏唯一的主动作，
+/* 一本书 = 书架上的一个横向任务卡（第四阶段B 契约 2.4 的视觉升级）。
+   为什么书卡用 button 而不是 div：点进书内列表是这一屏唯一的主动作，
    原生 button 才能被键盘 Tab 到、回车触发；div 只能靠鼠标，等于把键盘用户挡在门外。
-   颜色只写 data-cover 索引（0–7），具体色值由 library.css 用主题变量算，
-   所以切主题时这一屏不用重绘。 */
+   颜色只写 data-cover 索引（0–7），具体色值由 CSS 用主题变量算，
+   所以切主题时这一屏不用重绘。
+   探针契约（_probe52 / _probe52d）依赖的旧结构全部保留：
+   根 .review-shelf-book；书卡 .review-cover + data-cover + data-act="book-list" + data-book；
+   内部 .review-cover-badge（仅 due>0）、.review-cover-bar > i（style.width=掌握度）、
+   .review-cover-t（含《书名》）；.review-cover-tag[data-st] 位于 .review-shelf-book 内。 */
 function folderHTML(row, book, now) {
   const bookId = row.bookId == null ? '' : String(row.bookId);
   const totalCards = numOf(row.total);
   const due = numOf(row.dueCount);
   const title = bookTitle(book);
   /* 契约 2.7 的边界：listCardsByBook 只返回有卡片的书，理论上不会有 0 张的书；
-     真出现时给虚线占位，而不是画一个进度条为 0 的假封面让人以为书里还有内容 */
+     真出现时给虚线占位，而不是画一个进度条为 0 的假卡片让人以为书里还有内容 */
   if (totalCards <= 0) {
     return `<div class="review-shelf-book">
       <div class="review-cover-empty" data-act="book-list" data-book="${esc(bookId)}">空书 · 暂无卡片</div>
@@ -234,16 +238,26 @@ function folderHTML(row, book, now) {
   }
   const status = bookStatusOf(row);
   const pct = masteredPctOf(row);
+  /* 角标只在 due>0 时输出：探针按这个节点判断「有到期才显示」；
+     due=0 时用 .review-cover-zero 占住同样的数字位置，避免右侧跳动 */
+  const dueNum = due > 0
+    ? `<span class="review-cover-badge">${esc(due)}</span>`
+    : '<span class="review-cover-zero">0</span>';
   return `<div class="review-shelf-book">
       <button type="button" class="review-cover" data-cover="${coverSlotOf(title)}" data-act="book-list" data-book="${esc(bookId)}">
-        ${due > 0 ? `<span class="review-cover-badge">${esc(due)}</span>` : ''}
-        <span class="review-cover-t">《${esc(title)}》</span>
-        <span class="review-cover-bar"><i style="width:${pct}%"></i></span>
+        <span class="review-cover-main">
+          <span class="review-cover-t">《${esc(title)}》</span>
+          <span class="review-cover-m">${totalCards} 张卡片 · 上次复习 ${esc(relTime(row.lastReviewedAt, now))}</span>
+          <span class="review-cover-progress">
+            <span class="review-cover-bar"><i style="width:${pct}%"></i></span>
+            <span class="review-cover-pct">掌握 ${pct}%</span>
+          </span>
+        </span>
+        <span class="review-cover-side">
+          <span class="review-cover-due">${dueNum}<span class="review-cover-due-l">待复习</span></span>
+          <span class="review-cover-tag" data-st="${esc(status.key)}">${esc(status.label)}</span>
+        </span>
       </button>
-      <div class="review-cover-meta">
-        <div class="review-cover-m">${totalCards} 张卡片 · 上次复习 ${esc(relTime(row.lastReviewedAt, now))}</div>
-        <div class="review-cover-foot"><span class="review-cover-tag" data-st="${esc(status.key)}">${esc(status.label)}</span></div>
-      </div>
     </div>`;
 }
 
