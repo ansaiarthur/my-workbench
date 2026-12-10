@@ -5,6 +5,7 @@
 import { makeBook } from '../../foliate/view.js';
 import { storage } from '../../lib/storage.js';
 import { createLruCache } from '../../lib/lruCache.js';
+import { mark, measure } from '../../lib/perf.js';
 
 function tokens(text) {
   const s = String(text).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -101,6 +102,16 @@ export async function buildIndex(bookId, file, onProgress, parsedBook) {
 
 /* 结果：包含章节、上下文片段、命中词高亮位置 */
 export async function search(query, scope = 'book', bookId) {
+  mark('mw:search-start');
+  try {
+    return await searchInner(query, scope, bookId);
+  } finally {
+    mark('mw:search-end');
+    measure('mw:search', 'mw:search-start', 'mw:search-end');
+  }
+}
+
+async function searchInner(query, scope = 'book', bookId) {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return [];
   const qt = tokens(q);

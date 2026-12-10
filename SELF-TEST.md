@@ -51,19 +51,18 @@
 
 | 指标 | 目标 | 实测 | 日期 / 版本 | 备注 |
 |---|---|---|---|---|
-| 首页到可交互 | < 300ms | ⬜ 未测 | — | 需先埋 `performance.mark`，见下 |
-| 模块首次加载 | < 500ms | ⬜ 未测 | — | 同上 |
-| 模块再次进入 | < 100ms | ⬜ 未测 | — | 同上 |
-| 列表滚动 / 拖拽主线程停顿 | < 50ms | ⬜ 未测 | — | DevTools Long Tasks |
+| 首页到可交互 | < 300ms | **33.5ms** | 2026-12-10 M1 | `mw:first-screen`；3 次中位数 |
+| 模块首次加载 | < 500ms | **45.6ms** | 2026-12-10 M1 | 图书馆动态 import；3 次中位数 |
+| 模块再次进入 | < 100ms | **1.7ms** | 2026-12-10 M1 | home→library 再进入；3 次中位数 |
+| 列表滚动 / 拖拽主线程停顿 | < 50ms | 0 条 >50ms（模块切换+搜索期间） | 2026-12-10 M1 | Long Tasks；滚动/拖拽未单独采样 |
 | 大书解析最长停顿 | < 50ms（Worker 化后） | **105ms** | P3 基线 | 主线程，未 Worker 化；见第一节 |
-| 图书馆常驻内存 | < 150MB | ⬜ 未测 | — | `performance.memory` |
-| 全库搜索响应（10 本书） | < 200ms | 冷读 598ms / 热 4ms | P3 基线 | 2000 块，见第一节 |
+| 图书馆常驻内存 | < 150MB | **33.5MB** | 2026-12-10 M1 | `performance.memory.usedJSHeapSize` |
+| 全库搜索响应（10 本书） | < 200ms | **425ms（冷读）** | 2026-12-10 M1 | 3 次中位数；热缓存另测 4ms；仍超预算 |
 | 便签墙 1000 张滚动 | ≥ 50fps | ⬜ 未测 | — | 分列 DP 2.5ms@400 已知 |
 | 便签墙分列 DP | — | **2.5ms @ n=400** | P3 基线 | `columns.test.mjs` `perf-400` |
 | 首页 `summary()` | O(1) | ✅ 走 `count()` | P3 基线 | `storage.summaryStats()` |
 
-**为什么大部分是「未测」**：截至 2026-12-08，全仓 **0 处** `performance.mark/measure`，也没有 Long Tasks 观察器。
-所以「基线」不是跑一次就有，得先埋点。埋点步骤见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md) 第 5 节「里程碑 M1 的具体做法」。
+**M1 基线说明（2026-12-10）**：`app.js` 已埋 `mw:boot-start` / `mw:first-screen` / `mw:route-start` / `mw:module-mount`，`shell/registry.js` 埋 `mw:module-first-load`，`views/library/search.js` 埋 `mw:search`。采集脚本为零依赖 [`tools/perf-baseline.js`](tools/perf-baseline.js)，首轮 JSON 见 [`docs/perf-baseline-20261210.json`](docs/perf-baseline-20261210.json)。
 
 **已知超预算项（不是待优化，是明确未达标）**：
 - 大书解析主线程停顿 105ms（预算 50ms）——需要 Worker 化；
@@ -94,10 +93,13 @@ print('全部通过' if not bad else bad)
 PY
 node --check server.js
 
-# 3) 真实时间的探针（AI/统计/性能）
+# 3) 性能基线（M1，需 server 已启动）
+node tools/perf-baseline.js docs/perf-baseline-20261210.json
+
+# 4) 真实时间的探针（AI/统计/性能）
 node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe28.html" 150000
 
-# 4) 虚拟时间的快速探针（书库/搜索 UI）
+# 5) 虚拟时间的快速探针（书库/搜索 UI）
 EDGE="/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 "$EDGE" --headless=new --disable-gpu --no-sandbox --window-size=1440,900 \
   --user-data-dir="E:/Own projects/个人工作台/my-workbench/_p" \

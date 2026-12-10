@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-12-10T13:14:13.584Z",
+  "app": "http://127.0.0.1:8761/",
+  "environment": {
+    "browser": "Microsoft Edge headless",
+    "window": "1440x900",
+    "node": "v26.12.1"
+  },
+  "metrics": {
+    "firstScreenMs": 35.599999994039536,
+    "moduleFirstLoadMs": 4.9000000059604645,
+    "moduleFirstLoadLibraryMs": 29.099999994039536,
+    "moduleReentryMs": 0.5,
+    "searchMs": 445.1000000089407,
+    "libraryHeapUsedMB": 32.69,
+    "maxLongTaskMs": null,
+    "searchModalOpened": true
+  },
+  "counts": {
+    "measures": 10,
+    "longTasks": 0
+  },
+  "slowestLongTasks": [],
+  "measures": [
+    {
+      "name": "mw:first-screen",
+      "duration": 35.599999994039536,
+      "startTime": 133.20000000298023
+    },
+    {
+      "name": "mw:module-mount",
+      "duration": 6.0999999940395355,
+      "startTime": 162.70000000298023
+    },
+    {
+      "name": "mw:module-first-load",
+      "duration": 4.9000000059604645,
+      "startTime": 163.29999999701977
+    },
+    {
+      "name": "mw:module-mount",
+      "duration": 30.100000008940697,
+      "startTime": 1264.7999999970198
+    },
+    {
+      "name": "mw:module-first-load",
+      "duration": 29.099999994039536,
+      "startTime": 1265
+    },
+    {
+      "name": "mw:module-mount",
+      "duration": 9,
+      "startTime": 2684.0999999940395
+    },
+    {
+      "name": "mw:module-first-load",
+      "duration": 6,
+      "startTime": 2685.7999999970198
+    },
+    {
+      "name": "mw:module-mount",
+      "duration": 0.5,
+      "startTime": 3422
+    },
+    {
+      "name": "mw:module-first-load",
+      "duration": 0.4000000059604645,
+      "startTime": 3422.0999999940395
+    },
+    {
+      "name": "mw:search",
+      "duration": 445.1000000089407,
+      "startTime": 4881.29999999702
+    }
+  ]
+}

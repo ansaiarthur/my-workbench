@@ -9,9 +9,10 @@ import { shellSettings as settings } from './lib/settings.js';
 import { hydrateSettings, installSettingsSync } from './lib/settingsSync.js';
 import { isProbePage } from './lib/runtimeMode.js';
 import { fontProvider } from './lib/fontProvider.js';
-import { find, defaultModule } from './shell/registry.js';
+import { find, defaultModule, loadModule } from './shell/registry.js';
 import { renderNav, applyChrome } from './shell/chrome.js';
 import { initAppearance } from './shell/appearance.js';
+import { mark, measure } from './lib/perf.js';
 
 /* 当前已挂载的模块实例；unmount 必须在切换时调用，否则模块的定时器与
    全局监听会一直活着（真实踩过：图书馆的 EPUB 拖入遮罩泄漏到随手记）。 */
@@ -26,6 +27,7 @@ async function route() {
   const raw = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
   const entry = find(raw) || defaultModule();
   const token = ++navToken;
+  mark('mw:route-start');
 
   /* 先卸旧模块，再清 DOM：让模块在自己还持有有效节点时完成清理 */
   if (current?.mod?.unmount) {
@@ -41,11 +43,13 @@ async function route() {
   currentManifest = entry.manifest;
 
   try {
-    const mod = await entry.load();
+    const mod = await loadModule(entry);
     if (token !== navToken) return;              // 已被更新的导航取代
     if (typeof mod.mount !== 'function') throw new Error('模块缺少 mount() 导出');
     current = { manifest: entry.manifest, mod };
     mod.mount(root);
+    mark('mw:module-mount-end');
+    measure('mw:module-mount', 'mw:route-start', 'mw:module-mount-end');
   } catch (err) {
     console.error(err);
     if (token !== navToken) return;
@@ -81,6 +85,7 @@ function initGlobalKeys() {
    探针页面不参与同步：一个探针写进去的主题/布局会污染下一个探针的基线，
    探针需要测同步时自己调 hydrateSettings()（见 _probe78）。 */
 async function boot() {
+  mark('mw:boot-start');
   const isProbe = isProbePage();
   if (!isProbe) {
     try {
@@ -97,7 +102,9 @@ async function boot() {
   renderNav();
   fontProvider.restore();
   window.addEventListener('hashchange', route);
-  void route();
+  await route();
+  mark('mw:first-screen');
+  measure('mw:first-screen', 'mw:boot-start', 'mw:first-screen');
 }
 
 void boot();

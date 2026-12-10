@@ -16,6 +16,7 @@ import homeManifest from '../views/home/manifest.js';
 import libraryManifest from '../views/library/manifest.js';
 import notesManifest from '../views/notes/manifest.js';
 import tasksManifest from '../views/tasks/manifest.js';
+import { mark, measure } from '../lib/perf.js';
 
 const ENTRIES = [
   { manifest: homeManifest, load: () => import('../views/home/index.js') },
@@ -44,6 +45,18 @@ export function modules() {
 
 export function find(key) {
   return ENTRIES.find(e => e.manifest.key === key) || null;
+}
+
+/* 模块业务代码的加载耗时：manifest 静态引入不算，动态 import() 才是首屏重活。
+   app.js 通过这里加载模块，这样「加载」的计时只在一个地方维护。 */
+export async function loadModule(entry) {
+  mark('mw:module-load-start');
+  try {
+    return await entry.load();
+  } finally {
+    mark('mw:module-load-end');
+    measure('mw:module-first-load', 'mw:module-load-start', 'mw:module-load-end');
+  }
 }
 
 export function defaultModule() {

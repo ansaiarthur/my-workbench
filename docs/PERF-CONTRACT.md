@@ -306,7 +306,7 @@ module.exports = { startServer };
 | 里程碑 | 完成标志 | 现状 |
 |---|---|---|
 | M0 契约生效 | 本文档进入 `docs/`，新模块评审对照第 4 节清单 | ✅ 本文档即交付物 |
-| M1 基线建立 | `SELF-TEST.md` 新增性能基线表，含当前所有指标 | ⬜ 表结构已建（见 SELF-TEST 第五节），数值待埋点后填 |
+| M1 基线建立 | `SELF-TEST.md` 新增性能基线表，含当前所有指标 | ✅ **2026-12-10 已建立**：`SELF-TEST.md` 第三、五节；采集脚本 `tools/perf-baseline.js`，首轮 JSON `docs/perf-baseline-20261210.json` |
 | M2 数据迁移完成 | 见 [`docs/DATA-MIGRATION.md`](DATA-MIGRATION.md) 第 7 节验收标准 | ✅ **Stage 0–7 全部完成**（2026-12-08）：全部数据迁到 `data/`，备份补全，旧数据释放入口上线，验收清单全部打勾 |
 | M3 桌面窗口可用 | Edge 安装为应用后，日常使用一周无障碍 | ⬜ 未开始 |
 | M4 薄壳可用（可选） | Electron 启动 → 自动起服务 → 加载页面；托盘、单实例正常 | ⬜ 有备份分支可参考 |
