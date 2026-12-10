@@ -44,6 +44,7 @@ node server.js            # 默认 http://127.0.0.1:8761
 - 默认 hash 是 `#/home`（模块汇总），直接开 `http://127.0.0.1:8761/` 会看到各模块卡片。
 - 端口 8761 是本项目默认；8733 是原 personal-workbench 的端口，两者可同时运行。
 - 服务只监听 `127.0.0.1`，并校验同源与本机令牌。
+- 桌面版（Electron 薄壳）：`npm install && npm run desktop`；数据目录与打包说明见 [`electron/README.md`](electron/README.md)。
 
 ## 目录结构
 
