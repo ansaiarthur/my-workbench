@@ -38,6 +38,23 @@ npm run desktop:dist
 
 输出在 `dist-desktop/`。
 
+## 发布到 GitHub Releases
+
+1. 修改 `package.json` 的 `version`（例如 `0.1.0` → `0.1.1`）。
+2. 设置 GitHub Token（fine-grained PAT，至少 `Contents: Read and write`）：
+   ```powershell
+   $env:GH_TOKEN = "github_pat_xxx"
+   ```
+3. 执行：
+   ```powershell
+   npm run release
+   ```
+
+`electron-builder` 会按 `build.publish` 配置自动创建 GitHub Release（`releaseType: "release"`，直接发布），并上传安装包、`latest.yml` 和 blockmap。
+如果只想本地打包、不发布，继续用 `npm run desktop:dist`。
+
+> 发布前确保 `GH_TOKEN` 有仓库 Contents 写权限；没有 Token 时 `--publish always` 会失败。
+
 ## 能力
 
 - 单实例锁：重复启动会聚焦已运行窗口

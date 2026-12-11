@@ -10,7 +10,8 @@
     "start": "node server.js",
     "server": "node server.js",
     "desktop": "node electron/launch.js",
-    "desktop:dist": "electron-builder --win nsis"
+    "desktop:dist": "electron-builder --win nsis",
+    "release": "electron-builder --win nsis --publish always"
   },
   "devDependencies": {
     "electron": "^37.10.3",
@@ -20,6 +21,14 @@
     "appId": "com.myworkbench.desktop",
     "productName": "我的工作台",
     "asar": false,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ansaiarthur",
+        "repo": "my-workbench",
+        "releaseType": "release"
+      }
+    ],
     "directories": {
       "output": "dist-desktop"
     },
