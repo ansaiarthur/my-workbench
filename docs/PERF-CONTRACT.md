@@ -237,6 +237,8 @@ electron/main.js
 
 `server.js` 需要的最小改动 `【校准：当前不具备】`：
 
+> **历史说明（2026-12-08 补）**：以下为 Stage 0 之前的待做方案；Stage 0 已落地 `startServer({port,dataDir})` 并导出，当前实现以 `README.md` / `开发总文档.md` 为准。
+
 `server.js` 现在是**启动即监听**的脚本：第 377 行 `http.createServer(...)`，第 408 行 `server.listen(PORT, '127.0.0.1', ...)`，
 没有 `module.exports`，也无法传入 `dataDir`。所以下面这段是**待做改动**，不是现状描述：
 
