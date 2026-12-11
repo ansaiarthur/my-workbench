@@ -81,7 +81,7 @@ toasts=已导入 1 本；《夜航手记（测试）》已建好全文索引（2
 
 > 说明：`_probe83` 首轮与其它探针并行运行时曾只读到 `OUT: start`（多个 headless Edge 并发时的 CDP 端口竞争），单独重跑得到 `RESULT pass=14 fail=0`；探针本身无失败。
 
-## 4. 单元测试（SESSION-HANDOFF 4.1 全部）
+## 4. 单元测试（开发总文档 §9.4 全部）
 
 逐条 `node <file>` 执行，10/10 文件通过，合计 **535 passed / 0 failed**。
 
@@ -160,7 +160,7 @@ node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe77.html" 180000
 node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe83.html" 180000
 node tools/cdp-run.js "http://127.0.0.1:8761/tools/probes/_probe85.html" 180000
 
-# 3) 单测（SESSION-HANDOFF 4.1 全部）
+# 3) 单测（开发总文档 §9.4 全部）
 node assets/js/views/notes/columns.test.mjs
 node assets/js/views/notes/markdown.test.mjs
 node assets/js/views/library/study/scheduler.test.mjs
