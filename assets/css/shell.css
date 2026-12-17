@@ -87,3 +87,6 @@
 .ap-dot:hover { transform: scale(1.12); }
 .ap-dot.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 .ap-hint { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 11.5px; color: var(--text-3); }
+
+/* 左下角「检查更新」按钮下面的软件版本号小字 */
+.app-version { font-size: 11px; color: var(--text-3); text-align: center; line-height: 1.2; min-height: 13px; }

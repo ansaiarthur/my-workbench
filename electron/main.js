@@ -5,9 +5,10 @@
    - 开发时 dataDir = 项目内 data/；打包后 dataDir = app.getPath('userData')/data
    - 浏览器版与桌面版共用同一套代码；只要 dataDir 指向同一目录，数据就共用
    用法：npm install && npm run desktop */
-const { app, BrowserWindow, Tray, Menu, dialog, shell, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, dialog, shell, nativeImage, screen, ipcMain } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const updater = require('./updater.js');
 
 const APP_ID = 'com.myworkbench.desktop';
 const APP_NAME = '我的工作台';
@@ -142,7 +143,8 @@ function createWindow(port) {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      preload: path.join(__dirname, 'preload.js')
     }
   });
   desktopLog('BrowserWindow created');
@@ -192,6 +194,11 @@ function createWindow(port) {
 }
 
 /* ---------- 单实例 ---------- */
+/* IPC：渲染层只通过 preload 的 wbDesktop 白名单方法调用这几个通道 */
+ipcMain.handle('app:get-version', () => app.getVersion());
+ipcMain.handle('update:check', () => updater.manualCheck());
+ipcMain.handle('update:get-state', () => updater.getState());
+
 const gotLock = app.requestSingleInstanceLock();
 desktopLog('single-instance-lock=' + gotLock);
 if (!gotLock) {
@@ -210,6 +217,8 @@ if (!gotLock) {
       buildTray(port);
       desktopLog('tray ready=' + !!tray);
       createWindow(port);
+      updater.init({ getWindow: () => mainWindow, log: desktopLog });
+      updater.scheduleInitialCheck();
     } catch (e) {
       desktopLog('STARTUP FAILED ' + (e && e.stack ? e.stack : e));
       dialog.showErrorBox('桌面版启动失败', e && e.message ? e.message : String(e));

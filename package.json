@@ -1,6 +1,6 @@
 {
   "name": "my-workbench",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "我的工作台：可联网的个人图书馆",
   "license": "MIT",
@@ -56,5 +56,8 @@
       "createStartMenuShortcut": true,
       "shortcutName": "我的工作台"
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

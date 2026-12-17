@@ -44,6 +44,9 @@ function open() {
   const btn = $('#appearanceBtn');
   if (!btn) return;
   const r = btn.getBoundingClientRect();
+  /* 桌面版没有浏览器 origin 的旧 IndexedDB，这个清理入口对桌面用户无意义且可能误触发大备份：
+     只在浏览器版显示（用户 2026-12-17 决定：仅桌面隐藏）。 */
+  const isDesktop = !!window.wbDesktop?.isDesktop;
   const groups = [...new Set(THEMES.map(t => t.group))];
   const cur = currentTheme();
 
@@ -64,9 +67,9 @@ function open() {
         </div>
       </div>`).join('')}
     <div class="ap-hint">当前：<b id="apCurrent">${esc(nameOf(cur))}</b></div>
-    <div style="height:1px;background:var(--border);margin:10px 0 8px"></div>
+    ${isDesktop ? '' : `<div style="height:1px;background:var(--border);margin:10px 0 8px"></div>
     <button class="btn sm wide" id="apLegacy" style="width:100%">释放旧数据…</button>
-    <div class="ap-hint" style="margin-top:6px">数据已存到本地服务目录；这里清理浏览器里的旧副本。</div>`;
+    <div class="ap-hint" style="margin-top:6px">数据已存到本地服务目录；这里清理浏览器里的旧副本。</div>`}`;
 
   document.body.appendChild(panel);
   panel.addEventListener('click', e => {
