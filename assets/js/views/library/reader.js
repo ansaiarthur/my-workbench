@@ -263,6 +263,19 @@ export function leaveReader() {
   $('#selBar').hidden = true;
   document.body.classList.remove('focus-mode', 'left-closed', 'right-closed', 'left-icon');
   state.screen = 'shelf'; state.focus = false;
+  /* 退出阅读器：把最后一刻的进度先落盘，再放掉 state.book 对整本 EPUB File 的引用。
+     之前只关 view、不清 state.book，一本 20MB+ 的 File 会一直留到下次打开别的书。 */
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const book = state.book;
+  if (book) {
+    if (state.lastCfi) book.lastLoc = state.lastCfi;
+    book.progress = state.fraction || 0;
+    book.status = book.progress >= 0.995 ? 'done' : (book.progress > 0 ? 'reading' : 'unread');
+    state.book = null;
+    void data.saveBook(book).catch(() => {});
+  }
+  state.bookId = null; state.chapter = ''; state.sectionIndex = 0; state.sectionFraction = 0; state.fraction = 0; state.lastCfi = null;
 }
 
 /* ---------- foliate 事件 ---------- */

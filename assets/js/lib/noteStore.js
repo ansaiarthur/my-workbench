@@ -155,6 +155,19 @@ const IndexedDBAdapter = {
 
   async listNotes() { return sortNotes(await readAll()); },
 
+  /* 分页版：给浏览列表用（limit/offset），不把整表交给页面。 */
+  async listNotesPage({ limit = 100, offset = 0 } = {}) {
+    const all = await this.listNotes();
+    return { items: all.slice(offset, offset + limit), total: all.length, offset, limit };
+  },
+
+  async summaryCounts() {
+    const all = await readAll();
+    const live = filterRecycled(all);
+    const pinned = live.filter(n => n.pinned).length;
+    return { total: live.length, pinned, trash: all.length - live.length, updatedAt: sortNotes(live)[0]?.updatedAt || null };
+  },
+
   async getNote(id) {
     if (cache.has(id)) return cache.get(id);
     const run = () => tx('readonly', os => ({ __rq: os.get(id) }));
@@ -255,6 +268,29 @@ const ServerAdapter = {
     return sortNotes(r.items || []);
   },
 
+  async listNotesPage({ limit = 100, offset = 0, filter = '' } = {}) {
+    const u = notesUrl(`?limit=${Number(limit)}&offset=${Number(offset)}&sort=${encodeURIComponent('-pinned,-updatedAt,id')}`
+      + (filter ? '&filter=' + encodeURIComponent(filter) : ''));
+    const r = await request('GET', u);
+    return { items: r.items || [], total: r.total || 0, offset, limit };
+  },
+
+  /* 首页汇总专用：全走 count 查询，不把整张便签表拉下来。 */
+  async summaryCounts() {
+    const [all, live, pinned, top] = await Promise.all([
+      request('GET', notesUrl('?countOnly=1')),
+      request('GET', notesUrl('?countOnly=1&filter=' + encodeURIComponent('recycledAt:'))),
+      request('GET', notesUrl('?countOnly=1&filter=' + encodeURIComponent('recycledAt:,pinned:true'))),
+      this.listNotesPage({ limit: 1, offset: 0, filter: 'recycledAt:' })
+    ]);
+    return {
+      total: live.total,
+      pinned: pinned.total,
+      trash: all.total - live.total,
+      updatedAt: top.items?.[0]?.updatedAt || null
+    };
+  },
+
   async getNote(id) {
     const r = await request('GET', notesUrl('?ids=' + encodeURIComponent(id)));
     return (r.items && r.items[0]) || null;
@@ -321,6 +357,8 @@ let activePromise = null;function pickAdapter() {
 const active = {
   async init() { return (await pickAdapter()).init(); },
   async listNotes() { return (await pickAdapter()).listNotes(); },
+  async listNotesPage(options) { return (await pickAdapter()).listNotesPage(options); },
+  async summaryCounts() { return (await pickAdapter()).summaryCounts(); },
   async getNote(id) { return (await pickAdapter()).getNote(id); },
   async saveNote(n) { return (await pickAdapter()).saveNote(n); },
   async deleteNote(id) { return (await pickAdapter()).deleteNote(id); },
@@ -346,6 +384,8 @@ export const noteStore = {
   async activeAdapter() { return (await pickAdapter()).name; },
 
   async listNotes() { return active.listNotes(); },
+  async listNotesPage(options) { return active.listNotesPage(options); },
+  async summaryCounts() { return active.summaryCounts(); },
 
   async getNote(id) { return active.getNote(id); },
 

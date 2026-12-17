@@ -360,6 +360,28 @@ async function handleCollection(req, res, parts, ctx, query) {
         return a > b;
       }));
     }
+    /* sort=-pinned,-updatedAt,id —— 客户端分页需要确定的顺序（便签：置顶→更新时间→id）。
+       只支持简单字段：数值/布尔按大小，其余按字符串；前缀 '-' 为降序。 */
+    const sort = query.get('sort');
+    if (sort) {
+      const specs = sort.split(',').filter(Boolean).map(s => {
+        const neg = s.startsWith('-');
+        return { key: neg ? s.slice(1) : s, neg };
+      });
+      filtered = filtered.slice().sort((a, b) => {
+        for (const { key, neg } of specs) {
+          let av = a?.[key], bv = b?.[key];
+          if (typeof av === 'boolean') av = av ? 1 : 0;
+          if (typeof bv === 'boolean') bv = bv ? 1 : 0;
+          if (av == null) av = '';
+          if (bv == null) bv = '';
+          const cmp = (typeof av === 'number' && typeof bv === 'number')
+            ? av - bv : String(av).localeCompare(String(bv), 'zh-CN');
+          if (cmp) return neg ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
     /* countOnly=1 只回总数：首页只要一个数字，没必要把整表序列化给前端 */
     if (query.get('countOnly') === '1') return ctx.send(res, 200, { total: filtered.length });
     const { offset, limit } = parseOffsetLimit(query);

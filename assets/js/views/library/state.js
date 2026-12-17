@@ -126,11 +126,20 @@ window.addEventListener('wb:theme', () => applyAppearance());
    标注是内存里的对象引用而不是深拷贝，20 本书的数组常驻开销可控；被淘汰的书
    下次打开时重读一次 IDB 即可，比「用多久就常驻多少本」划算。 */
 const annCache = createLruCache(20);
-window.addEventListener('wb:data-restored', () => annCache.clear());
+/* 书架列表的会话级缓存：同一次运行里反复 render（搜索/筛选/拖拽）不再每次全量 listBooks。
+   saveBook / removeBook 会失效。只缓存元数据（books.json 6.8KB），不涉及 EPUB 文件。 */
+let booksCache = null;
+let booksPromise = null;
+function invalidateBooksCache() { booksCache = null; booksPromise = null; }
+window.addEventListener('wb:data-restored', () => { annCache.clear(); invalidateBooksCache(); });
 export const data = {
-  books: () => storage.listBooks(),
+  books: () => {
+    if (booksCache) return Promise.resolve(booksCache);
+    if (!booksPromise) booksPromise = storage.listBooks().then(bs => { booksCache = bs; return bs; }, err => { booksPromise = null; throw err; });
+    return booksPromise;
+  },
   book: id => storage.getBook(id),
-  saveBook: b => storage.putBook(b),
+  saveBook: async b => { const r = await storage.putBook(b); invalidateBooksCache(); return r; },
   async removeBook(id) {
     /* 先记下卡片 id 再删卡片：复习记录挂在卡片上，顺序反了就查不到该清哪些记录 */
     const cardIds = new Set((await storage.listCards(id)).map(c => c.id));
@@ -149,6 +158,7 @@ export const data = {
     }
     await storage.clearChunks(id);
     await storage.deleteBook(id);
+    invalidateBooksCache();
   },
   annotations: async bookId => {
     if (annCache.has(bookId)) return annCache.get(bookId);

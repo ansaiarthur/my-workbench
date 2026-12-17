@@ -29,7 +29,7 @@
 | 便签墙分列 DP | n=400 时 **2.5ms**（单测阈值 `dt < 200`） | `views/notes/columns.test.mjs` `perf-400` |
 | 2000 章书解析 | 1.77MB / **4 秒**，主线程最大停顿 **105ms**（未用 Worker） | `_probe27`，SELF-TEST 性能表 |
 | 50MB 书 | **未实测** | 同上，明确标注未达标项 |
-| 全库搜索 | `chunkCache` 原为无上限 `Map`，2026-12-08 已换成 `createLruCache(20)`；`tokenSets`/`lowerText` 用 `WeakMap` 挂在 chunk 上（随 chunk 回收，无需上限） | `views/library/search.js`、`lib/lruCache.js` |
+| 全库搜索 | `chunkCache` 原为无上限 `Map`，2026-12-08 已换成 `createLruCache(20)`，**2026-12-17 因全库 index 13.4MB 调小为 `createLruCache(3)`**；`tokenSets`/`lowerText` 用 `WeakMap` 挂在 chunk 上（随 chunk 回收，无需上限） | `views/library/search.js`、`lib/lruCache.js` |
 | 标注按书缓存 | `annCache` 原为无上限 `Map`，2026-12-08 已换成 `createLruCache(20)` | `views/library/state.js`、`lib/lruCache.js` |
 | 首页汇总 | `summaryStats()` 用 `objectStore.count()`，**已经是 O(1)** | `lib/storage.js` `summaryStats` |
 | 任务 / 便签 | 全量 `listTasks()` / `listNotes()` 后内存排序筛选 | `views/tasks/data.js`、`views/notes/data.js` |

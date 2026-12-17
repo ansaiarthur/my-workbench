@@ -122,7 +122,7 @@ export async function importFiles(files, quiet = false) {
 
 function coverHTML(b, small = false) {
   const url = b.cover instanceof Blob ? URL.createObjectURL(b.cover) : (typeof b.cover === 'string' ? b.cover : '');
-  const inner = url ? `<img src="${esc(url)}" alt="">` : '';
+  const inner = url ? `<img src="${esc(url)}" alt="" loading="lazy" decoding="async">` : '';
   const style = `background:linear-gradient(135deg, var(--accent), var(--accent-hover));color:var(--on-accent)`;
   if (small) return `<div class="rc" style="${style}">${inner || esc((b.title || '书').slice(0, 4))}</div>`;
   return `<div class="book-cover" style="${style}">
