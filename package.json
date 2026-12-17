@@ -1,6 +1,6 @@
 {
   "name": "my-workbench",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "我的工作台：可联网的个人图书馆",
   "license": "MIT",
