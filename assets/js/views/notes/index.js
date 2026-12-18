@@ -45,6 +45,11 @@ const view = {
   tag: '',             // 空 = 全部
   notes: [],           // 主列表（已排除回收站）
   trash: [],           // 回收站
+  total: null,         // 主列表总条数（summaryCounts，不是只算当前页）
+  trashCount: null,
+  loadedCount: 0,      // 已从服务端拉回的条数（含回收站）
+  hasMore: false,
+  loadingMore: false,
   ready: false,
   loading: false,
   columns: 4,          // 便签墙列数 4–7，来自 settings.notes.wallColumns
@@ -53,6 +58,8 @@ const view = {
   dragId: null,
   dragging: false
 };
+/* 每次只拉 100 条；滚动到底再拉下一页（2026-12-17 内存优化）。 */
+const NOTE_PAGE_SIZE = 100;
 /* 列数面板是否展开（墙按钮二次点击） */
 let colPanelOpen = false;
 let root = null;
@@ -184,16 +191,33 @@ export function unmount() {
   closeColumnPanel();
   draft = null;
   draftIsNew = false;
+  /* 离开随手记就放掉便签数组的引用（2026-12-17 内存优化）；下次 mount 会重新 loadNotes。 */
+  view.notes = [];
+  view.trash = [];
+  view.total = null;
+  view.trashCount = null;
+  view.loadedCount = 0;
+  view.hasMore = false;
+  view.loadingMore = false;
+  view.ready = false;
+  view.loading = true;
   root = null;
 }
 
 async function loadNotes() {
   view.loading = true;
   try {
-    const all = await noteStore.listNotes();
-    /* 主列表与回收站分开：回收站的便签不参与主列表排序与计数 */
-    view.notes = noteStore.filterRecycled(all);
-    view.trash = noteStore.filterTrash(all);
+    const [page, stats] = await Promise.all([
+      noteStore.listNotesPage({ limit: NOTE_PAGE_SIZE, offset: 0 }),
+      noteStore.summaryCounts()
+    ]);
+    /* 主列表与回收站分开：回收站的便签不参与主列表排序与计数。只拿第一页，不全量拉。 */
+    view.notes = noteStore.filterRecycled(page.items);
+    view.trash = noteStore.filterTrash(page.items);
+    view.total = stats.total;
+    view.trashCount = stats.trash;
+    view.loadedCount = page.items.length;
+    view.hasMore = view.loadedCount < page.total;
     view.ready = true;
   } catch (e) {
     view.ready = true;
@@ -204,6 +228,25 @@ async function loadNotes() {
        只刷 body 会让标签列表停留在上一次的旧数据上。 */
     renderFilter();
     renderBody();
+  }
+}
+
+/* 滚动到底（或点「加载更多」）时追加下一页，不重复拉全表。 */
+async function loadMoreNotes() {
+  if (view.loadingMore || !view.hasMore) return;
+  view.loadingMore = true;
+  try {
+    const page = await noteStore.listNotesPage({ limit: NOTE_PAGE_SIZE, offset: view.loadedCount });
+    view.notes.push(...noteStore.filterRecycled(page.items));
+    view.trash.push(...noteStore.filterTrash(page.items));
+    view.loadedCount += page.items.length;
+    view.hasMore = view.loadedCount < page.total;
+    renderFilter();
+    renderBody();
+  } catch (e) {
+    toast('加载更多便签失败：' + (e && e.message ? e.message : e), 'warn');
+  } finally {
+    view.loadingMore = false;
   }
 }
 
@@ -254,14 +297,15 @@ function renderFilter() {
   const el = $('#notesFilter');
   if (!el) return;
   const tags = allTags();
-  const total = view.notes.length;
+  const total = view.total == null ? view.notes.length : view.total;
+  const trashCount = view.trashCount == null ? view.trash.length : view.trashCount;
   /* 标签胶囊全部来自真实数据：有多少个标签就出现多少个，没有就只剩「全部」。
      设置入口放在这一行最右侧（便签墙与列表共用同一行，所以两处都有）。 */
   el.innerHTML = `
     <div class="notes-chips" id="notesChips">
       <button class="chip ${!view.tag ? 'on' : ''}" data-act="notes-tag" data-v="">全部 ${total}</button>
       ${tags.map(t => `<button class="chip ${view.tag === t ? 'on' : ''}" data-act="notes-tag" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}
-      ${view.trash.length ? `<button class="chip chip-trash ${view.tag === noteStore.RECYCLE_TAG ? 'on' : ''}" data-act="notes-tag" data-v="${esc(noteStore.RECYCLE_TAG)}" title="查看回收站">🗑 ${esc(noteStore.RECYCLE_TAG)} ${view.trash.length}</button>` : ''}
+      ${trashCount ? `<button class="chip chip-trash ${view.tag === noteStore.RECYCLE_TAG ? 'on' : ''}" data-act="notes-tag" data-v="${esc(noteStore.RECYCLE_TAG)}" title="查看回收站">🗑 ${esc(noteStore.RECYCLE_TAG)} ${trashCount}</button>` : ''}
     </div>
     <button class="notes-setbtn" data-act="notes-settings" id="notesSettings" title="随手记设置">
       <svg viewBox="0 0 24 24" class="mini"><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18"/></svg>
@@ -298,6 +342,15 @@ function renderBody(opts = {}) {
       : `<div class="notes-list" id="notesList">${list.map(listRowHTML).join('')}</div>`;
 
   el.innerHTML = bodyHTML;
+  if (view.hasMore) {
+    el.insertAdjacentHTML('beforeend',
+      `<div class="notes-more"><button class="btn sm" data-act="notes-load-more">加载更多（已载 ${view.loadedCount} / 共 ${(view.total || 0) + (view.trashCount || 0)} 条）</button></div>`);
+    const more = el.querySelector('[data-act="notes-load-more"]');
+    if (more) more.onclick = () => { void loadMoreNotes(); };
+  }
+  el.onscroll = () => {
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) void loadMoreNotes();
+  };
   if (!inTrashView && view.mode === 'wall') layoutWall();
   bindDragHandlers();
   if (prev) animateFilteredIn(prev);
@@ -842,7 +895,7 @@ function endDrag() {
 async function commitDrop(ids, pos) {
   const srcId = dragSrcId;
   if (!srcId) return;
-  const all = noteStore.filterRecycled(await noteStore.listNotes());
+  const all = view.notes;   // 只用于已加载页内的落点邻居比较（不再为一次拖拽全量 listNotes）
   const byId = new Map(all.map(n => [n.id, n]));
   const src = byId.get(srcId);
   if (!src) return;
@@ -986,11 +1039,7 @@ async function purgeAll() {
 
 /* 统一刷新：主列表 + 回收站 + 筛选行 + body */
 async function refreshLists() {
-  const all = await noteStore.listNotes();
-  view.notes = noteStore.filterRecycled(all);
-  view.trash = noteStore.filterTrash(all);
-  renderFilter();
-  renderBody();
+  await loadNotes();
 }
 
 /* 切换标签筛选。必须带过程动画：
@@ -1051,11 +1100,7 @@ function showUndo(note) {
     el.remove();
     try {
       await noteStore.saveNote(note);
-      const all = await noteStore.listNotes();
-      view.notes = noteStore.filterRecycled(all);
-      view.trash = noteStore.filterTrash(all);
-      renderFilter();
-      renderBody();
+      await loadNotes();
       toast('已恢复', 'ok');
     } catch (e) { toast('恢复失败：' + (e && e.message ? e.message : e), 'warn'); }
   });
@@ -1184,14 +1229,8 @@ async function cancelForm() {
 
 async function refreshAfterForm() {
   draft = null;
-  const all = await noteStore.listNotes();
-  /* 必须过 filterRecycled：listNotes 返回全部（含回收站），直接塞给 view.notes
-     会让回收站里的便签重新出现在主列表，还会让 #已回收 变成一个普通标签胶囊
-     （用户截图里同时出现「#已回收」和「🗑 已回收 1」就是这个 bug）。 */
-  view.notes = noteStore.filterRecycled(all);
-  view.trash = noteStore.filterTrash(all);
-  renderFilter();
-  renderBody();
+  /* loadNotes 内部已过 filterRecycled，并只拉第一页。 */
+  await loadNotes();
 }
 
 /* ── 设置 ──
@@ -1244,12 +1283,8 @@ async function openSettings() {
         try {
           const text = await inp.files[0].text();
           const n = await noteStore.importJSON(text);
-          const all = await noteStore.listNotes();
-          view.notes = noteStore.filterRecycled(all);
-          view.trash = noteStore.filterTrash(all);
           closeModal();
-          renderFilter();
-          renderBody();
+          await loadNotes();
           toast(`已导入 ${n} 条便签`, 'ok');
         } catch (err) { toast('导入失败：' + (err && err.message ? err.message : err), 'warn'); }
       };

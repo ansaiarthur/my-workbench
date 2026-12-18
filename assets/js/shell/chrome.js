@@ -1,4 +1,4 @@
-/* 壳渲染：侧栏导航 + 顶栏标题/搜索可见性 + 左下角数据徽标
+/* 壳渲染：侧栏导航 + 顶栏标题/搜索可见性
    ────────────────────────────────────────────────────────────────
    全部由 manifest 驱动，不再写死模块名。新增模块时这里不用改。 */
 import { $, $$, esc } from '../lib/ui.js';
@@ -44,10 +44,6 @@ export function applyChrome(manifest) {
 
   const st = $('#searchTrigger');
   if (st) st.style.display = manifest.globalSearch ? '' : 'none';
-
-  /* 离线文案跟着能力走：只有声明了联网能力的模块才显示「按需联网」 */
-  const badge = $('#safeBadge');
-  if (badge) badge.textContent = manifest.globalSearch ? '本机存储 · 按需联网' : '本机存储 · 离线';
 
   $$('.nav-item').forEach(a => a.classList.toggle('active', a.dataset.key === manifest.key));
 }

@@ -263,6 +263,19 @@ export function leaveReader() {
   $('#selBar').hidden = true;
   document.body.classList.remove('focus-mode', 'left-closed', 'right-closed', 'left-icon');
   state.screen = 'shelf'; state.focus = false;
+  /* 退出阅读器：把最后一刻的进度先落盘，再放掉 state.book 对整本 EPUB File 的引用。
+     之前只关 view、不清 state.book，一本 20MB+ 的 File 会一直留到下次打开别的书。 */
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const book = state.book;
+  if (book) {
+    if (state.lastCfi) book.lastLoc = state.lastCfi;
+    book.progress = state.fraction || 0;
+    book.status = book.progress >= 0.995 ? 'done' : (book.progress > 0 ? 'reading' : 'unread');
+    state.book = null;
+    void data.saveBook(book).catch(() => {});
+  }
+  state.bookId = null; state.chapter = ''; state.sectionIndex = 0; state.sectionFraction = 0; state.fraction = 0; state.lastCfi = null;
 }
 
 /* ---------- foliate 事件 ---------- */
@@ -308,7 +321,11 @@ function onRelocate(e) {
   const p = $('#tbProgress'); if (p) p.textContent = Math.round(state.fraction * 100) + '%';
   const c = $('#tbChap'); if (c) c.textContent = state.chapter || '';
   const foot = $('#readerFoot');
-  if (foot) foot.innerHTML = `<span>第 ${state.sectionIndex + 1} 章 / 共 ${chapterCount()} 章</span><span>进度 ${Math.round(state.fraction * 100)}%</span>
+  const pg = state.view?.renderer?.page, pgs = state.view?.renderer?.pages;
+  const pageNav = state.layout?.mode === 'paginated'
+    ? `<span style="margin-left:12px;display:inline-flex;align-items:center;gap:4px"><button class="btn sm" data-act="page-prev" title="上一页">上一页</button><span>${Number.isFinite(pg) ? pg : '-'}/${Number.isFinite(pgs) ? pgs : '-'}</span><button class="btn sm" data-act="page-next" title="下一页">下一页</button></span>`
+    : '';
+  if (foot) foot.innerHTML = `<span>第 ${state.sectionIndex + 1} 章 / 共 ${chapterCount()} 章</span><span>进度 ${Math.round(state.fraction * 100)}%</span>${pageNav}
     <span style="margin-left:auto">跳转：<input id="gotoPct" class="inp" style="width:58px;display:inline-block;padding:2px 6px;font-size:11.5px" placeholder="%"> <button class="btn sm" data-act="goto-pct">前往</button></span>`;
   /* 目录高亮按 item 的稳定 key 比对，不比 label：真实书里「小结」「前言」这类标题会重复，
      按 label 高亮会同时点亮好几行。当前章若被折叠或不在可视区，重渲染左栏让它露出来；
@@ -350,9 +367,10 @@ function onLoad({ detail: { doc } }) {
   paintDoc(doc);
   doc.addEventListener('mouseup', e => onDocMouseup(doc, e));
   doc.addEventListener('keydown', e => {
-    if (e.key === 'ArrowRight') state.view?.next();
-    else if (e.key === 'ArrowLeft') state.view?.prev();
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); void turnPage(1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); void turnPage(-1); }
   });
+  doc.addEventListener('wheel', maybeWheelTurn, { passive: false });
   doc.addEventListener('click', e => {
     if (e.target.tagName === 'IMG') {
       modal('图片', `<div style="text-align:center"><img src="${esc(e.target.src)}" style="max-width:100%;max-height:70vh;border-radius:8px"></div>`);
@@ -815,6 +833,8 @@ async function exportExcerpts(fmt) {
 
 /* ---------- 外观 / 模式 ---------- */
 let layoutSaveTimer = null, restoreTimer = null;
+let restoreFractionTimers = [];
+let lastWheelTurn = 0;
 /* 只负责应用参数与样式，不负责恢复位置（两部分拆开，避免互相抢） */
 function applyLayout() {
   /* 全局值作为新书的默认；当前书的排版按书记忆（规格要求「按书记忆……另有全局默认值」） */
@@ -856,11 +876,35 @@ function restoreCfi(cfi) {
   }, 180);
 }
 /* 分页↔滚动切换会重建文档，此刻 CFI 的 rect 不可靠，只能按「书级进度」回位（误差一页内） */
+function cancelRestoreFraction() {
+  for (const t of restoreFractionTimers) clearTimeout(t);
+  restoreFractionTimers = [];
+}
 function restoreFraction(frac) {
+  cancelRestoreFraction();
   if (!(frac > 0)) return;
-  [300, 800, 1500].forEach(ms => setTimeout(() => {
+  /* 只排一次：切 flow 的重排很快落定；原来 300/800/1500 三连发，用户刚翻的页
+     会在 300ms 被 goToFraction(旧位置) 拉回第 1 页（2026-12-17 复现）。 */
+  restoreFractionTimers.push(setTimeout(() => {
+    restoreFractionTimers = [];
     state.view?.goToFraction(frac).catch(() => {});
-  }, ms));
+  }, 300));
+}
+/* 所有「用户主动翻页」都走这里：先取消切模式后的回位定时器，再翻页。 */
+function turnPage(dir) {
+  cancelRestoreFraction();
+  if (!state.view) return;
+  return dir > 0 ? state.view.next() : state.view.prev();
+}
+/* 分页模式的滚轮翻页（累计阈值 + 350ms 防抖，避免触控板惯性连翻多页） */
+function maybeWheelTurn(e) {
+  if (state.layout?.mode !== 'paginated' || e.ctrlKey) return;
+  if (Math.abs(e.deltaY) < 4) return;
+  e.preventDefault();
+  const now = Date.now();
+  if (now - lastWheelTurn < 350) return;
+  lastWheelTurn = now;
+  void turnPage(e.deltaY > 0 ? 1 : -1);
 }
 function appearancePop() {
   const L = state.layout;
@@ -1269,6 +1313,8 @@ function bindEvents(root) {
       state.__pendingSelection = text;
     }
     else if (act === 'ann-ask') { /* 由 onShowAnnotation 独立处理 */ }
+    else if (act === 'page-prev') { void turnPage(-1); }
+    else if (act === 'page-next') { void turnPage(1); }
     else if (act === 'goto-pct') {
       const v = +$('#gotoPct')?.value;
       if (!isNaN(v) && v >= 0 && v <= 100) { try { await state.view.goToFraction(v / 100); } catch (err) { toast('跳转失败', 'warn'); } }
@@ -1286,6 +1332,7 @@ function bindEvents(root) {
   };
   /* 划词浮条在 #view 之外，必须单独绑，否则浮条上的高亮/笔记等按钮点了没反应 */
   root.onclick = onAct;
+  root.addEventListener('wheel', maybeWheelTurn, { passive: false });
   const selBar = $('#selBar');
   if (selBar) selBar.onclick = onAct;
   root.oninput = e => {
@@ -1384,8 +1431,8 @@ function readerKeys(e) {
   }
   if (e.key === '?') { shortcuts(); return; }
   if (inField) return;
-  if (e.key === 'ArrowRight') { e.preventDefault(); state.view?.next(); }
-  else if (e.key === 'ArrowLeft') { e.preventDefault(); state.view?.prev(); }
+  if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); void turnPage(1); }
+  else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); void turnPage(-1); }
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const doc = state.view?.renderer?.getContents?.()?.[0]?.doc;
@@ -1395,6 +1442,7 @@ function readerKeys(e) {
 function shortcuts() {
   modal('快捷键', `<div style="font-size:13px;line-height:2">
     <div class="kv"><span class="k">← / →</span><span>翻页</span></div>
+    <div class="kv"><span class="k">PageUp / PageDown</span><span>翻页（分页模式）</span></div>
     <div class="kv"><span class="k">↑ / ↓</span><span>滚动</span></div>
     <div class="kv"><span class="k">Ctrl + K</span><span>全局搜索</span></div>
     <div class="kv"><span class="k">Ctrl + F</span><span>书内搜索</span></div>

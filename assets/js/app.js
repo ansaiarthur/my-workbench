@@ -12,6 +12,7 @@ import { fontProvider } from './lib/fontProvider.js';
 import { find, defaultModule, loadModule } from './shell/registry.js';
 import { renderNav, applyChrome } from './shell/chrome.js';
 import { initAppearance } from './shell/appearance.js';
+import { initUpdateUI } from './shell/update.js';
 import { mark, measure } from './lib/perf.js';
 
 /* 当前已挂载的模块实例；unmount 必须在切换时调用，否则模块的定时器与
@@ -98,6 +99,7 @@ async function boot() {
   }
   initTheme();
   initAppearance();
+  await initUpdateUI();
   initGlobalKeys();
   renderNav();
   fontProvider.restore();

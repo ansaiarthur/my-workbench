@@ -45,7 +45,7 @@ node server.js            # 默认 http://127.0.0.1:8761
 - 默认 hash 是 `#/home`（模块汇总），直接开 `http://127.0.0.1:8761/` 会看到各模块卡片。
 - 端口 8761 是本项目默认；8733 是原 personal-workbench 的端口，两者可同时运行。
 - 服务只监听 `127.0.0.1`，并校验同源与本机令牌。
-- 桌面版（Electron 薄壳）：`npm install && npm run desktop`；数据目录与打包说明见 [`electron/README.md`](electron/README.md)。
+- 桌面版（Electron 薄壳）：`npm install && npm run desktop`；数据目录与打包说明见 [`electron/README.md`](electron/README.md)。0.1.1 起左下角有「检查更新」按钮+版本号，启动时自动检查更新（electron-updater，可忽略此版本）。
 
 ## 目录结构
 
@@ -62,7 +62,7 @@ my-workbench/
 │   ├── app.js               应用外壳：路由、主题、Ctrl K
 │   ├── shell/
 │   │   ├── registry.js      模块注册表（manifest 静态引入 + 业务代码懒加载）
-│   │   ├── chrome.js        侧栏导航 / 顶栏 / 徽标按 manifest 渲染
+│   │   ├── chrome.js        侧栏导航 / 顶栏按 manifest 渲染
 │   │   └── icons.js         导航图标
 │   ├── lib/                 抽象层：storage / noteStore / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
 │   ├── foliate/             上游 MIT 库（已删 tts.js、裁掉 view.js 的 initTTS）

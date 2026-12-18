@@ -197,3 +197,18 @@ node tools/cdp-notes4-shot.js "preview-notes4" "chenwu"       # 六态：墙 / �
 node tools/cdp-notes4-shot.js "preview-notes4-dark" "shentan" # 深色同上
 node tools/cdp-dragshot.js "preview-drag" "chenwu"             # 旧版两态（仍可用）
 ```
+
+### 2026-12-17 PC 端更新与分页修复验证
+
+| 检查 | 结果 |
+|---|---|
+| `node --check` 全部改动 JS | 通过 |
+| UI 浏览器版（CDP） | `#updateBtn` hidden、`#appVersion` 空、无「本机存储」、外观面板仍有 `#apLegacy` |
+| UI 桌面模拟（注入 `window.wbDesktop`） | `#updateBtn` 显示、`#appVersion` = `v1.2.3`、点击 toast「已是最新版本 v1.2.3」、外观面板无 `#apLegacy` |
+| 分页根因复现 | 切分页 → 50ms 后 page1 → 按 →×3 到 page4（0.6314）→ 700ms 仍 page4；`pageBtn` 点下一页 → page5 |
+| `_probe11` / `_probe12` | 与改前输出一致（base=0.545…backPage=0.727 / fs24=0.500 OK） |
+| `_probe72` | pass=15 fail=0 |
+| `_probe84` | pass=15 fail=0 |
+| `_probe38` | 滚动条流程一致（paginated scrolled=false sb=off） |
+
+> 注：electron-builder 打包/真实更新链未验证（electron-builder 下载超时）；详见 `docs/PC端更新与分页问题-实施报告-20261217.md`。
