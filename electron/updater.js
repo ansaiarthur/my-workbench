@@ -98,13 +98,15 @@ async function promptInstall(info) {
       type: 'info',
       title: '更新已下载',
       message: `新版本 v${version} 已下载完成`,
-      detail: '立即重启并安装？选择「稍后」会在下次退出时安装。',
+      detail: '立即重启并安装？选择「稍后」本次不安装，下次启动会重新检查。',
       buttons: ['立即重启安装', '稍后'],
       defaultId: 0,
       cancelId: 1,
       noLink: true
     });
-    if (res.response === 0) autoUpdater.quitAndInstall();
+    /* isSilent=true → NsisUpdater 给安装包传 /S，不再弹 NSIS 向导；
+       isForceRunAfter=true → 安装完自动拉起新版。缺这两个参数就是「下载完又走一遍安装程序」。 */
+    if (res.response === 0) autoUpdater.quitAndInstall(true, true);
     else updateState({ status: 'downloaded', version, percent: 100 });
   } catch (e) {
     log('updater install prompt failed: ' + (e && e.stack || e));
