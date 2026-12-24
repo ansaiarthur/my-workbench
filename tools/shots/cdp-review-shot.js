@@ -1,17 +1,17 @@
-/* 滚动条外观截图：不依赖浏览器输入栈（headless 下 mouseWheel 会卡住），
-   直接用页面内 API 驱动滚动，再分别在「滚动中 / 闲置后」各截一张。
-   用法：node tools/cdp-sb-shot.js <url> <outPrefix> */
+/* 复习页截图：先造几张到期卡，再切到复习 Tab 截图
+   用法：node tools/shots/cdp-review-shot.js <outPrefix> [theme] */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
-const url = process.argv[2];
-const outPrefix = process.argv[3] || 'preview-sb';
+const outPrefix = process.argv[2] || 'preview-review';
+const theme = process.argv[3] || 'chenwu';
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const profile = path.join(__dirname, '..', `_cdp_${process.pid}`);
-const winSize = process.env.CDP_WINDOW || '1500,900';
+const profile = path.join(__dirname, '..', '..', `_cdp_${process.pid}`);
+const winSize = process.env.CDP_WINDOW || '1400,900';
+const url = `http://127.0.0.1:8761/tools/probes/_probe39c.html?_theme=${theme}`;
 
 const getJson = p => new Promise((ok, no) => {
   http.get({ host: '127.0.0.1', port: PORT, path: p }, res => {
@@ -62,33 +62,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await sleep(1000);
       if (await evaluate('!!window.__probeDone')) break;
     }
-    await sleep(2000);
+    await sleep(1200);
 
-    /* 把 flow 固定回滚动，并滚到 35% 处让滑块显形 */
-    await evaluate(`(async () => {
-      const v = document.querySelector('foliate-view');
-      const r = v.renderer;
-      r.setAttribute('flow', 'scrolled');
-      await new Promise(s => setTimeout(s, 1200));
-      await v.goToFraction(0.35);
-      return r.dataset.sb;
-    })()`);
-    /* 截图本身要 1s+，比 1.2s 的淡出还慢，拍到的永远是已淡出的状态。
-       所以截图期间周期性调 renderer.wakeScrollbar() 把 awake 续上——
-       这只是为了让对照图能拍到滑块，不改产品行为 */
+    console.log('STATE:', await evaluate(`document.querySelector('#libBody')?.textContent?.slice(0,120) || 'empty'`));
+    console.log('SHOT_QUESTION:', await shot('1-question'));
+
+    /* 点「显示答案」看答案态 */
     await evaluate(`(() => {
-      const r = document.querySelector('foliate-view').renderer;
-      window.__sbNudge = setInterval(() => r.wakeScrollbar(), 150);
-      r.wakeScrollbar();
-      return 'nudging';
+      const b = Array.from(document.querySelectorAll('#libBody button')).find(x => /显示答案/.test(x.textContent));
+      if (b) b.click();
+      return !!b;
     })()`);
-    console.log('SB_ROLLING:', await evaluate(`document.querySelector('foliate-view').renderer.dataset.sb`));
-    console.log('SHOT_ROLLING:', await shot('rolling'));
-    await evaluate(`(() => { clearInterval(window.__sbNudge); return 'stopped'; })()`);
-
-    await sleep(1800);
-    console.log('SB_IDLE:', await evaluate(`document.querySelector('foliate-view').renderer.dataset.sb`));
-    console.log('SHOT_IDLE:', await shot('idle'));
+    await sleep(600);
+    console.log('SHOT_ANSWER:', await shot('2-answer'));
 
     ws.close();
   } catch (e) {

@@ -1,5 +1,5 @@
 /* 截图场景：随手记四项增强（列数面板 / 拖拽 / 回收站）
-   用法：node tools/cdp-notes2-shot.js [outPrefix] [theme] */
+   用法：node tools/shots/cdp-notes2-shot.js [outPrefix] [theme] */
 import { noteStore } from '../../assets/js/lib/noteStore.js';
 import { mount } from '../../assets/js/views/notes/index.js';
 import { settings } from '../../assets/js/lib/settings.js';

@@ -1,20 +1,21 @@
-/* 随手记拖拽推开感截图：拍拖拽进行中的一帧
-   用法：node tools/cdp-dragshot.js [outPrefix] [theme] */
+/* 随手记第四轮改造截图：一次拍多态
+   用法：node tools/shots/cdp-notes4-shot.js [outPrefix] [theme] */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const PREFIX = process.argv[2] || 'preview-drag';
+const PREFIX = process.argv[2] || 'preview-notes4';
 const THEME = process.argv[3] || 'chenwu';
-const PORT = 9300 + Math.floor(Math.random() * 500);
+const PORT = 9300 + Math.floor(Math.random() * 400);
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const profile = path.join(__dirname, '..', `_cdp_drag_${process.pid}`);
-const URL = `http://127.0.0.1:8761/tools/probes/_probe63shot.html?theme=${THEME}`;
+const profile = path.join(__dirname, '..', '..', `_cdp_notes4_${process.pid}`);
+const URL = `http://127.0.0.1:8761/tools/probes/_probe66shot.html?theme=${THEME}`;
 
 const getJson = p => new Promise((ok, no) => {
   http.get({ host: '127.0.0.1', port: PORT, path: p }, res => {
-    let b = ''; res.on('data', c => b += c); res.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } });
+    let b = ''; res.on('data', c => b += c);
+    res.on('end', () => { try { ok(JSON.parse(b)); } catch (e) { no(e); } });
   }).on('error', no);
 });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -44,27 +45,25 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       pending.set(mid, m => ok(m.result));
       ws.send(JSON.stringify({ id: mid, method, params }));
     });
-    const evaluate = async expr => (await call('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }))?.result?.value;
+    const evaluate = async expr => (await call('Runtime.evaluate', {
+      expression: expr, returnByValue: true, awaitPromise: true
+    }))?.result?.value;
 
-    /* 等探针就绪 */
     for (let i = 0; i < 60; i++) {
       await sleep(400);
       const s = await evaluate('document.getElementById("out")?.textContent || ""');
       if (s && /READY|DONE/.test(s)) break;
     }
 
-    const shots = [
-      ['wall', 'README 状态：静态便签墙（分列）'],
-      ['dragging', '拖拽进行中：占位块推开周围便签']
-    ];
-    for (const [name, desc] of shots) {
-      await evaluate(`window.__shot('${name}')`);
+    const shots = ['wall', 'list', 'tag', 'dragging', 'arc', 'settings'];
+    for (const name of shots) {
+      const ok = await evaluate(`window.__shot('${name}')`);
       await sleep(900);
       const r = await call('Page.captureScreenshot', { format: 'png' });
       if (r?.data) {
-        const file = path.join(__dirname, '..', `${PREFIX}-${name}.png`);
+        const file = path.join(__dirname, '..', '..', `${PREFIX}-${name}.png`);
         fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
-        console.log(`OK ${file}  (${desc})`);
+        console.log(`OK ${file} (${name}) shot=${ok}`);
       } else {
         console.log(`FAIL capture ${name}`);
       }

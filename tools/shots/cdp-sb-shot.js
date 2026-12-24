@@ -1,17 +1,17 @@
-/* 陪读「看原文」截图：出题态（含按钮）→ 点击后高亮态
-   用法：node tools/cdp-goto-shot.js <outPrefix> [theme] */
+/* 滚动条外观截图：不依赖浏览器输入栈（headless 下 mouseWheel 会卡住），
+   直接用页面内 API 驱动滚动，再分别在「滚动中 / 闲置后」各截一张。
+   用法：node tools/shots/cdp-sb-shot.js <url> <outPrefix> */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
-const outPrefix = process.argv[2] || 'preview-goto';
-const theme = process.argv[3] || 'chenwu';
+const url = process.argv[2];
+const outPrefix = process.argv[3] || 'preview-sb';
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const profile = path.join(__dirname, '..', `_cdp_${process.pid}`);
+const profile = path.join(__dirname, '..', '..', `_cdp_${process.pid}`);
 const winSize = process.env.CDP_WINDOW || '1500,900';
-const url = `http://127.0.0.1:8761/tools/probes/_probe46c.html?_theme=${theme}`;
 
 const getJson = p => new Promise((ok, no) => {
   http.get({ host: '127.0.0.1', port: PORT, path: p }, res => {
@@ -58,26 +58,37 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     };
 
     await call('Page.enable');
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 40; i++) {
       await sleep(1000);
       if (await evaluate('!!window.__probeDone')) break;
     }
-    await sleep(1200);
+    await sleep(2000);
 
-    console.log('PHASE:', await evaluate('window.__phase'));
-    console.log('CFIS:', JSON.stringify(await evaluate('window.__cfis')));
-    console.log('SHOT_Q:', await shot('1-question'));
-
-    /* 点「看原文」 */
-    const clicked = await evaluate(`(() => {
-      const b = Array.from(document.querySelectorAll('#rightBody button')).find(x => /看原文/.test(x.textContent));
-      if (b) { b.click(); return true; }
-      return false;
+    /* 把 flow 固定回滚动，并滚到 35% 处让滑块显形 */
+    await evaluate(`(async () => {
+      const v = document.querySelector('foliate-view');
+      const r = v.renderer;
+      r.setAttribute('flow', 'scrolled');
+      await new Promise(s => setTimeout(s, 1200));
+      await v.goToFraction(0.35);
+      return r.dataset.sb;
     })()`);
-    console.log('CLICKED:', clicked);
-    await sleep(2500);
-    console.log('MARKS:', JSON.stringify(await evaluate('(window.__wbState || {}).companionMarks || null')));
-    console.log('SHOT_HL:', await shot('2-highlight'));
+    /* 截图本身要 1s+，比 1.2s 的淡出还慢，拍到的永远是已淡出的状态。
+       所以截图期间周期性调 renderer.wakeScrollbar() 把 awake 续上——
+       这只是为了让对照图能拍到滑块，不改产品行为 */
+    await evaluate(`(() => {
+      const r = document.querySelector('foliate-view').renderer;
+      window.__sbNudge = setInterval(() => r.wakeScrollbar(), 150);
+      r.wakeScrollbar();
+      return 'nudging';
+    })()`);
+    console.log('SB_ROLLING:', await evaluate(`document.querySelector('foliate-view').renderer.dataset.sb`));
+    console.log('SHOT_ROLLING:', await shot('rolling'));
+    await evaluate(`(() => { clearInterval(window.__sbNudge); return 'stopped'; })()`);
+
+    await sleep(1800);
+    console.log('SB_IDLE:', await evaluate(`document.querySelector('foliate-view').renderer.dataset.sb`));
+    console.log('SHOT_IDLE:', await shot('idle'));
 
     ws.close();
   } catch (e) {

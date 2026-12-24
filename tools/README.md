@@ -1,0 +1,61 @@
+# tools/ 目录导览
+
+> 阶段 0 · 任务 0.4：把「日常回归」和「专项排障 / 截图」分开，避免开发期脚本堆叠造成检索干扰。
+> 所有脚本都零依赖（只用 Node 内置模块）；`*.mjs` 为 ESM，`*.js` 为 CommonJS。
+
+## 一、日常回归套件（每次改动跑）
+
+| 命令 | 做什么 | 何时跑 |
+|---|---|---|
+| `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / tools 六个套件） | 每次提交前 |
+| `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口/并发/备份恢复） | 改 `dataStore.js`、`dataApi.js`、`server.js`、备份恢复后 |
+| `npm run test:zip` | `zipStore.js` 读写与安全边界 | 改 `zipStore.js`、备份导入导出后 |
+| `npm run test:library` | 图书馆纯函数：复习调度 `scheduler`、章节引导 `chapterEnd`、复习统计 `reviewStats`、LRU 缓存 | 改 `assets/js/views/library/study/*` 或 `lib/lruCache.js` 后 |
+| `npm run lint` | 全量 `node --check` 语法检查（220 个 JS/MJS） | 每次提交前 |
+| `npm run test:contracts` | 模块契约：manifest 字段、`data.summary()` 形状、`backup.export()` 信封 | 改 manifest / `data.js` / 备份后 |
+| `npm run build:check` | 构建前完整性：`package.json` 入口、`index.html` 引用、ESM 相对 import 全部可解析 | 改目录结构 / 移动文件后 |
+| `npm run check` | 以上全部（lint + contracts + build:check + 全量测试） | 阶段验收 / CI |
+
+CI：`.github/workflows/ci.yml`（push / PR 自动跑 lint、contracts、tests、build:check）。
+
+## 二、浏览器回归与性能
+
+| 脚本 | 用途 | 说明 |
+|---|---|---|
+| `cdp-run.js` | 用 CDP 在真实时间跑探针页 | `node tools/cdp-run.js "<url>" [timeoutMs]`；需先启动 `node server.js`（默认 8761）与 Edge |
+| `cdp-ui-matrix.js` | 30 屏 UI 截图矩阵 + 横向溢出/JS 错误检查 | 1280/1440/1920 × 浅/深 × 5 Tab；输出 `screenshots/ui-optimization/` |
+| `perf-baseline.js` | M1 性能基线采集（读 `performance` 埋点） | 结果见 `docs/perf-baseline-20261210.json`、`SELF-TEST.md` |
+| `mock-llm.js` | 本地 mock 模型服务 | 供 AI 流式/工具调用探针使用 |
+| `cleanup-orphan-index.js` | 清理没有对应书籍的索引孤儿 | 默认 dry-run，`--apply` 才真删 |
+| `_gen-typeset-book.mjs` | 重建 `assets/_typeset-book.epub` | 探针 53/54 的测试书 |
+
+## 三、截图脚本（`tools/shots/`，专项 / 排障用，不是断言）
+
+产物默认写到仓库根 `preview-*.png`（已 gitignore），按需归档到 `screenshots/`。
+`_cdp_*` 临时浏览器 profile 也会落在仓库根，同样已 gitignore。
+
+| 脚本 | 场景 |
+|---|---|
+| `cdp-sb-shot.js` | 书架（多状态） |
+| `cdp-shelf-shot.js` | 书架分组 / 文件夹 |
+| `cdp-folder-shot.js` | 文件夹浮层 |
+| `cdp-review-shot.js` | 复习页 |
+| `cdp-cardlist-shot.js` | 卡片列表 / 批量 / 表单 |
+| `cdp-companion-shot.js` | AI 陪读（章节引导） |
+| `cdp-goto-shot.js` | 搜索跳转定位 |
+| `cdp-toc-shot.js` / `cdp-panel-shot.js` / `cdp-width-shot.js` | 目录、面板、宽度/字体 |
+| `cdp-settings-shot.js` | 图书馆设置 |
+| `cdp-notes-shot.js` / `cdp-notes2-shot.js` / `cdp-notes4-shot.js` / `cdp-dragshot.js` | 随手记各版本状态（墙/列表/标签/拖拽/回收弧/设置） |
+
+用法示例：`node tools/shots/cdp-review-shot.js "preview-review" "chenwu"`（先 `node server.js`）。
+
+## 四、探针（`tools/probes/`，专项排障 / 历史验收依据）
+
+`_probe*.html/js` 是历史验收证据（见 `SELF-TEST.md`），不是日常套件：跑一个探针需要
+`node server.js` + Edge + `tools/cdp-run.js`。日常提交不必全跑，按改动面挑相关探针。
+
+## 五、目录约定
+
+- 新增单测：`*.test.mjs`，放到对应模块目录或 `tools/` 下；**必须**在 `tools/run-tests.mjs` 的 `SUITES` 里显式归组（否则 `npm test` 会报「未归类」并失败）。
+- 新增截图脚本：放 `tools/shots/`，不要放 `tools/` 根。
+- 新的验证探针：放 `tools/probes/`。

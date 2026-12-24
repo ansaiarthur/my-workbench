@@ -1,17 +1,17 @@
-/* 设置页截图（陪读卡片）
-   用法：node tools/cdp-settings-shot.js <outPrefix> [theme] */
+/* 陪读面板截图：出题态 + 反馈态
+   用法：node tools/shots/cdp-companion-shot.js <outPrefix> [theme] */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
-const outPrefix = process.argv[2] || 'preview-settings';
+const outPrefix = process.argv[2] || 'preview-companion';
 const theme = process.argv[3] || 'chenwu';
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const profile = path.join(__dirname, '..', `_cdp_${process.pid}`);
-const winSize = process.env.CDP_WINDOW || '1500,950';
-const url = `http://127.0.0.1:8761/tools/probes/_probe47c.html?_theme=${theme}`;
+const profile = path.join(__dirname, '..', '..', `_cdp_${process.pid}`);
+const winSize = process.env.CDP_WINDOW || '1500,900';
+const url = `http://127.0.0.1:8761/tools/probes/_probe43c.html?_theme=${theme}`;
 
 const getJson = p => new Promise((ok, no) => {
   http.get({ host: '127.0.0.1', port: PORT, path: p }, res => {
@@ -49,30 +49,38 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const r = await call('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
       return r.result?.value;
     };
+    const shot = async name => {
+      const s = await call('Page.captureScreenshot', { format: 'png' });
+      if (!s.data) return null;
+      const p = path.resolve(process.cwd(), `${outPrefix}-${name}.png`);
+      fs.writeFileSync(p, Buffer.from(s.data, 'base64'));
+      return p;
+    };
 
     await call('Page.enable');
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 60; i++) {
       await sleep(1000);
       if (await evaluate('!!window.__probeDone')) break;
     }
-    await sleep(1200);
+    await sleep(1500);
 
-    /* 滚到陪读卡片 */
-    await evaluate(`(() => {
-      const cards = Array.from(document.querySelectorAll('#libBody .card'));
-      const c = cards.find(x => /AI 陪读/.test(x.textContent));
-      if (c) c.scrollIntoView({ block: 'center' });
-      return !!c;
+    console.log('PHASE:', await evaluate(`window.__companionPhase || 'unknown'`));
+    console.log('SHOT_Q:', await shot('1-question'));
+
+    /* 若还在 awaiting，填答案提交看反馈态 */
+    const filled = await evaluate(`(() => {
+      const ta = document.querySelector('#companionAnswer');
+      if (!ta) return 'no-input';
+      ta.value = '人倾向于立刻满足，很难为了以后更大的回报等待。作者用小朋友吃糖的实验说明这一点，能忍住的孩子后来得到更多奖励。';
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      const b = Array.from(document.querySelectorAll('#rightBody button')).find(x => /提交/.test(x.textContent));
+      if (b) { b.click(); return 'submitted'; }
+      return 'no-button';
     })()`);
-    await sleep(600);
-
-    const s = await call('Page.captureScreenshot', { format: 'png' });
-    if (s.data) {
-      const p = path.resolve(process.cwd(), `${outPrefix}-1-companion.png`);
-      fs.writeFileSync(p, Buffer.from(s.data, 'base64'));
-      console.log('SHOT:', p);
-    }
-    console.log('TEXT:', (await evaluate(`document.querySelector('#libBody')?.textContent?.replace(/\\s+/g,' ').slice(0,200) || ''`)));
+    console.log('SUBMIT:', filled);
+    await sleep(5000);
+    console.log('PHASE2:', await evaluate(`window.__companionPhase || 'unknown'`));
+    console.log('SHOT_FB:', await shot('2-feedback'));
 
     ws.close();
   } catch (e) {

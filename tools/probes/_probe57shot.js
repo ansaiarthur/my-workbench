@@ -1,5 +1,5 @@
 /* 截图场景：左栏可拖 + 页宽百分比 + 数值实时显示
-   用法：node tools/cdp-panel-shot.js [outPrefix] */
+   用法：node tools/shots/cdp-panel-shot.js [outPrefix] */
 import { mount } from '../../assets/js/views/library/index.js';
 import { state, applyAppearance } from '../../assets/js/views/library/state.js';
 import { storage } from '../../assets/js/lib/storage.js';

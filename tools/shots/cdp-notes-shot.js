@@ -1,18 +1,17 @@
-/* 目录视觉验证截图：一次拍三张，供人工确认
-   1) 目录整体（长标题截断 + 三角层级）
-   2) 折叠「第一部分」后的样子（验证「读子章节时父章节能收起」）
-   3) 字体切成等宽后的正文（验证字体切换真的生效）
-   用法：node tools/cdp-toc-shot.js [outPrefix] */
+/* 随手记截图：一次拍四张（便签墙 / 列表 / 表单 / 设置）
+   用法：node tools/shots/cdp-notes-shot.js [outPrefix] [theme]
+   theme 传 shentan 可拍深色主题下的效果。 */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const PREFIX = process.argv[2] || 'preview-toc';
+const PREFIX = process.argv[2] || 'preview-notes';
+const THEME = process.argv[3] || 'chenwu';
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const profile = path.join(__dirname, '..', `_cdp_shot_${process.pid}`);
-const URL = 'http://127.0.0.1:8761/tools/probes/_probe55shot.html';
+const profile = path.join(__dirname, '..', '..', `_cdp_notes_${process.pid}`);
+const URL = `http://127.0.0.1:8761/tools/probes/_probe58shot.html?theme=${THEME}`;
 
 const getJson = p => new Promise((ok, no) => {
   http.get({ host: '127.0.0.1', port: PORT, path: p }, res => {
@@ -23,7 +22,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 (async () => {
   const edge = spawn(EDGE, [
-    '--headless=new', '--disable-gpu', '--no-sandbox', '--window-size=1440,900',
+    '--headless=new', '--disable-gpu', '--no-sandbox', '--window-size=1600,1000',
     `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, URL
   ], { stdio: 'ignore' });
 
@@ -48,22 +47,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     });
     const evaluate = async expr => (await call('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }))?.result?.value;
 
-    /* 等探针把场景摆好 */
     for (let i = 0; i < 60; i++) {
       await sleep(1000);
       if (await evaluate('!!window.__shotReady')) break;
     }
 
     const shots = [
-      ['1-toc', '默认目录（长标题截断 + 层级三角）'],
-      ['2-collapsed', '读子章节时收起父章节'],
-      ['3-font', '字体切换为等宽']
+      ['1-wall', '便签墙（默认视图，置顶在前）'],
+      ['2-list', '列表视图'],
+      ['3-form', '写便签（自动保存）'],
+      ['4-settings', '设置：存储位置与导出']
     ];
     for (const [name, desc] of shots) {
       await evaluate(`window.__setScene && window.__setScene('${name}')`);
-      await sleep(900);
+      await sleep(1000);
       const s = await call('Page.captureScreenshot', { format: 'png' });
-      const p = path.join(__dirname, '..', `${PREFIX}-${name}.png`);
+      const p = path.join(__dirname, '..', '..', `${PREFIX}-${name}.png`);
       fs.writeFileSync(p, Buffer.from(s.data, 'base64'));
       console.log('SHOT:', p, '·', desc);
     }

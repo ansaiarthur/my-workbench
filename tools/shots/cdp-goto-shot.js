@@ -1,17 +1,17 @@
-/* 卡片管理截图：书内列表 → 批量选中 → 编辑表单
-   用法：node tools/cdp-cardlist-shot.js <outPrefix> [theme] */
+/* 陪读「看原文」截图：出题态（含按钮）→ 点击后高亮态
+   用法：node tools/shots/cdp-goto-shot.js <outPrefix> [theme] */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
-const outPrefix = process.argv[2] || 'preview-cardlist';
+const outPrefix = process.argv[2] || 'preview-goto';
 const theme = process.argv[3] || 'chenwu';
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const profile = path.join(__dirname, '..', `_cdp_${process.pid}`);
-const winSize = process.env.CDP_WINDOW || '1500,950';
-const url = `http://127.0.0.1:8761/tools/probes/_probe51c.html?_theme=${theme}`;
+const profile = path.join(__dirname, '..', '..', `_cdp_${process.pid}`);
+const winSize = process.env.CDP_WINDOW || '1500,900';
+const url = `http://127.0.0.1:8761/tools/probes/_probe46c.html?_theme=${theme}`;
 
 const getJson = p => new Promise((ok, no) => {
   http.get({ host: '127.0.0.1', port: PORT, path: p }, res => {
@@ -58,36 +58,26 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     };
 
     await call('Page.enable');
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 60; i++) {
       await sleep(1000);
       if (await evaluate('!!window.__probeDone')) break;
     }
-    await sleep(1500);
+    await sleep(1200);
 
     console.log('PHASE:', await evaluate('window.__phase'));
-    console.log('TEXT:', (await evaluate(`document.querySelector('#libBody')?.textContent?.replace(/\\s+/g,' ').slice(0,180) || ''`)));
-    console.log('SHOT_LIST:', await shot('1-list'));
+    console.log('CFIS:', JSON.stringify(await evaluate('window.__cfis')));
+    console.log('SHOT_Q:', await shot('1-question'));
 
-    /* 勾选前两张，看批量工具条 */
-    const checked = await evaluate(`(() => {
-      const boxes = Array.from(document.querySelectorAll('.card-check input[type=checkbox]'));
-      if (boxes.length < 2) return 'only ' + boxes.length;
-      boxes[0].click(); boxes[1].click();
-      return 'ok';
-    })()`);
-    console.log('CHECK:', checked);
-    await sleep(700);
-    console.log('SHOT_BULK:', await shot('2-bulk'));
-
-    /* 打开编辑表单 */
-    const opened = await evaluate(`(() => {
-      const b = Array.from(document.querySelectorAll('#libBody button')).find(x => /编辑/.test(x.textContent) || x.dataset.act === 'card-edit');
+    /* 点「看原文」 */
+    const clicked = await evaluate(`(() => {
+      const b = Array.from(document.querySelectorAll('#rightBody button')).find(x => /看原文/.test(x.textContent));
       if (b) { b.click(); return true; }
       return false;
     })()`);
-    console.log('EDIT:', opened);
-    await sleep(900);
-    console.log('SHOT_FORM:', await shot('3-form'));
+    console.log('CLICKED:', clicked);
+    await sleep(2500);
+    console.log('MARKS:', JSON.stringify(await evaluate('(window.__wbState || {}).companionMarks || null')));
+    console.log('SHOT_HL:', await shot('2-highlight'));
 
     ws.close();
   } catch (e) {

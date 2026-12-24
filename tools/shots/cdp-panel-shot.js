@@ -1,8 +1,8 @@
-﻿/* 目录视觉验证截图：一次拍三张，供人工确认
+/* 目录视觉验证截图：一次拍三张，供人工确认
    1) 目录整体（长标题截断 + 三角层级）
    2) 折叠「第一部分」后的样子（验证「读子章节时父章节能收起」）
    3) 字体切成等宽后的正文（验证字体切换真的生效）
-   用法：node tools/cdp-toc-shot.js [outPrefix] */
+   用法：node tools/shots/cdp-panel-shot.js [outPrefix] */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -11,7 +11,7 @@ const { spawn } = require('child_process');
 const PREFIX = process.argv[2] || 'preview-panel';
 const PORT = 9300 + Math.floor(Math.random() * 500);
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const profile = path.join(__dirname, '..', `_cdp_shot_${process.pid}`);
+const profile = path.join(__dirname, '..', '..', `_cdp_shot_${process.pid}`);
 const URL = 'http://127.0.0.1:8761/tools/probes/_probe57shot.html';
 
 const getJson = p => new Promise((ok, no) => {
@@ -62,7 +62,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await evaluate(`window.__setScene && window.__setScene('${name}')`);
       await sleep(900);
       const s = await call('Page.captureScreenshot', { format: 'png' });
-      const p = path.join(__dirname, '..', `${PREFIX}-${name}.png`);
+      const p = path.join(__dirname, '..', '..', `${PREFIX}-${name}.png`);
       fs.writeFileSync(p, Buffer.from(s.data, 'base64'));
       console.log('SHOT:', p, '·', desc);
     }

@@ -193,9 +193,9 @@ node tools/dataApi.test.mjs                    # 111 条：数据接口 CRUD / �
 > 历史 `preview-*.png` 已移到 `screenshots/`；新截图脚本按原有前缀输出到项目根后，请归档到 `screenshots/`（图片按既有规则不入库）。
 
 ```powershell
-node tools/cdp-notes4-shot.js "preview-notes4" "chenwu"       # 六态：墙 / 列表 / 标签筛选 / 拖拽中 / 回收弧 / 设置
-node tools/cdp-notes4-shot.js "preview-notes4-dark" "shentan" # 深色同上
-node tools/cdp-dragshot.js "preview-drag" "chenwu"             # 旧版两态（仍可用）
+node tools/shots/cdp-notes4-shot.js "preview-notes4" "chenwu"       # 六态：墙 / 列表 / 标签筛选 / 拖拽中 / 回收弧 / 设置
+node tools/shots/cdp-notes4-shot.js "preview-notes4-dark" "shentan" # 深色同上
+node tools/shots/cdp-dragshot.js "preview-drag" "chenwu"             # 旧版两态（仍可用）
 ```
 
 ### 2026-12-17 PC 端更新与分页修复验证
