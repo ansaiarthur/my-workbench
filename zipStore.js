@@ -301,11 +301,13 @@ function findEocd(buf) {
   throw new Error('不是有效的 ZIP 文件：找不到结束记录（EOCD）');
 }
 
-/* 解析 ZIP Buffer，返回 [{ name, data: Buffer, mtime: Date }]。
-   支持 method 0（store）和 method 8（deflate）；目录条目也会返回（name 以 / 结尾、data 为空），
-   这样 zipDirectory → unzipToDirectory 的往返能保留空目录。
+/* 只解析 ZIP 中央目录（不读文件数据、不解压）。返回每个条目的元信息：
+     { name, flags, method, dosTime, dosDate, expectedCrc, compressedSize, uncompressedSize, localOffset }
+   为什么单独拆出来：恢复/导入前要**先**校验条目数、累计解压大小、压缩比、重名/冲突等，
+   这些只需中央目录就能判断；如果等 readZip 解压完再看，压缩炸弹已经在内核里分配内存了。
+   readZip 与 inspectZip 共用本函数，保证「预检通过」与「真正解压」的判定标准一致。
    明确不支持：ZIP64、加密条目、分卷/多磁盘、method 0/8 以外的压缩方式（都会抛中文错误）。 */
-function readZip(buffer) {
+function parseCentralDirectory(buffer) {
   if (!Buffer.isBuffer(buffer)) {
     if (buffer instanceof Uint8Array) buffer = Buffer.from(buffer);
     else throw new Error('readZip 的参数必须是 Buffer');
@@ -333,7 +335,7 @@ function readZip(buffer) {
   }
 
   let ptr = cdOffset;
-  const result = [];
+  const entries = [];
 
   for (let index = 0; index < entryCount; index++) {
     if (ptr + 46 > buf.length) {
@@ -393,6 +395,43 @@ function readZip(buffer) {
     if (dataStart + compressedSize > buf.length) {
       throw new Error(`ZIP 条目「${name}」的数据被截断`);
     }
+
+    entries.push({ name, flags, method, dosTime, dosDate, expectedCrc, compressedSize, uncompressedSize, localOffset, dataStart });
+    ptr += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return { eocd, entries };
+}
+
+/* 只读中央目录的安全预检视图：不解压、不分配条目数据。
+   返回 { entryCount, totalCompressed, totalUncompressed, entries:[元信息] }。
+   恢复/导入前的条目数、单文件/累计大小、压缩比限制都基于这里的数值判断。 */
+function inspectZip(buffer) {
+  const { entries } = parseCentralDirectory(buffer);
+  let totalCompressed = 0;
+  let totalUncompressed = 0;
+  for (const e of entries) {
+    totalCompressed += e.compressedSize;
+    totalUncompressed += e.uncompressedSize;
+  }
+  return { entryCount: entries.length, totalCompressed, totalUncompressed, entries };
+}
+
+/* 解析 ZIP Buffer，返回 [{ name, data: Buffer, mtime: Date }]。
+    支持 method 0（store）和 method 8（deflate）；目录条目也会返回（name 以 / 结尾、data 为空），
+    这样 zipDirectory → unzipToDirectory 的往返能保留空目录。
+    会校验本地头、解压后大小与 CRC32。 */
+function readZip(buffer) {
+  if (!Buffer.isBuffer(buffer)) {
+    if (buffer instanceof Uint8Array) buffer = Buffer.from(buffer);
+    else throw new Error('readZip 的参数必须是 Buffer');
+  }
+  const buf = buffer;
+  const { entries: meta } = parseCentralDirectory(buf);
+  const result = [];
+
+  for (const m of meta) {
+    const { name, method, dosTime, dosDate, expectedCrc, compressedSize, uncompressedSize, dataStart } = m;
     const compressed = buf.subarray(dataStart, dataStart + compressedSize);
 
     let data;
@@ -420,7 +459,6 @@ function readZip(buffer) {
     }
 
     result.push({ name, data, mtime: fromDosDateTime(dosTime, dosDate) });
-    ptr += 46 + nameLen + extraLen + commentLen;
   }
 
   return result;
@@ -666,4 +704,4 @@ async function unzipToDirectory(buffer, destDir) {
   return written;
 }
 
-module.exports = { createZip, readZip, zipDirectory, unzipToDirectory };
+module.exports = { createZip, readZip, inspectZip, zipDirectory, unzipToDirectory };

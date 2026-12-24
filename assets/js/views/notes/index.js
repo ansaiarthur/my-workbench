@@ -14,6 +14,7 @@ import { noteStore } from '../../lib/noteStore.js';
 import { notesSettings } from './settings.js';
 import notesManifest from './manifest.js';
 import { backupFileName } from '../../lib/moduleBackup.js';
+import { notesBackup } from './backup.js';
 import { effectiveColumns, columnBreaks } from './columns.js';
 import { renderNoteMarkdown, stripMarkdown } from './markdown.js';
 
@@ -1270,10 +1271,16 @@ async function openSettings() {
     if (act === 'notes-export-json' || act === 'notes-export-md') {
       const fmt = act === 'notes-export-json' ? 'json' : 'md';
       try {
-        const r = await noteStore.exportAll(fmt);
-        /* 文件名统一规则：模块名-v模块版本-YYYYMMDD-HHmm（P0-3） */
-        download(backupFileName(notesManifest, fmt === 'json' ? 'json' : 'md'), r.content, r.mime);
-        toast(`已导出 ${info.count} 条便签`, 'ok');
+        if (fmt === 'json') {
+          /* 阶段 2：统一信封 + 带 mw.module.notes 设置（文件名 随手记-v版本-时间.json） */
+          const r = await notesBackup.export();
+          toast(`已导出 ${r.notes} 条便签（含设置）`, 'ok');
+        } else {
+          const r = await noteStore.exportAll('md');
+          /* 文件名统一规则：模块名-v模块版本-YYYYMMDD-HHmm（P0-3） */
+          download(backupFileName(notesManifest, 'md'), r.content, r.mime);
+          toast(`已导出 ${info.count} 条便签`, 'ok');
+        }
       } catch (err) { toast('导出失败：' + (err && err.message ? err.message : err), 'warn'); }
     } else if (act === 'notes-import') {
       const inp = document.createElement('input');
@@ -1281,11 +1288,17 @@ async function openSettings() {
       inp.onchange = async () => {
         if (!inp.files[0]) return;
         try {
-          const text = await inp.files[0].text();
-          const n = await noteStore.importJSON(text);
+          /* 新格式（含设置）与旧格式（__app=my-workbench-notes）都认 */
+          const r = await notesBackup.import(inp.files[0]);
           closeModal();
-          await loadNotes();
-          toast(`已导入 ${n} 条便签`, 'ok');
+          if (r.settings) {
+            /* 设置已恢复（列数/视图）→ 刷新页面让随手记按新设置重新渲染 */
+            toast(`已导入 ${r.notes} 条便签，设置已恢复`, 'ok');
+            setTimeout(() => location.reload(), 600);
+          } else {
+            await loadNotes();
+            toast(`已导入 ${r.notes} 条便签`, 'ok');
+          }
         } catch (err) { toast('导入失败：' + (err && err.message ? err.message : err), 'warn'); }
       };
       inp.click();

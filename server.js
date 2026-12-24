@@ -9,7 +9,8 @@ const path = require('path');
 const crypto = require('crypto');
 const dataStore = require('./dataStore.js');
 const dataApi = require('./dataApi.js');
-const { acquireDataDirLock } = require('./dataDirLock.js');
+const { acquireDataDirLock, lockPathFor } = require('./dataDirLock.js');
+const { recoverInterruptedRestore } = require('./restoreEngine.js');
 
 const ROOT = __dirname;
 /* 以下四项由 startServer() 赋值，不再在模块顶层直接定死：
@@ -448,10 +449,32 @@ function createRequestHandler() {
       try {
         /* 等数据目录就绪再进数据接口，见 dataReady 的说明 */
         await dataReady;
-        const handled = await dataApi.handle(req, res, u, {
-          dataDir: DATA_DIR, send, readBody, query: url.searchParams
-        });
-        if (handled) return;
+        /* 恢复期间读写闸门（阶段 2）：/api/data/restore 自己不进闸门（它独占执行）；
+           其它数据请求在闸门关闭时直接 503，不排队——排队到恢复后执行的旧请求可能覆盖恢复结果。
+           计数覆盖整个响应周期：流式响应（二进制下载）要等 finish/close 才释放。 */
+        const isRestore = u === '/api/data/restore';
+        let gateRelease = null;
+        if (!isRestore) {
+          gateRelease = dataApi.gate.tryEnter();
+          if (!gateRelease) {
+            return send(res, 503, { error: '数据恢复进行中，读写已暂时锁定，请稍后重试', code: 'RESTORE_IN_PROGRESS' });
+          }
+        }
+        try {
+          const handled = await dataApi.handle(req, res, u, {
+            dataDir: DATA_DIR, send, readBody, query: url.searchParams
+          });
+          if (handled) return;
+        } finally {
+          if (gateRelease) {
+            if (res.writableEnded) gateRelease();
+            else {
+              const done = () => gateRelease();
+              res.once('finish', done);
+              res.once('close', done);
+            }
+          }
+        }
       } catch (e) {
         /* 流式响应可能已经写出头部：这时只能断开，不能再写 JSON 错误体 */
         if (res.headersSent) { try { res.end(); } catch {} return; }
@@ -507,7 +530,16 @@ function startServer({ port, dataDir } = {}) {
   /* 数据目录与 manifest 在启动时建好，不等第一个数据请求。
      失败只记日志、不阻止服务启动：静态页与 AI 转发仍可用，只有数据功能不可用；
      反过来「数据目录建不出来就整个打不开」会让排查变得困难。 */
-  dataReady = dataStore.ensureDataDir(DATA_DIR)
+  /* 崩溃恢复（阶段 2）：上次恢复若在切换中途中断，先在这里回滚/清理，再初始化数据目录。
+     必须在 ensureDataDir 之前：若 dataDir 正缺失（rename 后崩溃），不能让 ensureDataDir 先建空目录。 */
+  dataReady = recoverInterruptedRestore(DATA_DIR)
+    .then(rec => {
+      if (rec && rec.recovered) console.log(`检测到未完成的恢复操作，已处理：${rec.action}`);
+      /* 启动恢复若用旧目录替换了 dataDir（回滚），旧目录里没有当前进程的锁文件（它在崩溃现场的新目录里，
+         刚被删掉）。锁是单写者保证，丢了必须立刻补上；正常情况锁已存在，不重复获取。 */
+      if (!fs.existsSync(lockPathFor(DATA_DIR))) dataDirLock = acquireDataDirLock(DATA_DIR);
+      return dataStore.ensureDataDir(DATA_DIR);
+    })
     .then(m => { console.log(`数据目录：${DATA_DIR}（dataVersion ${m.dataVersion}）`); return m; })
     .catch(e => { console.error(`数据目录初始化失败：${DATA_DIR}\n  ${e.message}`); return null; });
   server = http.createServer(createRequestHandler());

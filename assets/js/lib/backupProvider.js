@@ -11,6 +11,7 @@ import { storage } from './storage.js';
 import { librarySettings } from '../views/library/settings.js';
 import libraryManifest from '../views/library/manifest.js';
 import { exportBackup, readBackupFile, readZip } from './moduleBackup.js';
+import { redactSecretsWithReport } from './secrets.js';
 
 /* 图书馆 DB 当前版本：v2（10 个 store）。
    这是「数据 schema 版本」，不是功能版本；manifest.version 才是功能版本。 */
@@ -37,7 +38,7 @@ function objToBlob(o) {
 
 export const backupProvider = {
   /* 组装备份数据（不含下载动作，方便探针直接验证内容） */
-  async buildPayload() {
+  async buildPayload({ includeSecrets = false } = {}) {
     const data = await storage.exportAll();
     for (const b of (data.tables.books || [])) {
       b.file = await blobToObj(b.file);
@@ -46,19 +47,24 @@ export const backupProvider = {
     /* 向量不进备份：可由原文重建，带上会让备份体积膨胀 */
     for (const c of (data.tables.chunks || [])) delete c.vector;
     /* 用 get() 而不是 raw()：raw 只返回用户改过的字段，新装环境是空对象；
-       备份应当带上完整设置（含默认值），恢复后行为才一致。 */
-    return { tables: data.tables, settings: librarySettings.get() };
+       备份应当带上完整设置（含默认值），恢复后行为才一致。
+       阶段 2 · 任务 2.4：默认脱敏——chat.apiKey、webSearch.tavilyKey 清空为 ''；
+       只有显式 includeSecrets:true（界面勾选「包含 API Key」）才保留明文。 */
+    const settings = librarySettings.get();
+    if (includeSecrets) return { tables: data.tables, settings };
+    const { value } = redactSecretsWithReport(settings);
+    return { tables: data.tables, settings: value };
   },
 
-  async export() {
-    const payload = await this.buildPayload();
+  async export({ includeSecrets = false } = {}) {
+    const payload = await this.buildPayload({ includeSecrets });
     const r = await exportBackup({
       manifest: libraryManifest,
       schemaVersion: LIBRARY_SCHEMA_VERSION,
       payload,
       ext: 'zip'
     });
-    return { books: (payload.tables.books || []).length, bytes: r.bytes, fileName: r.fileName };
+    return { books: (payload.tables.books || []).length, bytes: r.bytes, fileName: r.fileName, includeSecrets: !!includeSecrets };
   },
 
   async import(file) {

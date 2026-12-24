@@ -7,9 +7,10 @@
 
 | 命令 | 做什么 | 何时跑 |
 |---|---|---|
-| `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / tools 六个套件） | 每次提交前 |
-| `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口/并发/备份恢复） | 改 `dataStore.js`、`dataApi.js`、`server.js`、备份恢复后 |
+| `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / backup / tools 七个套件） | 每次提交前 |
+| `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口）+ 并发写队列 + 单写者锁 + 恢复事务 | 改 `dataStore.js`、`dataApi.js`、`server.js`、`dataWriteQueue.js`、`dataDirLock.js`、`restoreEngine.js`、备份恢复后 |
 | `npm run test:zip` | `zipStore.js` 读写与安全边界 | 改 `zipStore.js`、备份导入导出后 |
+| `npm run test:backup` | 模块备份脱敏（apiKey/tavilyKey）+ 随手记设置随备份导出/导入 | 改 `backupProvider.js`、`views/notes/backup.js`、`secrets.js` 后 |
 | `npm run test:library` | 图书馆纯函数：复习调度 `scheduler`、章节引导 `chapterEnd`、复习统计 `reviewStats`、LRU 缓存 | 改 `assets/js/views/library/study/*` 或 `lib/lruCache.js` 后 |
 | `npm run lint` | 全量 `node --check` 语法检查（220 个 JS/MJS） | 每次提交前 |
 | `npm run test:contracts` | 模块契约：manifest 字段、`data.summary()` 形状、`backup.export()` 信封 | 改 manifest / `data.js` / 备份后 |

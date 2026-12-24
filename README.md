@@ -110,10 +110,11 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，12 个文件 / 617 断言）
-npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁
+npm test                 # 全量单测（零依赖 runner，14 个文件 / 795 断言）
+npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
+npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
 npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
 npm run lint             # 全量 node --check 语法检查
 npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
@@ -181,14 +182,19 @@ export const data = {
 
 | 模块 | 入口 | 格式 |
 |---|---|---|
-| 图书馆 | 设置 → 备份与恢复 | `.zip`（书籍文件/标注/书签/会话/技能/统计/设置） |
-| 随手记 | 设置 → 导出 | `.json`（完整数据）/ `.md`（人读） |
+| 图书馆 | 设置 → 备份与恢复 | `.zip`（书籍文件/标注/书签/会话/技能/统计/设置）；默认不含 API Key |
+| 随手记 | 设置 → 导出 | `.json`（统一信封：完整数据 + `mw.module.notes` 设置）/ `.md`（人读） |
 | 任务管理 | 设置 → 备份与恢复 | `.zip`（任务 + 模块设置） |
 
 文件名统一为 **`模块名-v模块版本-YYYYMMDD-HHmm.扩展名`**，例如
 `图书馆-v1.0.0-20261207-1721.zip`。备份外壳带 `module / moduleVersion / schemaVersion`，
 导入时校验模块归属——随手记的备份导不进图书馆，反之亦然。
 `schemaVersion` 是**数据格式版本**，与 `moduleVersion`（功能版本）分开，各自独立演进。
+
+**备份脱敏（阶段 2 · 任务 2.4）**：图书馆设置里的 `chat.apiKey`、`webSearch.tavilyKey`
+默认不写入备份（导出时清空为 `''`，保留字段形状）；只有勾选「备份中包含 API Key」才会保留。
+整库备份 `POST /api/data/backup` 同理：默认脱敏，body 传 `{ includeSecrets: true }` 才带密钥；
+响应里的 `redacted` 列出被清空的字段。随手记旧格式（`__app='my-workbench-notes'`）仍可导入。
 
 ### 五个抽象层
 
@@ -200,7 +206,7 @@ export const data = {
 | fileSource | `lib/fileSource.js` | `arrayBuffer/blob/hash/objectURL/revoke` |
 | llmClient | `lib/llmClient.js` | `chat({messages,onDelta,signal})`、`test()`、`linkLabel()`、`isConfigured('chat')`；`LLMError` + `friendlyError()` |
 | fontProvider | `lib/fontProvider.js` | `list/css/add/restore` |
-| backupProvider | `lib/backupProvider.js` | `export()/import(file)`（零依赖手写 ZIP，store 模式） |
+| backupProvider | `lib/backupProvider.js` | `export({includeSecrets})/import(file)`（零依赖手写 ZIP，store 模式） |
 
 ### 数据存储
 
@@ -226,6 +232,17 @@ export const data = {
     `node server.js`，或桌面壳开发模式与浏览器服务同时开）会启动失败并提示占用者 PID。
     上次崩溃留下的陈旧锁（PID 已退出）会自动接管；确认无实例运行时也可手工删除锁文件。
   - `data/.server.lock` 是运行期文件，不进备份 zip、不进恢复前快照、恢复时跳过。
+- **备份 / 恢复事务（阶段 2）**：
+  - `POST /api/data/backup`：打包 `data/`（跳过 `tmp/`、`backups/`、`.server.lock`），默认脱敏设置里的密钥；
+    body 可选 `{ includeSecrets: true }`。备份保留最近 10 份。
+  - `POST /api/data/restore`（`{file}` 或直接上传 zip）：**保留覆盖式语义**（备份中有的文件覆盖、没有的保留、新增写入），
+    流程为「只读校验 → staging 副本（含恢复前快照）→ 备份覆盖进 staging → 校验最终数据 → 同卷目录 rename 切换 → 校验 → 清理」。
+    校验失败当前数据一个字节都不改；切换/校验失败自动回滚；崩溃留下 journal（`<dataDir 父目录>/.mw-restore-journal-<scope>.json`），
+    下次启动 `recoverInterruptedRestore` 自动回滚或清理。恢复期间 `dataGate` 关闭：其它 `/api/data/*` 请求一律 503，
+    已在处理的请求先完成（等队列清空），恢复结束才放行。
+  - 校验包含：ZIP 结构/ZIP64/加密/压缩方式、条目数（≤10000）、单文件（≤512MB）/累计解压（≤1GB）/压缩比（≤200×）、
+    路径穿越/绝对路径/盘符/ADS/保留名、重复路径、目录文件冲突、路径白名单、CRC32、JSON 语法、manifest `dataVersion`、集合/设置结构。
+  - 恢复前快照：`data/backups/pre-restore-<时间>-<id>/`（回滚时也尽量保留）。
 - **设置**：`localStorage` 仍是**同步读写缓存**（`mw.shell` / `mw.module.*`），改动防抖 200ms 写透到
   `data/settings/*.json`；本地为空时从服务端回填。首屏主题由服务端注入 `<html data-theme>` 保证不闪。
   详见 `lib/settingsSync.js`。

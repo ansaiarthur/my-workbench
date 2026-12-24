@@ -23,6 +23,7 @@ const path = require('path');
 const dataStore = require('./dataStore.js');
 const { createWriteQueue } = require('./dataWriteQueue.js');
 const { SERVER_LOCK_NAME } = require('./dataDirLock.js');
+const { createDataGate } = require('./dataGate.js');
 
 /* ---------- 数据布局（与 docs/DATA-MIGRATION.md 3.2 一致） ---------- */
 
@@ -53,6 +54,11 @@ const MAX_BATCH_OPS = 5000;
    ⚠ 不要在队列任务里再次 enqueue 同一个 key（会死锁）；dataWriteQueue 会用
    AsyncLocalStorage 检测并直接 reject 报错。 */
 const writeQueue = createWriteQueue();
+/* 恢复期间的读写闸门（阶段 2）：恢复请求独占执行；期间其它 /api/data/* 请求一律 503。
+   server.js 在进入数据接口前用 dataApi.gate.tryEnter() 计数，流式响应在 finish/close 时释放。 */
+const dataGate = createDataGate();
+/* 仅供测试注入故障钩子（生产为空对象）；见 restoreEngine.js 文件头说明。 */
+const _restoreHooks = {};
 const MANIFEST_QUEUE_KEY = 'file:manifest.json';
 function collectionQueueKey(module, collection) {
   return `collection:${module}/${collection}`;
@@ -705,13 +711,44 @@ function stamp() {
 async function handleBackup(req, res, ctx) {
   if (req.method !== 'POST') throw new HttpError(405, '备份只支持 POST');
   const zipStore = require('./zipStore.js');
-  /* .server.lock 是运行期单写者锁，不属于用户数据，不进备份（恢复时也会跳过同名条目） */
-  const buf = await zipStore.zipDirectory(ctx.dataDir, { skipRootNames: [SERVER_LOCK_NAME] });
+  const { redactSecretsWithReport } = require('./dataSecrets.js');
+  /* 可选 body：{ includeSecrets?: boolean }（默认 false = 剔除 apiKey 等敏感字段） */
+  let body = {};
+  try { body = await ctx.readBody(req); } catch (e) { throw new HttpError(400, e.message || '请求体不是合法 JSON'); }
+  const includeSecrets = !!(body && body.includeSecrets === true);
+
+  /* 跳过运行期文件与历史备份：
+       · .server.lock 是单写者锁，不属于用户数据；
+       · backups/ 里的历史 zip 不进新备份——旧实现没排除它，每次备份都会把之前的备份再打进去
+         （体积滚雪球），恢复时又会被跳过，毫无意义。 */
+  let buf = await zipStore.zipDirectory(ctx.dataDir, { skipRootNames: [SERVER_LOCK_NAME, 'backups'] });
+
+  /* 默认脱敏：settings/*.json 里的 apiKey / tavilyKey 等清空为 ''（保留字段形状）。
+     只有显式 includeSecrets:true 才保留明文。 */
+  const redacted = [];
+  if (!includeSecrets) {
+    const entries = zipStore.readZip(buf);
+    let changed = false;
+    for (const e of entries) {
+      if (!/^settings\/[a-z0-9_-]+\.json$/i.test(e.name)) continue;
+      let obj;
+      try { obj = JSON.parse(e.data.toString('utf8').replace(/^\uFEFF/, '')); } catch { continue; }
+      const r = redactSecretsWithReport(obj);
+      if (r.redacted.length) {
+        e.data = Buffer.from(JSON.stringify(r.value, null, 2), 'utf8');
+        const scope = e.name.slice('settings/'.length, -'.json'.length);
+        for (const k of r.redacted) redacted.push(`${scope}.${k}`);
+        changed = true;
+      }
+    }
+    if (changed) buf = zipStore.createZip(entries);
+  }
+
   const name = `backup-${stamp()}.zip`;
   const rel = `backups/${name}`;
   await dataStore.atomicWrite(ctx.dataDir, rel, buf);
   await pruneBackups(ctx.dataDir);
-  return ctx.send(res, 200, { ok: true, file: rel, size: buf.length });
+  return ctx.send(res, 200, { ok: true, file: rel, size: buf.length, includeSecrets, redacted });
 }
 
 /* 只保留最近 KEEP_BACKUPS 份 backup-*.zip。pre-restore-* 目录不参与淘汰：
@@ -729,7 +766,7 @@ async function pruneBackups(dataDir) {
 
 async function handleRestore(req, res, ctx) {
   if (req.method !== 'POST') throw new HttpError(405, '恢复只支持 POST');
-  const zipStore = require('./zipStore.js');
+  const restoreEngine = require('./restoreEngine.js');
   const ct = String(req.headers['content-type'] || '');
   let buf;
   if (/application\/zip|application\/octet-stream/i.test(ct)) {
@@ -743,39 +780,24 @@ async function handleRestore(req, res, ctx) {
     buf = await fsp.readFile(dataStore.inDataRoot(ctx.dataDir, file));
   }
 
-  const entries = zipStore.readZip(buf);
-  if (!entries.length) throw new HttpError(400, 'zip 里没有任何文件');
-
-  /* 恢复前先整份复制当前数据（不含 tmp 与 backups 本身，否则越复制越大） */
-  const snapshot = `backups/pre-restore-${stamp()}`;
-  await copyDataForSnapshot(ctx.dataDir, snapshot);
-
-  /* 逐条写：每条都过 inDataRoot，zip 里的 ../ 逃逸在 dataStore 里就被挡掉。
-     拒绝 tmp/ 与 backups/ 下的条目——备份包里不该有它们，出现就说明包不对劲。 */
-  let written = 0;
-  for (const e of entries) {
-    const name = String(e.name || '').replace(/\\/g, '/');
-    if (!name || name.endsWith('/')) continue;
-    if (/^\/|^[a-zA-Z]:/.test(name)) throw new HttpError(400, `zip 内含绝对路径，拒绝恢复：${name}`);
-    if (name.split('/').some(s => s === '..' || s === '.')) throw new HttpError(400, `zip 内含越界路径，拒绝恢复：${name}`);
-    if (/^(tmp|backups)\//.test(name)) continue;
-    /* 单写者锁是运行期文件：旧备份/外部包即使带了也不能覆盖当前实例的锁 */
-    if (name === SERVER_LOCK_NAME) continue;
-    await dataStore.atomicWrite(ctx.dataDir, name, e.data);
-    written++;
+  /* 事务化恢复（阶段 2）：
+       1) 关闸（runExclusive）→ 新到的数据请求一律 503；等已在处理的请求结束；
+       2) 等写队列清空（已在排队的集合写入完成）；
+       3) restoreEngine.performRestore：只读校验 → staging → 快照 → 覆盖 → 校验 → 切换 → 清理；
+          任何失败自动回滚（或留下 journal 让下次启动恢复）。
+     校验失败时当前数据一个字节都不会改。 */
+  let result;
+  try {
+    result = await dataGate.runExclusive(async () => {
+      await writeQueue.waitForIdle();
+      return await restoreEngine.performRestore({ dataDir: ctx.dataDir, zipBuffer: buf, hooks: _restoreHooks });
+    });
+  } catch (e) {
+    if (e && e.code === 'GATE_BUSY') throw new HttpError(409, e.message);
+    if (e && e.isRestoreError) throw new HttpError(e.status || 500, e.message);
+    throw e;
   }
-  return ctx.send(res, 200, { ok: true, files: written, snapshot });
-}
-
-/* 复制 data/ 到备份目录下的快照子目录。用 fs.cp（Node 16.7+），递归复制并跳过 tmp/backups。 */
-async function copyDataForSnapshot(dataDir, relDest) {
-  const dest = dataStore.inDataRoot(dataDir, relDest);
-  await fsp.mkdir(dest, { recursive: true });
-  const entries = await fsp.readdir(dataDir, { withFileTypes: true });
-  for (const ent of entries) {
-    if (ent.name === 'tmp' || ent.name === 'backups' || ent.name === SERVER_LOCK_NAME) continue;
-    await fsp.cp(path.join(dataDir, ent.name), path.join(dest, ent.name), { recursive: true, force: true });
-  }
+  return ctx.send(res, 200, result);
 }
 
 /* ---------- 入口 ---------- */
@@ -839,4 +861,6 @@ async function handle(req, res, pathname, ctx) {
   return false;
 }
 
-module.exports = { handle, HttpError, COLLECTIONS, SETTINGS_SCOPES };
+/* gate：server.js 在进入数据接口前做读写闸门计数（恢复期间 503）。
+   _restoreHooks：仅测试用的恢复故障注入点（生产为空对象）。 */
+module.exports = { handle, HttpError, COLLECTIONS, SETTINGS_SCOPES, gate: dataGate, _restoreHooks };

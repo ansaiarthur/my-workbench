@@ -729,7 +729,10 @@ export function mountSettings(root) {
               <button class="btn primary sm" data-act="bk-export">导出图书馆备份</button>
               <button class="btn sm" data-act="bk-import">从备份恢复</button>
             </div>
-            <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip</div>
+            <label class="hint mt12" style="display:flex;gap:6px;align-items:center;cursor:pointer">
+              <input type="checkbox" id="bkIncludeSecrets"> 备份中包含 API Key（默认不包含）
+            </label>
+            <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip。默认导出会清空对话模型 API Key 与 Tavily Key；勾选后才写入备份文件（请勿把含密钥的备份分享给他人）。用不含密钥的备份恢复后，需要重新填写 API Key。</div>
           </div>
         </section>
       </div>
@@ -759,8 +762,9 @@ export function mountSettings(root) {
       const msg = $('#bkMsg');
       msg.innerHTML = '<span class="spin"></span> 正在打包…';
       try {
-        const r = await backupProvider.export();
-        msg.textContent = `已导出 ${r.books} 本书 · ${r.fileName}`;
+        const includeSecrets = !!document.getElementById('bkIncludeSecrets')?.checked;
+        const r = await backupProvider.export({ includeSecrets });
+        msg.textContent = `已导出 ${r.books} 本书 · ${r.fileName}${includeSecrets ? '（含 API Key）' : '（不含 API Key）'}`;
         toast('图书馆备份已下载', 'ok');
       } catch (err) { msg.textContent = '导出失败：' + (err && err.message ? err.message : err); }
     }
