@@ -9,6 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const dataStore = require('./dataStore.js');
 const dataApi = require('./dataApi.js');
+const { acquireDataDirLock } = require('./dataDirLock.js');
 
 const ROOT = __dirname;
 /* 以下四项由 startServer() 赋值，不再在模块顶层直接定死：
@@ -26,6 +27,17 @@ let server = null;
    不做这个栅栏，紧接着发来的 /api/data/* 请求可能在 manifest.json 还没落盘时到达，
    GET manifest 会返回 404/缺字段——测试里真的踩到过（偶发）。 */
 let dataReady = null;
+/* 数据目录单写者锁（阶段 1）：同一 dataDir 只允许一个 server 实例。
+   进程内队列 dataWriteQueue 只防同进程并发；跨进程（两个 node server.js、或浏览器服务 + 桌面壳
+   开发模式）同时写同一 dataDir 由这把锁拦住——第二个实例启动即失败，不会静默并行写。 */
+let dataDirLock = null;
+let exitHookInstalled = false;
+function releaseDataDirLock() {
+  if (dataDirLock) {
+    try { dataDirLock.release(); } catch { /* 释放失败不抛 */ }
+    dataDirLock = null;
+  }
+}
 const MAX_BODY = 8 * 1024 * 1024;
 
 const MIME = {
@@ -484,6 +496,14 @@ function startServer({ port, dataDir } = {}) {
   /* dataDir 优先级：显式参数 > 环境变量 > 项目内 data/（开发期默认）。
      桌面打包后代码目录在 asar 内只读，必须由壳传入 userData 下的可写目录。 */
   DATA_DIR = path.resolve(dataDir || process.env.MW_DATA_DIR || path.join(ROOT, 'data'));
+  /* 先拿单写者锁，再建 server / 监听端口：拿不到锁说明另一个实例正在写这个数据目录，
+     直接抛错（Electron 会弹「桌面版启动失败」并退出；CLI 会打印中文错误并退出）。 */
+  releaseDataDirLock();
+  dataDirLock = acquireDataDirLock(DATA_DIR);
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once('exit', releaseDataDirLock);
+  }
   /* 数据目录与 manifest 在启动时建好，不等第一个数据请求。
      失败只记日志、不阻止服务启动：静态页与 AI 转发仍可用，只有数据功能不可用；
      反过来「数据目录建不出来就整个打不开」会让排查变得困难。 */
@@ -491,6 +511,16 @@ function startServer({ port, dataDir } = {}) {
     .then(m => { console.log(`数据目录：${DATA_DIR}（dataVersion ${m.dataVersion}）`); return m; })
     .catch(e => { console.error(`数据目录初始化失败：${DATA_DIR}\n  ${e.message}`); return null; });
   server = http.createServer(createRequestHandler());
+  /* 数据目录初始化完成的 Promise（ensureDataDir 是异步的；测试 / 壳可 await 它）。
+     HTTP 数据接口内部已有 dataReady 栅栏，不依赖调用方 await。 */
+  server.dataReady = dataReady;
+  /* 关闭后释放单写者锁并把实例引用清空：同一进程随后可再次 startServer（测试 / 重启用），
+     再次启动会重新获取锁；close 事件只对应这一次创建的实例。 */
+  const thisServer = server;
+  server.on('close', () => {
+    if (server === thisServer) server = null;
+    releaseDataDirLock();
+  });
   server.listen(PORT, '127.0.0.1', () => {
     /* 打真实绑定端口而不是入参：传 0 时两者不同，日志必须能告诉用户该开哪个地址 */
     const actual = boundPort();

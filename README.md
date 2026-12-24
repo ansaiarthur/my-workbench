@@ -93,7 +93,12 @@ my-workbench/
 ├── tools/
 │   ├── mock-llm.js          本地 mock 模型服务（测试连接 / SSE 流式 / 请求日志）
 │   ├── cdp-run.js           用 CDP 在真实时间下跑探针页
-│   ├── cdp-*-shot.js        各模块截图脚本（sb / review / folder / companion / goto / settings / shelf / cardlist / toc / width / panel / notes）
+│   ├── cdp-ui-matrix.js     30 屏 UI 截图矩阵 + 溢出/JS 错误回归
+│   ├── shots/cdp-*-shot.js  各模块截图脚本（sb / review / folder / companion / goto / settings / shelf / cardlist / toc / width / panel / notes）
+│   ├── run-tests.mjs        统一测试入口（npm test）
+│   ├── check-syntax.mjs     全量语法检查（npm run lint）
+│   ├── check-module-contracts.mjs  模块契约校验（npm run test:contracts）
+│   ├── check-build.mjs      构建前静态完整性检查（npm run build:check）
 │   ├── _gen-typeset-book.mjs 重建排版测试书
 │   └── probes/              开发期验证探针（_probe*.html/js，见 SELF-TEST.md）
 ├── assets/_long-book.epub   长章测试书（40 段单章）
@@ -101,6 +106,22 @@ my-workbench/
 ├── assets/_big-book.epub    2000 章性能测试书（1.77MB）
 └── assets/_typeset-book.epub 排版测试书（仿 calibre：class 缩进 + em 字号链 + 三级嵌套目录）
 ```
+
+### 测试与检查（阶段 0 起）
+
+```bash
+npm test                 # 全量单测（零依赖 runner，12 个文件 / 617 断言）
+npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁
+npm run test:zip         # ZIP 读写与安全边界
+npm run test:library     # 图书馆纯函数（study/* + LRU）
+npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
+npm run lint             # 全量 node --check 语法检查
+npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
+npm run check            # 以上全部串联（提交前 / CI 用）
+```
+
+CI：`.github/workflows/ci.yml`（push / PR 自动跑）。浏览器探针（`tools/probes/`）仍需
+`node server.js` + Edge 手动跑，见 `tools/README.md`。
 
 ## 架构约定
 
@@ -196,6 +217,15 @@ export const data = {
   - `backups/`：`POST /api/data/backup` 生成的 zip（保留最近 10 份）；`tmp/`：原子写入中转目录
 - **接口**：`/api/data/*`，全部需要本机令牌（`x-wb-token` 请求头；GET/HEAD 也接受 `?t=`，
   因为 `<img src>` 带不了自定义头）。实现在 `dataApi.js`，路径校验与原子写入在 `dataStore.js`。
+- **并发写入（阶段 1）**：
+  - 同一集合的 PUT / DELETE / 批量（`POST /api/data/:module/:collection/batch`，body `{ops:[{op:'put'|'patch'|'delete',…}]}`）/ 迁移导入，
+    整段「读 → 改 → 写」都走 `dataWriteQueue.js` 的**按集合串行队列**；不同集合互不等待，可并行。
+    批量接口一次读、一次原子写（N 条修改只写 1 次文件），任一条失败整批不落盘。
+  - 队列只保证**当前 Node 进程内**串行。跨进程由 `dataDirLock.js` 的单写者锁保证：启动时在
+    `data/.server.lock` 写入 PID，**同一 `data/` 只允许一个 server 实例**；第二个实例（另一个
+    `node server.js`，或桌面壳开发模式与浏览器服务同时开）会启动失败并提示占用者 PID。
+    上次崩溃留下的陈旧锁（PID 已退出）会自动接管；确认无实例运行时也可手工删除锁文件。
+  - `data/.server.lock` 是运行期文件，不进备份 zip、不进恢复前快照、恢复时跳过。
 - **设置**：`localStorage` 仍是**同步读写缓存**（`mw.shell` / `mw.module.*`），改动防抖 200ms 写透到
   `data/settings/*.json`；本地为空时从服务端回填。首屏主题由服务端注入 `<html data-theme>` 保证不闪。
   详见 `lib/settingsSync.js`。

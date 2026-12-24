@@ -21,6 +21,8 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const dataStore = require('./dataStore.js');
+const { createWriteQueue } = require('./dataWriteQueue.js');
+const { SERVER_LOCK_NAME } = require('./dataDirLock.js');
 
 /* ---------- 数据布局（与 docs/DATA-MIGRATION.md 3.2 一致） ---------- */
 
@@ -37,6 +39,27 @@ const COLLECTIONS = {
 
 /* 备份保留份数（性能契约 C4：自动备份保留最近 10 份） */
 const KEEP_BACKUPS = 10;
+
+/* 单次批量写入的 ops 上限（与迁移导入单批 5000 条对齐） */
+const MAX_BATCH_OPS = 5000;
+
+/* ---------- 写入串行化（阶段 1） ----------
+   dataWriteQueue 是**进程内**按 key 串行化的 Promise 队列：
+     · 同一个集合的 PUT / DELETE / 批量 / 迁移导入 → 同一个 key（collection:<module>/<collection>），
+       它们的「读 → 改 → 写」整段按到达顺序执行，互不覆盖；
+     · 不同集合 / manifest 等不同 key 之间互不等待，可以并行；
+     · 队列只保证当前 Node 进程内串行；跨进程由 dataDirLock.js 的「同一 dataDir 只允许
+       一个 server 实例」保证（startServer 启动时获取单写者锁）。
+   ⚠ 不要在队列任务里再次 enqueue 同一个 key（会死锁）；dataWriteQueue 会用
+   AsyncLocalStorage 检测并直接 reject 报错。 */
+const writeQueue = createWriteQueue();
+const MANIFEST_QUEUE_KEY = 'file:manifest.json';
+function collectionQueueKey(module, collection) {
+  return `collection:${module}/${collection}`;
+}
+function enqueueCollectionWrite(module, collection, task) {
+  return writeQueue.enqueue(collectionQueueKey(module, collection), task);
+}
 
 const MIME = {
   '.epub': 'application/epub+zip', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
@@ -394,6 +417,12 @@ async function handleCollection(req, res, parts, ctx, query) {
   }
 
   if (parts.length === 3) {
+    /* 批量写入：POST /api/data/:module/:collection/batch（见下方 handleCollectionBatch）。
+       放在单条 id 分支之前，因为 URL 第三段是固定字面量 batch 而不是记录 id。 */
+    if (parts[2] === 'batch') {
+      if (req.method !== 'POST') throw new HttpError(405, '批量接口只支持 POST');
+      return await handleCollectionBatch(req, res, ctx, module, collection);
+    }
     const id = safeSegment(parts[2], '记录 id');
     if (req.method === 'PUT') {
       const rec = await ctx.readBody(req);
@@ -401,23 +430,112 @@ async function handleCollection(req, res, parts, ctx, query) {
       /* id 以 URL 为准：body 里的 id 若不一致，静默改掉会让调用方以为写到了另一条。
          直接覆盖成 URL 的 id 并保留 body 其它字段，语义最可预期。 */
       const row = { ...rec, id };
-      const rows = await readCollection(ctx.dataDir, module, collection);
-      const i = rows.findIndex(r => r && String(r.id) === id);
-      if (i >= 0) rows[i] = row; else rows.push(row);
-      await writeCollection(ctx.dataDir, module, collection, rows);
-      return ctx.send(res, 200, { ok: true, item: row });
+      /* 读-改-写整段进同一个队列任务：并发 PUT 不同记录时不会互相覆盖（阶段 1） */
+      const result = await enqueueCollectionWrite(module, collection, async () => {
+        const rows = await readCollection(ctx.dataDir, module, collection);
+        const i = rows.findIndex(r => r && String(r.id) === id);
+        if (i >= 0) rows[i] = row; else rows.push(row);
+        await writeCollection(ctx.dataDir, module, collection, rows);
+        return { ok: true, item: row };
+      });
+      return ctx.send(res, 200, result);
     }
     if (req.method === 'DELETE') {
-      const rows = await readCollection(ctx.dataDir, module, collection);
-      const next = rows.filter(r => !(r && String(r.id) === id));
-      const deleted = next.length !== rows.length;
-      if (deleted) await writeCollection(ctx.dataDir, module, collection, next);
-      return ctx.send(res, 200, { ok: true, deleted });
+      const result = await enqueueCollectionWrite(module, collection, async () => {
+        const rows = await readCollection(ctx.dataDir, module, collection);
+        const next = rows.filter(r => !(r && String(r.id) === id));
+        const deleted = next.length !== rows.length;
+        if (deleted) await writeCollection(ctx.dataDir, module, collection, next);
+        return { ok: true, deleted };
+      });
+      return ctx.send(res, 200, result);
     }
     throw new HttpError(405, '单条记录只支持 PUT / DELETE');
   }
 
   throw new HttpError(404, '集合接口路径应为 /api/data/<module>/<collection>[/<id>]');
+}
+
+/* ---------- 批量写入（阶段 1） ----------
+   POST /api/data/:module/:collection/batch
+   body: { ops: [ { op:'put', record:{ id, ... } }
+                | { op:'patch', id, patch:{ ... } }
+                | { op:'delete', id } ] }
+   为什么放在这里：批量操作与单条 PUT/DELETE 共用同一个集合写队列（enqueueCollectionWrite），
+   整批 ops 在一个队列任务里「一次读 → 内存里按顺序应用 → 一次原子写」：
+     · 批量与单条并发时不会互相覆盖（后执行的任务会读到前一个已落盘的结果）；
+     · 一批 N 条修改只写一次文件，而不是 N 次 PUT 各写一遍全量 JSON
+       （阶段 4 的批量接口与前端批量操作会改用它）；
+     · 任一条 op 校验或应用失败 → 整批不落盘（不会半批生效）。
+   结构校验（op 类型、id 合法性、record 形状）在入队前完成；「目标是否存在」只能在队列内
+   读到最新数据后判断（patch 目标不存在 → 404，整批不写）。
+   注意：批量接口是「整批原子」的增量语义（put/patch/delete），不是整集合替换；
+   整集合替换仍走 /api/data/migration/import 的最后一批写入。 */
+
+function isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function normalizeBatchOp(raw, index) {
+  const at = `ops[${index}]`;
+  if (!isPlainObject(raw)) throw new HttpError(400, `${at} 必须是对象`);
+  if (raw.op === 'put') {
+    if (!isPlainObject(raw.record)) throw new HttpError(400, `${at}.record 必须是对象`);
+    if (typeof raw.record.id !== 'string' || !raw.record.id) throw new HttpError(400, `${at}.record.id 必须是非空字符串`);
+    const id = safeSegment(raw.record.id, `${at}.record.id`);
+    return { op: 'put', id, record: { ...raw.record, id } };
+  }
+  if (raw.op === 'patch') {
+    if (typeof raw.id !== 'string' || !raw.id) throw new HttpError(400, `${at}.id 必须是非空字符串`);
+    if (!isPlainObject(raw.patch)) throw new HttpError(400, `${at}.patch 必须是对象`);
+    const id = safeSegment(raw.id, `${at}.id`);
+    return { op: 'patch', id, patch: raw.patch };
+  }
+  if (raw.op === 'delete') {
+    if (typeof raw.id !== 'string' || !raw.id) throw new HttpError(400, `${at}.id 必须是非空字符串`);
+    return { op: 'delete', id: safeSegment(raw.id, `${at}.id`) };
+  }
+  throw new HttpError(400, `${at}.op 只支持 put / patch / delete`);
+}
+
+/* 在内存里把 ops 应用到 rows（rows 是 readCollection 刚解析出的新数组，可安全就地改）。
+   顺序语义：按 ops 顺序逐条应用，后面的 op 能看到前面 op 的结果。 */
+function applyBatchOps(rows, ops) {
+  const counts = { put: 0, patch: 0, delete: 0, deleted: 0 };
+  for (let i = 0; i < ops.length; i++) {
+    const o = ops[i];
+    if (o.op === 'put') {
+      const idx = rows.findIndex(r => r && String(r.id) === o.id);
+      if (idx >= 0) rows[idx] = o.record; else rows.push(o.record);
+      counts.put++;
+    } else if (o.op === 'patch') {
+      const idx = rows.findIndex(r => r && String(r.id) === o.id);
+      if (idx < 0) throw new HttpError(404, `批量 patch 的目标记录不存在：${o.id}（ops[${i}]）`);
+      /* 合并式 patch：保留未提到的字段（例如卡片调度状态），id 以 op 为准不可改 */
+      rows[idx] = { ...rows[idx], ...o.patch, id: o.id };
+      counts.patch++;
+    } else {
+      const idx = rows.findIndex(r => r && String(r.id) === o.id);
+      if (idx >= 0) { rows.splice(idx, 1); counts.deleted++; }
+      counts.delete++;
+    }
+  }
+  return counts;
+}
+
+async function handleCollectionBatch(req, res, ctx, module, collection) {
+  const body = await ctx.readBody(req);
+  if (!isPlainObject(body) || !Array.isArray(body.ops)) throw new HttpError(400, '批量请求体应为 { ops: [...] }');
+  if (body.ops.length === 0) throw new HttpError(400, 'ops 不能为空');
+  if (body.ops.length > MAX_BATCH_OPS) throw new HttpError(413, `单次批量最多 ${MAX_BATCH_OPS} 条（收到 ${body.ops.length}）`);
+  const normalized = body.ops.map((o, i) => normalizeBatchOp(o, i));
+  const result = await enqueueCollectionWrite(module, collection, async () => {
+    const rows = await readCollection(ctx.dataDir, module, collection);
+    const counts = applyBatchOps(rows, normalized);
+    await writeCollection(ctx.dataDir, module, collection, rows);
+    return { ok: true, applied: normalized.length, total: rows.length, counts };
+  });
+  return ctx.send(res, 200, result);
 }
 
 async function handleBookBinary(req, res, parts, ctx, query, kind) {
@@ -501,13 +619,18 @@ async function handleFonts(req, res, parts, ctx) {
 const MIGRATION_BUFFERS = new Map();
 
 async function logMigration(dataDir, module, collection, count, durationMs) {
-  const man = (await dataStore.readJson(dataDir, 'manifest.json', {})) || {};
-  const at = new Date().toISOString();
-  man.migrations = Array.isArray(man.migrations) ? man.migrations : [];
-  man.migrations.push({ at, module, collection, count, durationMs });
-  /* lastMigration 是「最近一次完成的迁移」，Stage 6 完成后设置页要读它显示「可释放旧数据」 */
-  man.lastMigration = { at, module, collection, count };
-  await dataStore.atomicWrite(dataDir, 'manifest.json', man);
+  /* manifest.json 是多集合同享的元数据：并发迁移日志的「读-改-写」同样要串行，
+     否则两个集合同时完成导入时后写的那条会吞掉先写的那条迁移记录。
+     用独立 key（file:manifest.json）排队，不占用任何集合的队列（避免与集合队列嵌套死锁）。 */
+  await writeQueue.enqueue(MANIFEST_QUEUE_KEY, async () => {
+    const man = (await dataStore.readJson(dataDir, 'manifest.json', {})) || {};
+    const at = new Date().toISOString();
+    man.migrations = Array.isArray(man.migrations) ? man.migrations : [];
+    man.migrations.push({ at, module, collection, count, durationMs });
+    /* lastMigration 是「最近一次完成的迁移」，Stage 6 完成后设置页要读它显示「可释放旧数据」 */
+    man.lastMigration = { at, module, collection, count };
+    await dataStore.atomicWrite(dataDir, 'manifest.json', man);
+  });
 }
 
 async function handleMigrationImport(req, res, ctx) {
@@ -555,9 +678,13 @@ async function handleMigrationImport(req, res, ctx) {
     if (typeof r.id !== 'string' || !r.id) throw new HttpError(400, `第 ${i} 条记录缺少字符串 id`);
   }
   const t0 = Date.now();
-  await writeCollection(ctx.dataDir, module, collection, all);
+  /* 整集合替换也走该集合的写队列：与并发的单条 PUT/DELETE 串行，
+     不会出现「导入写完、同时来的 PUT 又按旧数组写回」的覆盖。 */
+  await enqueueCollectionWrite(module, collection, async () => {
+    await writeCollection(ctx.dataDir, module, collection, all);
+    await logMigration(ctx.dataDir, module, collection, all.length, Date.now() - t0);
+  });
   MIGRATION_BUFFERS.delete(key);
-  await logMigration(ctx.dataDir, module, collection, all.length, Date.now() - t0);
   return ctx.send(res, 200, { ok: true, done: true, count: all.length });
 }
 
@@ -578,7 +705,8 @@ function stamp() {
 async function handleBackup(req, res, ctx) {
   if (req.method !== 'POST') throw new HttpError(405, '备份只支持 POST');
   const zipStore = require('./zipStore.js');
-  const buf = await zipStore.zipDirectory(ctx.dataDir);
+  /* .server.lock 是运行期单写者锁，不属于用户数据，不进备份（恢复时也会跳过同名条目） */
+  const buf = await zipStore.zipDirectory(ctx.dataDir, { skipRootNames: [SERVER_LOCK_NAME] });
   const name = `backup-${stamp()}.zip`;
   const rel = `backups/${name}`;
   await dataStore.atomicWrite(ctx.dataDir, rel, buf);
@@ -631,6 +759,8 @@ async function handleRestore(req, res, ctx) {
     if (/^\/|^[a-zA-Z]:/.test(name)) throw new HttpError(400, `zip 内含绝对路径，拒绝恢复：${name}`);
     if (name.split('/').some(s => s === '..' || s === '.')) throw new HttpError(400, `zip 内含越界路径，拒绝恢复：${name}`);
     if (/^(tmp|backups)\//.test(name)) continue;
+    /* 单写者锁是运行期文件：旧备份/外部包即使带了也不能覆盖当前实例的锁 */
+    if (name === SERVER_LOCK_NAME) continue;
     await dataStore.atomicWrite(ctx.dataDir, name, e.data);
     written++;
   }
@@ -643,7 +773,7 @@ async function copyDataForSnapshot(dataDir, relDest) {
   await fsp.mkdir(dest, { recursive: true });
   const entries = await fsp.readdir(dataDir, { withFileTypes: true });
   for (const ent of entries) {
-    if (ent.name === 'tmp' || ent.name === 'backups') continue;
+    if (ent.name === 'tmp' || ent.name === 'backups' || ent.name === SERVER_LOCK_NAME) continue;
     await fsp.cp(path.join(dataDir, ent.name), path.join(dest, ent.name), { recursive: true, force: true });
   }
 }

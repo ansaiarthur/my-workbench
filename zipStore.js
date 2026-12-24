@@ -471,6 +471,11 @@ async function zipDirectory(dirPath, options = {}) {
 
   const rootName = normalizeRootName(options && options.rootName !== undefined ? options.rootName : '');
   const prefix = rootName ? `${rootName}/` : '';
+  /* 仅位于根目录的排除名单（例如数据目录的单写者锁 .server.lock）：
+     只跳过根级同名条目，不影响用户数据里恰好同名的文件。 */
+  const skipRootNames = new Set(
+    Array.isArray(options && options.skipRootNames) ? options.skipRootNames.map(n => String(n).toLowerCase()) : []
+  );
   const entries = [];
 
   /* rootName 非空时补一个顶层目录条目，保证空 data 目录（或只有被跳过内容）也能还原出 rootName 目录。 */
@@ -491,6 +496,8 @@ async function zipDirectory(dirPath, options = {}) {
     for (const item of items) {
       const rel = relDir ? `${relDir}/${item.name}` : item.name;
       const abs = path.join(absDir, item.name);
+
+      if (!relDir && skipRootNames.has(item.name.toLowerCase())) continue;
 
       /* Dirent 的 isSymbolicLink 不跟随链接；junction 在 Windows 上通常也表现为符号链接目录。 */
       if (item.isSymbolicLink()) continue;
