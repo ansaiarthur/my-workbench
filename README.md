@@ -26,8 +26,9 @@
 | **`docs/PHASE-5-2A-REPORT-20261225.md`** | **拆分 reader.js（阶段 5.2a）**：1455 行 → 兼容门面 + `reader/` 18 个职责模块（模块地图 / 状态所有权 / 无循环依赖）；17 个探针拆分前后基线对照；`batchClient` 静态扫描适配 |
 | **`docs/PHASE-5-2B-REPORT-20261226.md`** | **拆分 notes/index.js（阶段 5.2b）**：1307 行 → 入口 28 行 + 10 个职责模块（模块地图 / `view`+`ns` 状态所有权 / 无循环依赖）；7 个 notes 探针拆分前后基线对照 |
 | **`docs/PHASE-5-2C-REPORT-20261226.md`** | **拆分 library/state.js（阶段 5.2c）**：199 行 → 聚合门面 + `stateCore` / `dataAccess` / `appearance`（`state`/`bus`/`data` 门面/缓存/主题排版职责分离）；6 个探针拆分前后基线对照 |
-| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26）**：当前状态/提交记录/测试基线/阶段 5 进展与剩余计划/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
-| `docs/PHASE-0…5-2C-REPORT-2026122*.md` | 工程优化阶段 0–5.2c 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/PHASE-5-2D-REPORT-20261226.md`** | **拆分 lib/storage.js + 修复迁移注释漂移（阶段 5.2d + 5.3）**：989 行 → 兼容入口 + `lib/storage/` 8 个职责模块（idbCore / idbCards / idbAdapter / serverClient / migrateFromIdb / serverAdapter / backupIO / facade）；重写当前存储架构与旧 IDB ↔ 服务端迁移关系；5 个探针基线对照 |
+| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到 5.2d + 5.3 完成）**：当前状态/提交记录/测试基线/阶段 5 进展与剩余计划/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
+| `docs/PHASE-0…5-2D-REPORT-2026122*.md` | 工程优化阶段 0–5.2d 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -74,6 +75,7 @@ my-workbench/
 │   │   ├── chrome.js        侧栏导航 / 顶栏按 manifest 渲染
 │   │   └── icons.js         导航图标
 │   ├── lib/                 抽象层：storage / noteStore / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
+│   │   └── storage/         图书馆存储层（阶段 5.2d 拆分）：idbCore / idbCards / idbAdapter / serverClient / migrateFromIdb / serverAdapter / backupIO / facade
 │   ├── foliate/             上游 MIT 库（已删 tts.js、裁掉 view.js 的 initTTS）
 │   ├── views/library/
 │   │   ├── manifest.js      模块元信息
@@ -377,6 +379,20 @@ export const data = {
     `tools/cacheRegistry.test.mjs` 的静态扫描期望随之指向 `dataAccess.js`（数量仍 5 处，60 条全过）。
   - 验证：`npm run check` 全绿；6 个探针（`_probe17/16/14/26/28/35`）拆分前后基线 `8bfe3c4` 对照一致
     （16/28 的既有 ERR 两边相同）；详见 `docs/PHASE-5-2C-REPORT-20261226.md`。
+- **图书馆存储层拆分 + 迁移注释修复（阶段 5.2d + 5.3）**：
+  - `lib/storage.js`（989 行）改为 **61 行兼容入口**（只 `export { storage } from './storage/facade.js'` +
+    当前存储架构/迁移关系说明）；实现拆到 `lib/storage/` **8 个模块**：`idbCore`（IDB 底层 + 写缓存 +
+    closeIdb）/ `idbCards`（cardsByBook / dueCardsByBook / setCardsStateBulk / getCardsBulk）/
+    `idbAdapter`（IndexedDBAdapter）/ `serverClient`（HTTP + listAll/putCol/byIds/importInBatches +
+    SERVER_COLLECTIONS）/ `migrateFromIdb`（migrateAll：books → 8 集合 → chunks，按 id 合并）/
+    `serverAdapter`（ServerAdapter）/ `backupIO`（exportAll/importAll）/ `facade`（pickAdapter + storage 自动生成）。
+  - 公开接口不变（只导出 `storage`；`storage.closeIdb` / `storage.activeAdapter` 保持）；**0 循环依赖**；
+    `dbPromise` + `cache` 收在 `idbCore` 唯一一份；`batchClient` / `cacheRegistryWiring` / `backupRedaction` 未改一行全过。
+  - **5.3**：删除过期 Stage 5 注释（「books/chunks 仍走 IndexedDB、ServerAdapter 转调 IDB」「备份 Stage 6 补全」等），
+    重写当前存储架构与「旧 IndexedDB ↔ 服务端」迁移关系（选路 → init 按 id 合并接管 → 回退 / 回滚 / 释放 / 备份语义；
+    `init()` 每次加载都会跑 → 5.4 待办）；详见 `docs/PHASE-5-2D-REPORT-20261226.md`。
+  - 验证：`npm run check` 全绿；5 个探针（`_probe81/82/84/75/71`）基线 `beee402` 对照一致
+    （81=37/3 —— 3 个 FAIL 是探针自身 Stage 5 旧边界断言，两边相同）；详见 `docs/PHASE-5-2D-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
