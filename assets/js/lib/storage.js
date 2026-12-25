@@ -418,6 +418,12 @@ const IndexedDBAdapter = {
   listCards: bookId => all('cards', bookId),
   getCard: id => get('cards', id),
   putCard: rec => put('cards', rec),
+  /* 批量新增/更新（阶段 4.3）：IDB 侧逐条 put（同一页面内本来就很快）；服务端侧走 1 次 /batch */
+  putCards: async recs => {
+    const list = Array.isArray(recs) ? recs : [];
+    for (const rec of list) await put('cards', rec);
+    return list.length;
+  },
   deleteCard: id => del('cards', id),
   /* 到期队列按 due 升序截断；limit 省略即不截断 */
   listDueCards: (now, limit) => dueCards(now, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity),
@@ -816,6 +822,14 @@ const ServerAdapter = {
   listCards: bookId => (bookId ? listAll('cards', 'bookId:' + bookId) : listAll('cards')),
   getCard: async id => (await byIds('cards', [id]))[0] || null,
   putCard: rec => putCol('cards', rec),
+  /* 批量新增/更新（阶段 4.3）：一次 POST /batch（全部 put op）→ 服务端一次原子写。
+     用于「按章节生成卡片」一次 3–5 张的场景：从 N 次 PUT 降到 1 次请求。 */
+  async putCards(recs) {
+    const list = Array.isArray(recs) ? recs.filter(r => r && r.id != null) : [];
+    if (!list.length) return 0;
+    await request('POST', colUrl('cards', '/batch'), { ops: list.map(record => ({ op: 'put', record })) });
+    return list.length;
+  },
   deleteCard: id => delCol('cards', id),
 
   /* 到期队列：服务端按 due 数值范围过滤，再在本地排掉 suspended。
@@ -840,15 +854,20 @@ const ServerAdapter = {
   },
   async countDueCardsByBook(bookId, now) { return (await this.listDueCardsByBook(bookId, now)).length; },
 
-  /* 批量改状态：先批量取回完整记录再逐条改。
-     不能只 PUT 一个 {id, state}——那会把 due/interval/ease 等 SM-2 状态整条洗掉。 */
+  /* 批量改状态（阶段 4.3）：旧实现是「GET 完整记录 + 逐条 PUT」→ N 次全量写。
+     现在 = 1 次 GET（?ids= 走服务端 id 索引）+ 1 次 POST /batch（只 patch state 字段）：
+       · patch 只带 state → 服务端合并时保留 due/interval/ease/reps/lapses 等 SM-2 调度字段；
+       · 只对 GET 到的记录发 patch → 不存在的 id 被跳过（与旧行为一致，不会让整批失败）；
+       · 一次原子写：整批成功或整批不写（旧实现逐条 PUT 中途失败会留下半批已改）。 */
   async setCardsState(ids, state) {
     const list = Array.isArray(ids) ? Array.from(new Set(ids.filter(id => id != null))) : [];
     if (!list.length) return { updated: 0 };
     const rows = await byIds('cards', list);
-    let updated = 0;
-    for (const rec of rows) { await putCol('cards', { ...rec, state }); updated++; }
-    return { updated };
+    if (!rows.length) return { updated: 0 };
+    await request('POST', colUrl('cards', '/batch'), {
+      ops: rows.map(rec => ({ op: 'patch', id: rec.id, patch: { state } }))
+    });
+    return { updated: rows.length };
   },
   getCards: ids => byIds('cards', ids),
 

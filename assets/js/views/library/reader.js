@@ -1164,7 +1164,8 @@ async function generateCards() {
       bookTitle: currentBookTitle(),
       existingQuestions: existing.map(c => c.question)
     });
-    for (const c of cards) await storage.putCard(c);
+    /* 阶段 4.3：一次批量写（1 次 POST /batch）代替逐张 PUT */
+    await storage.putCards(cards);
     recordCardsGenerated(cards.length);
     window.dispatchEvent(new CustomEvent('wb:cards-changed'));
     /* 有卡片因「考具体数字」被过滤时要说出来：静默少几张会让人以为生成失败 */

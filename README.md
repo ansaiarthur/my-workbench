@@ -110,12 +110,13 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，17 个文件 / 1128 断言）
+npm test                 # 全量单测（零依赖 runner，18 个文件 / 1198 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
 npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
 npm run test:security    # 网页抓取 SSRF：IP 分类 / DNS 校验 / 固定地址连接 / 重定向 / 代理边界
+npm run test:client      # 前端批量写入接入：1 次 /batch 代替 N 次 PUT/DELETE（假后端 + 请求计数）
 npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
 npm run lint             # 全量 node --check 语法检查
 npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
@@ -251,6 +252,13 @@ export const data = {
     写入成功换新快照 → 索引/查询缓存自动作废；外部改文件 → stat 变化重读。
   - 范围谓词（`due:<=now`）与 `since` 仍线性扫描内存缓存数组（不读盘/不解析）。
     20k 条微基准：旧路径 17–87ms/次 → 热查询 0.13–0.19ms/次；冷首查略慢（建索引），详见阶段 4.2 报告。
+- **前端批量写入接入（阶段 4.3）**：
+  - `storage.setCardsState(ids, state)`（复习页批量暂停/恢复）：旧「GET + 逐条 PUT」→ 1 次 `?ids=` GET + 1 次
+    `POST /api/data/library/cards/batch`（只 `patch {state}`，保留 SM-2 字段；不存在的 id 跳过；整批原子）。
+  - `storage.putCards(recs)`（新增；按章生成卡片）：1 次 `/batch` put，代替逐张 PUT（`reader.js` 已改用）。
+  - 随手记：`reorder` / `ensureOrder` → 1 次 batch `patch {order}`；`purgeAll` → 1 次 batch delete；
+    `importJSON` → 每 500 条一个 batch put（1201 条 = 3 次请求，旧实现 1201 次 PUT）。
+  - 任务 `replaceAll` 原本就是单次 `migration/import`（替换语义），无需改动；IndexedDB 回滚路径行为不变。
 - **备份 / 恢复事务（阶段 2）**：
   - `POST /api/data/backup`：打包 `data/`（跳过 `tmp/`、`backups/`、`.server.lock`），默认脱敏设置里的密钥；
     body 可选 `{ includeSecrets: true }`。备份保留最近 10 份。

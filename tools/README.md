@@ -7,11 +7,12 @@
 
 | 命令 | 做什么 | 何时跑 |
 |---|---|---|
-| `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / backup / security / tools 八个套件） | 每次提交前 |
+| `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / backup / security / client / tools 九个套件） | 每次提交前 |
 | `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口）+ 并发写队列 + 单写者锁 + 恢复事务 + CollectionRepository（读缓存/写失败不污染）+ 查询引擎（ids/等值索引/排序缓存/500 组随机对拍） | 改 `dataStore.js`、`dataApi.js`、`server.js`、`dataWriteQueue.js`、`dataDirLock.js`、`restoreEngine.js`、`collectionRepository.js`、`collectionQuery.js`、备份恢复后 |
 | `npm run test:zip` | `zipStore.js` 读写与安全边界 | 改 `zipStore.js`、备份导入导出后 |
 | `npm run test:backup` | 模块备份脱敏（apiKey/tavilyKey）+ 随手记设置随备份导出/导入 | 改 `backupProvider.js`、`views/notes/backup.js`、`secrets.js` 后 |
 | `npm run test:security` | 网页抓取 SSRF 防护：IP 分类 / DNS 全地址校验 / pinned lookup / DNS rebinding / 重定向重校验 / 代理边界 | 改 `webFetchGuard.js`、`server.js` 的 `/api/web/fetch` 后 |
+| `npm run test:client` | 前端批量写入接入：`storage.setCardsState` / `putCards`、`noteStore` reorder/ensureOrder/purgeAll/importJSON、`taskStore.replaceAll`（内存假后端 + 请求计数，断言 1 次 `/batch` 代替 N 次 PUT/DELETE） | 改 `assets/js/lib/storage.js`、`noteStore.js`、`views/tasks/taskStore.js`、`views/library/reader.js` 的写路径后 |
 | `npm run test:library` | 图书馆纯函数：复习调度 `scheduler`、章节引导 `chapterEnd`、复习统计 `reviewStats`、LRU 缓存 | 改 `assets/js/views/library/study/*` 或 `lib/lruCache.js` 后 |
 | `npm run lint` | 全量 `node --check` 语法检查（220 个 JS/MJS） | 每次提交前 |
 | `npm run test:contracts` | 模块契约：manifest 字段、`data.summary()` 形状、`backup.export()` 信封 | 改 manifest / `data.js` / 备份后 |

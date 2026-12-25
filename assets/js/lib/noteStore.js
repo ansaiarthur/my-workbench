@@ -308,6 +308,15 @@ const ServerAdapter = {
     return true;
   },
 
+  /* 批量写（阶段 4.3）：POST /api/data/notes/notes/batch，整批一次读 → 一次原子写。
+     ops 形如 [{op:'put',record}|{op:'patch',id,patch}|{op:'delete',id}]。
+     由门面层在「当前适配器是 server」时调用；IDB 适配器没有此方法（继续逐条写）。 */
+  async batchOps(ops) {
+    const list = Array.isArray(ops) ? ops : [];
+    if (!list.length) return { ok: true, applied: 0 };
+    return request('POST', notesUrl('/batch'), { ops: list });
+  },
+
   async info() {
     /* recycledAt 为空串 = 在主列表；非空 = 在回收站。用 filter=recycledAt: 数主列表，
        回收站条数 = 总数 - 主列表。不用把整表拉下来。 */
@@ -401,7 +410,8 @@ export const noteStore = {
      reorder(orderedIds) 接收「拖完之后的完整 id 顺序」，按数组下标重写 order。
      为什么传全量顺序而不是「把 A 移到 B 前面」：拖拽落点可能跨列跨行，
      调用方已经知道最终顺序，再让存储层去推断插入位置只会多一层易错逻辑。
-     逐条写但只写 order 变了的那些（常见情况只动 1–2 条）。 */
+     只写 order 变了的那些（常见情况只动 1–2 条）。
+     阶段 4.3：服务端模式下一次 POST /batch 只 patch {order}（1 次请求代替 N 次 PUT）。 */
   async reorder(orderedIds) {
     const all = await active.listNotes();
     const byId = new Map(all.map(n => [n.id, n]));
@@ -410,7 +420,13 @@ export const noteStore = {
       const n = byId.get(id);
       if (n && n.order !== i) writes.push({ ...n, order: i });
     });
-    for (const n of writes) await active.saveNote(n);
+    if (!writes.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      await a.batchOps(writes.map(n => ({ op: 'patch', id: n.id, patch: { order: n.order } })));
+    } else {
+      for (const n of writes) await active.saveNote(n);
+    }
     return writes.length;
   },
 
@@ -418,17 +434,23 @@ export const noteStore = {
      否则它们全是 MAX_SAFE_INTEGER，新拖的位置永远排在它们前面，看起来像没生效。 */
   async ensureOrder() {
     const all = filterRecycled(await active.listNotes());
-    const missing = all.filter(n => !Number.isFinite(n.order) || n.order === Number.MAX_SAFE_INTEGER);
-    if (!missing.length) return 0;
     /* 按当前显示顺序编号，保证补齐后视觉顺序不变 */
+    const writes = [];
     let i = 0;
     for (const n of all) {
       if (!Number.isFinite(n.order) || n.order === Number.MAX_SAFE_INTEGER) {
-        await active.saveNote({ ...n, order: i });
+        writes.push({ ...n, order: i });
       }
       i++;
     }
-    return missing.length;
+    if (!writes.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      await a.batchOps(writes.map(n => ({ op: 'patch', id: n.id, patch: { order: n.order } })));
+    } else {
+      for (const n of writes) await active.saveNote(n);
+    }
+    return writes.length;
   },
 
   /* ── 回收站 ──
@@ -457,7 +479,14 @@ export const noteStore = {
   /* 清空回收站 */
   async purgeAll() {
     const rows = filterTrash(await active.listNotes());
-    for (const n of rows) await active.deleteNote(n.id);
+    if (!rows.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      /* 阶段 4.3：1 次批量 delete（服务端一次原子写）代替 N 次 DELETE */
+      await a.batchOps(rows.map(n => ({ op: 'delete', id: n.id })));
+    } else {
+      for (const n of rows) await active.deleteNote(n.id);
+    }
     return rows.length;
   },
 
@@ -491,22 +520,32 @@ export const noteStore = {
   },
 
   /* 导入 JSON 备份：给「换机器」留的入口。
-     逐条 saveNote 而不是批量写，是为了复用 normalizeNote 的字段收口；
-     条数在千级以内，逐条写不会有性能问题。 */
+     先用 normalizeNote 做字段收口，再写库。
+     阶段 4.3：服务端模式按 500 条一批 POST /batch（put op）→ 1000 条从 1000 次 PUT 降到 2 次请求；
+     IDB 模式仍逐条 saveNote。 */
   async importJSON(text) {
     let data;
     try { data = JSON.parse(text); } catch { throw new Error('不是有效的 JSON 文件'); }
     if (!data || data.__app !== 'my-workbench-notes' || !Array.isArray(data.notes)) {
       throw new Error('不是随手记的备份文件');
     }
-    let n = 0;
+    const recs = [];
     for (const raw of data.notes) {
       const rec = normalizeNote(raw);
       /* 没有 id 的脏记录跳过：给它编一个 id 只会制造无法追溯的幽灵便签 */
       if (!rec.id) continue;
-      await active.saveNote(rec);
-      n++;
+      recs.push(rec);
     }
-    return n;
+    if (!recs.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      const CHUNK = 500;
+      for (let i = 0; i < recs.length; i += CHUNK) {
+        await a.batchOps(recs.slice(i, i + CHUNK).map(rec => ({ op: 'put', record: rec })));
+      }
+    } else {
+      for (const rec of recs) await active.saveNote(rec);
+    }
+    return recs.length;
   }
 };
