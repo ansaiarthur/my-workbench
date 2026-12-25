@@ -110,7 +110,7 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，20 个文件 / 1294 断言）
+npm test                 # 全量单测（零依赖 runner，22 个文件 / 1400 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
@@ -118,6 +118,7 @@ npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
 npm run test:security    # 网页抓取 SSRF：IP 分类 / DNS 校验 / 固定地址连接 / 重定向 / 代理边界
 npm run test:client      # 前端批量写入接入：1 次 /batch 代替 N 次 PUT/DELETE（假后端 + 请求计数）
 npm run test:cache       # CacheRegistry：统一失效入口单测 + 真实模块接线 + 静态扫描无孤立监听
+npm run test:settings    # 设置同步版本号/409 冲突：服务端语义 + 客户端多标签冲突/解决/持久化
 npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
 npm run lint             # 全量 node --check 语法检查
 npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
@@ -273,7 +274,12 @@ export const data = {
   - 恢复前快照：`data/backups/pre-restore-<时间>-<id>/`（回滚时也尽量保留）。
 - **设置**：`localStorage` 仍是**同步读写缓存**（`mw.shell` / `mw.module.*`），改动防抖 200ms 写透到
   `data/settings/*.json`；本地为空时从服务端回填。首屏主题由服务端注入 `<html data-theme>` 保证不闪。
-  详见 `lib/settingsSync.js`。
+  **多标签脏写检测（阶段 4.5）**：服务端以「设置文件内容 sha1 前 16 位」为版本，经响应头
+  `x-wb-settings-rev` 下发（不改 `settings/*.json` 格式、GET 响应体仍是原样设置对象）。
+  客户端写透时带 `x-wb-settings-rev: 基线版本`；若服务端已被其它窗口更新 → **409 `SETTINGS_CONFLICT`**、
+  不覆盖，弹窗让用户选「使用其它窗口的设置 / 保留本机设置 / 稍后决定」（冲突持久化在
+  `mw.settings.conflicts`，刷新后仍会提示）。不带版本头的旧调用方仍是无条件覆盖（兼容探针）。
+  详见 `lib/settingsSync.js` 与阶段 4.5 报告。
 - **双适配器回滚**：`storage.js` / `noteStore.js` / `taskStore.js` 都有「服务端 / IndexedDB」两套实现。
   把 `mw.data.mode` 设为 `'idb'` 即回滚到浏览器本地库（数据在 `my-workbench`、`my-workbench-notes`、
   `my-workbench-tasks` 三个旧库里；迁移不会删除它们，直到你主动「释放旧数据」）。

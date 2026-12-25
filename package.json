@@ -17,6 +17,7 @@
     "test:security": "node tools/run-tests.mjs security",
     "test:client": "node tools/run-tests.mjs client",
     "test:cache": "node tools/run-tests.mjs cache",
+    "test:settings": "node tools/run-tests.mjs settings",
     "test:contracts": "node tools/check-module-contracts.mjs",
     "lint": "node tools/check-syntax.mjs",
     "build:check": "node tools/check-build.mjs",
