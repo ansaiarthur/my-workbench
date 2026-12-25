@@ -24,8 +24,9 @@
 | `docs/perf-storage-20261225.json` | 4.7 基准的完整结果数据（`npm run perf:storage -- --json …` 产出；含原始样本、内存检查点、方法配置） |
 | **`docs/PHASE-5-1-REPORT-20261225.md`** | **study 纯函数单测 + Web Worker 评估（阶段 5.1）**：6 个新测试文件 + scheduler 边界扩展（+386 断言）；2 个缺陷修复（anchor emoji 代理对 / companion 数字题后置）；大书索引构建耗时拆解与 Worker 可行性结论 |
 | **`docs/PHASE-5-2A-REPORT-20261225.md`** | **拆分 reader.js（阶段 5.2a）**：1455 行 → 兼容门面 + `reader/` 18 个职责模块（模块地图 / 状态所有权 / 无循环依赖）；17 个探针拆分前后基线对照；`batchClient` 静态扫描适配 |
-| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4 完成 + 5.2a 完成时）**：当前状态/提交记录/测试基线/阶段 5 剩余计划/剩余任务/架构不变量/已知限制（新会话先读） |
-| `docs/PHASE-0…5-2A-REPORT-2026122*.md` | 工程优化阶段 0–5.2a 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/PHASE-5-2B-REPORT-20261226.md`** | **拆分 notes/index.js（阶段 5.2b）**：1307 行 → 入口 28 行 + 10 个职责模块（模块地图 / `view`+`ns` 状态所有权 / 无循环依赖）；7 个 notes 探针拆分前后基线对照 |
+| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4 完成 + 5.2b 完成时）**：当前状态/提交记录/测试基线/阶段 5 剩余计划/剩余任务/架构不变量/已知限制（新会话先读） |
+| `docs/PHASE-0…5-2B-REPORT-2026122*.md` | 工程优化阶段 0–5.2b 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -90,7 +91,17 @@ my-workbench/
 │   │   └── study/           纯函数层：scheduler / cardGen / cardManage / companion / chapterEnd / locate / anchor / quality
 │   ├── views/notes/
 │   │   ├── manifest.js      模块元信息（key/title/icon/group/order/能力开关）
-│   │   ├── index.js         随手记：便签墙 / 列表 / 表单 / 设置
+│   │   ├── index.js         随手记入口（meta + re-export mount/unmount；阶段 5.2b 拆分后实现见 note*.js）
+│   │   ├── noteState.js     view + ns（定时器·草稿·拖拽引用）+ visibleNotes / allTags
+│   │   ├── noteList.js      列表/便签墙 HTML、JS 分列 layoutWall、FLIP、loadMoreNotes
+│   │   ├── noteDrag.js      拖拽排序（占位块/FLIP/坐标命中）+ 回收弧
+│   │   ├── noteActions.js   loadNotes / refreshLists / commitDrop / 回收站 / togglePin / delNote / showUndo
+│   │   ├── noteFilter.js    搜索输入防抖 + 标签筛选
+│   │   ├── columnPanel.js   便签墙列数面板
+│   │   ├── noteEditor.js    新建/编辑表单（自动保存 / 取消语义）
+│   │   ├── noteSettings.js  设置弹窗（存储位置 / 导出 / 导入）
+│   │   ├── noteEvents.js    render 外壳 + onClick 委托 + 全局监听
+│   │   ├── controller.js    mount / unmount 生命周期
 │   │   ├── columns.js       便签墙分列（纯函数：列优先 + DP 最优断点）
 │   │   └── markdown.js      便签正文轻量 Markdown（标题/加粗/列表/箭头 + 搜索高亮）
 │   └── views/tasks/
@@ -341,6 +352,18 @@ export const data = {
     与 `bindEvents(root, {enterReader, leaveReader})` 用回调注入断环。
   - 验证：`npm run check` 全绿；17 个相关探针无回归（15 个拆分前后基线 `41ba2d6` 对照一致 + 55/56 通过）；
     详见 `docs/PHASE-5-2A-REPORT-20261225.md`。
+- **随手记拆分（阶段 5.2b）**：
+  - `views/notes/index.js` 由 1307 行单文件改为 **28 行入口**（`meta` + re-export `mount` / `unmount`，registry 与探针
+    零改动）；实现按职责拆到 `views/notes/` 的 **10 个新模块**：`noteState`（`view` + `ns` 唯一可变状态 + 过滤查询）/
+    `noteList`（列表·便签墙渲染 + `layoutWall` + FLIP + `loadMoreNotes`）/ `noteDrag`（拖拽排序 + 回收弧）/
+    `noteActions`（loadNotes / refreshLists / commitDrop / 回收站 / togglePin / delNote / showUndo）/
+    `noteFilter`（搜索防抖 + 标签筛选）/ `columnPanel`（列数面板）/ `noteEditor`（表单 + 自动保存 + 取消语义）/
+    `noteSettings`（设置弹窗）/ `noteEvents`（render + onClick 委托 + 全局监听）/ `controller`（mount/unmount）。
+  - 原 `view` 对象 + 11 个模块级 `let` 变量统一收进 `noteState.js`（唯一一份）；**0 循环依赖**；
+    `noteDrag` 的 `commitDrop`/`recycleNote` 由 `controller.js` 通过 `configureDragHandlers` 注入；
+    `loadMoreNotes` 放 `noteList.js` 断开 `noteList ↔ noteActions` 环；既有 `columns.js`/`markdown.js` 等未改。
+  - 验证：`npm run check` 全绿；7 个 notes 探针拆分前后基线 `c9c3ddb` 对照一致（58=56/0、58b=22/0、59=56/0、
+    63=33/0、64=11/0、65=6/0、67=12/1 —— 67 的 FAIL 两边相同，为既有问题）；详见 `docs/PHASE-5-2B-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
