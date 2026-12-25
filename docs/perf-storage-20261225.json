@@ -1,0 +1,2333 @@
+{
+  "meta": {
+    "tool": "tools/perf-storage.js",
+    "phase": "4.7",
+    "generatedAt": "2026-12-25T22:47:11+08:00",
+    "node": "v26.12.1",
+    "v8": "14.6.202.34-node.40",
+    "platform": "win32",
+    "arch": "x64",
+    "osRelease": "10.0.19045",
+    "cpuModel": "Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz",
+    "cpuCount": 12,
+    "totalMemBytes": 17009004544,
+    "freeMemBytes": 4635709440,
+    "gcExposed": true,
+    "isolated": true,
+    "argv": [
+      "--json",
+      "docs/perf-storage-20261225.json"
+    ],
+    "config": {
+      "scales": [
+        1000,
+        10000,
+        50000
+      ],
+      "warmup": 3,
+      "queryReps": 7,
+      "coldReps": 3,
+      "writeReps": 5,
+      "batchSize": 100,
+      "baseNow": 1798171200000,
+      "baseNowIso": "2026-12-25T04:00:00.000Z",
+      "cardSeed": 20261225,
+      "taskSeed": 20261226,
+      "dataset": {
+        "cards": "library/cards（字段同 study/cardGen.js normalizeCard；约 62% due<=now；state 约 52% review）",
+        "tasks": "tasks/tasks（字段同 taskStore.js normalizeTask；约 62% done=false）"
+      }
+    },
+    "methodology": {
+      "dataGen": "mulberry32 确定性伪随机；同 seed 按 index 生成，规模变大只追加记录（前 N 条一致）；文本长度模拟真实中文卡片/任务。",
+      "repoLayer": "进程内直接 createCollectionRepository({dataDir}) 调 read / query / mutate，不含 HTTP。",
+      "httpLayer": "真实 startServer({port:0,dataDir})；http.Agent keep-alive 单连接；计时含 HTTP 往返、请求/响应 JSON 序列化。",
+      "cold": "先清空仓库读缓存（repo.invalidateAll / dataApi.invalidateAllCollectionCaches），立即执行查询；含 stat、读盘、JSON.parse、建索引/排序；重复 coldReps 次。",
+      "hot": "同一查询连续执行：预热 warmup 次后正式 reps 次；命中读缓存 + 筛选/排序结果缓存。",
+      "singlePut": "PUT 一条已有记录（完整记录，仅改 reps/lastGrade/updatedAt 等小字段）；coldFirst = 清缓存后首次写（含读盘解析 + 全量序列化 + fsync + rename）；warm = 之后写 writeReps 条不同记录。",
+      "batch100": "一次 POST /batch 带 batchSize 条 patch（一次读 → 内存应用 → 一次原子写）；coldFirst + warm 口径同单条 PUT。",
+      "statistics": "process.hrtime.bigint() 计时；median 为中位数；P95 为线性插值分位数（rank=(n-1)*0.95）；JSON 保留全部原始样本。",
+      "memory": "process.memoryUsage()；每个规模在独立子进程中测量（--expose-gc）：seed 子进程先落盘，全新的 measure 子进程再采样，baseline = 空载进程内存（仅 Node + 模块加载）；每阶段先 global.gc() 再采样；RSS 含 V8 堆与分配器保留，heapUsed 更接近数据实际占用。",
+      "fileSize": "fs.statSync 的 JSON 文件字节数（dataStore.atomicWrite 写紧凑 JSON，无缩进）。",
+      "queries": {
+        "list": "GET ?limit=200（无筛选、无排序）",
+        "page": "GET ?limit=200&offset=<N/2>（中段分页）",
+        "sortedPage": "GET ?sort=-updatedAt,id&limit=100&offset=min(1000,N/2)（排序分页）",
+        "filterDue": "GET ?filter=due:<=1798171200000&limit=200（到期范围筛选；线性扫内存数组）",
+        "filterEq": "GET ?filter=state:review&limit=200（等值索引 + 筛选缓存）",
+        "ids40": "GET ?ids=<40 个 id>（id 索引）",
+        "filterDone": "GET ?filter=done:false&limit=200（tasks 等值索引）"
+      }
+    }
+  },
+  "scales": {
+    "1000": {
+      "records": 1000,
+      "seed": {
+        "cardsMs": 20.614,
+        "tasksMs": 9.657
+      },
+      "memory": {
+        "gcExposed": true,
+        "checkpoints": {
+          "baseline": {
+            "rss": 54960128,
+            "heapTotal": 9048064,
+            "heapUsed": 6560352,
+            "external": 3155424,
+            "arrayBuffers": 147343
+          },
+          "repoCardsLoaded": {
+            "rss": 57745408,
+            "heapTotal": 9834496,
+            "heapUsed": 7534704,
+            "external": 3155464,
+            "arrayBuffers": 147343
+          },
+          "repoTasksLoaded": {
+            "rss": 58662912,
+            "heapTotal": 10358784,
+            "heapUsed": 7888752,
+            "external": 3393465,
+            "arrayBuffers": 147343
+          },
+          "repoAfterQueries": {
+            "rss": 88031232,
+            "heapTotal": 23203840,
+            "heapUsed": 7243248,
+            "external": 3155608,
+            "arrayBuffers": 147487
+          },
+          "repoAfterWrites": {
+            "rss": 96579584,
+            "heapTotal": 23728128,
+            "heapUsed": 7543928,
+            "external": 3155608,
+            "arrayBuffers": 147487
+          },
+          "repoAfterClose": {
+            "rss": 96604160,
+            "heapTotal": 23728128,
+            "heapUsed": 7538496,
+            "external": 3155608,
+            "arrayBuffers": 147487
+          },
+          "httpCardsLoaded": {
+            "rss": 98103296,
+            "heapTotal": 23658496,
+            "heapUsed": 8840312,
+            "external": 3347806,
+            "arrayBuffers": 385607
+          },
+          "httpTasksLoaded": {
+            "rss": 97943552,
+            "heapTotal": 23728128,
+            "heapUsed": 8981800,
+            "external": 3270521,
+            "arrayBuffers": 308322
+          },
+          "httpAfterQueries": {
+            "rss": 114679808,
+            "heapTotal": 31592448,
+            "heapUsed": 7562456,
+            "external": 3326946,
+            "arrayBuffers": 371350
+          },
+          "httpAfterWrites": {
+            "rss": 114962432,
+            "heapTotal": 33165312,
+            "heapUsed": 7690672,
+            "external": 3285076,
+            "arrayBuffers": 329480
+          },
+          "httpAfterClose": {
+            "rss": 115175424,
+            "heapTotal": 32378880,
+            "heapUsed": 7304216,
+            "external": 3285076,
+            "arrayBuffers": 329480
+          }
+        }
+      },
+      "repoStats": {
+        "loads": 121,
+        "hits": 94,
+        "misses": 27,
+        "writes": 24,
+        "writeFailures": 0,
+        "invalidations": 26,
+        "queries": 95,
+        "queryHits": 40,
+        "sortHits": 10,
+        "eqIndexBuilds": 6,
+        "idIndexHits": 7,
+        "cached": 1,
+        "queued": 0,
+        "active": 0,
+        "queryCacheEntries": 1,
+        "sortCacheEntries": 0,
+        "eqIndexFields": 0
+      },
+      "repo": {
+        "cards": {
+          "coldReadMs": 9.28,
+          "queries": {
+            "list": {
+              "cold": {
+                "n": 3,
+                "min": 5.791,
+                "median": 5.856,
+                "mean": 6.694,
+                "p95": 8.178,
+                "max": 8.436,
+                "values": [
+                  5.791,
+                  8.436,
+                  5.856
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.142,
+                "median": 0.18,
+                "mean": 0.176,
+                "p95": 0.196,
+                "max": 0.196,
+                "values": [
+                  0.196,
+                  0.153,
+                  0.195,
+                  0.191,
+                  0.174,
+                  0.142,
+                  0.18
+                ]
+              }
+            },
+            "page": {
+              "cold": {
+                "n": 3,
+                "min": 5.363,
+                "median": 8.76,
+                "mean": 7.984,
+                "p95": 9.721,
+                "max": 9.828,
+                "values": [
+                  8.76,
+                  5.363,
+                  9.828
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.133,
+                "median": 0.167,
+                "mean": 0.162,
+                "p95": 0.174,
+                "max": 0.176,
+                "values": [
+                  0.167,
+                  0.168,
+                  0.164,
+                  0.133,
+                  0.176,
+                  0.167,
+                  0.161
+                ]
+              }
+            },
+            "sortedPage": {
+              "cold": {
+                "n": 3,
+                "min": 6.578,
+                "median": 6.77,
+                "mean": 7.566,
+                "p95": 9.093,
+                "max": 9.351,
+                "values": [
+                  6.77,
+                  9.351,
+                  6.578
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.141,
+                "median": 0.169,
+                "mean": 0.175,
+                "p95": 0.212,
+                "max": 0.215,
+                "values": [
+                  0.215,
+                  0.141,
+                  0.164,
+                  0.17,
+                  0.169,
+                  0.159,
+                  0.206
+                ]
+              }
+            },
+            "filterDue": {
+              "cold": {
+                "n": 3,
+                "min": 5.56,
+                "median": 6.906,
+                "mean": 6.617,
+                "p95": 7.337,
+                "max": 7.384,
+                "values": [
+                  7.384,
+                  5.56,
+                  6.906
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.112,
+                "median": 0.136,
+                "mean": 0.138,
+                "p95": 0.168,
+                "max": 0.177,
+                "values": [
+                  0.177,
+                  0.146,
+                  0.133,
+                  0.138,
+                  0.136,
+                  0.123,
+                  0.112
+                ]
+              }
+            },
+            "filterEq": {
+              "cold": {
+                "n": 3,
+                "min": 5.76,
+                "median": 6.496,
+                "mean": 6.364,
+                "p95": 6.803,
+                "max": 6.837,
+                "values": [
+                  6.837,
+                  6.496,
+                  5.76
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.122,
+                "median": 0.126,
+                "mean": 0.125,
+                "p95": 0.128,
+                "max": 0.129,
+                "values": [
+                  0.126,
+                  0.125,
+                  0.127,
+                  0.122,
+                  0.122,
+                  0.126,
+                  0.129
+                ]
+              }
+            },
+            "ids40": {
+              "cold": {
+                "n": 3,
+                "min": 5.867,
+                "median": 5.913,
+                "mean": 6.164,
+                "p95": 6.633,
+                "max": 6.713,
+                "values": [
+                  5.913,
+                  6.713,
+                  5.867
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.099,
+                "median": 0.127,
+                "mean": 0.124,
+                "p95": 0.131,
+                "max": 0.132,
+                "values": [
+                  0.13,
+                  0.099,
+                  0.132,
+                  0.125,
+                  0.128,
+                  0.127,
+                  0.124
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 28.124,
+              "warm": {
+                "n": 5,
+                "min": 10.572,
+                "median": 11.536,
+                "mean": 11.403,
+                "p95": 12.181,
+                "max": 12.244,
+                "values": [
+                  11.928,
+                  10.733,
+                  11.536,
+                  12.244,
+                  10.572
+                ]
+              },
+              "payloadBytes": 785
+            },
+            "batch100": {
+              "coldFirstMs": 17.865,
+              "warm": {
+                "n": 5,
+                "min": 10.992,
+                "median": 11.722,
+                "mean": 11.745,
+                "p95": 12.625,
+                "max": 12.709,
+                "values": [
+                  10.992,
+                  11.722,
+                  12.289,
+                  12.709,
+                  11.01
+                ]
+              },
+              "payloadBytes": 7899,
+              "size": 100
+            }
+          }
+        },
+        "tasks": {
+          "coldReadMs": 4.353,
+          "queries": {
+            "filterDone": {
+              "cold": {
+                "n": 3,
+                "min": 2.991,
+                "median": 3.414,
+                "mean": 3.511,
+                "p95": 4.056,
+                "max": 4.127,
+                "values": [
+                  3.414,
+                  4.127,
+                  2.991
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.089,
+                "median": 0.12,
+                "mean": 0.115,
+                "p95": 0.131,
+                "max": 0.133,
+                "values": [
+                  0.089,
+                  0.095,
+                  0.126,
+                  0.119,
+                  0.12,
+                  0.12,
+                  0.133
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 11.402,
+              "warm": {
+                "n": 5,
+                "min": 8.14,
+                "median": 8.74,
+                "mean": 9.021,
+                "p95": 9.817,
+                "max": 9.842,
+                "values": [
+                  8.74,
+                  9.719,
+                  8.666,
+                  8.14,
+                  9.842
+                ]
+              },
+              "payloadBytes": 259
+            },
+            "batch100": {
+              "coldFirstMs": 10.527,
+              "warm": {
+                "n": 5,
+                "min": 8.529,
+                "median": 8.991,
+                "mean": 9.076,
+                "p95": 9.752,
+                "max": 9.83,
+                "values": [
+                  8.991,
+                  8.592,
+                  9.44,
+                  9.83,
+                  8.529
+                ]
+              },
+              "payloadBytes": 12299,
+              "size": 100
+            }
+          }
+        }
+      },
+      "http": {
+        "cards": {
+          "firstRequestMs": 9.904,
+          "queries": {
+            "list": {
+              "cold": {
+                "n": 3,
+                "min": 6.896,
+                "median": 7.816,
+                "mean": 7.697,
+                "p95": 8.322,
+                "max": 8.379,
+                "values": [
+                  8.379,
+                  7.816,
+                  6.896
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.565,
+                "median": 1.722,
+                "mean": 2.006,
+                "p95": 3.371,
+                "max": 4.072,
+                "values": [
+                  1.722,
+                  1.648,
+                  1.576,
+                  1.565,
+                  1.736,
+                  1.723,
+                  4.072
+                ]
+              }
+            },
+            "page": {
+              "cold": {
+                "n": 3,
+                "min": 7.09,
+                "median": 8.077,
+                "mean": 8.266,
+                "p95": 9.475,
+                "max": 9.63,
+                "values": [
+                  7.09,
+                  9.63,
+                  8.077
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.381,
+                "median": 1.466,
+                "mean": 1.73,
+                "p95": 2.761,
+                "max": 3.19,
+                "values": [
+                  3.19,
+                  1.761,
+                  1.466,
+                  1.381,
+                  1.401,
+                  1.428,
+                  1.486
+                ]
+              }
+            },
+            "sortedPage": {
+              "cold": {
+                "n": 3,
+                "min": 6.768,
+                "median": 8.464,
+                "mean": 8.136,
+                "p95": 9.105,
+                "max": 9.177,
+                "values": [
+                  9.177,
+                  6.768,
+                  8.464
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.846,
+                "median": 0.901,
+                "mean": 1.213,
+                "p95": 2.429,
+                "max": 3.035,
+                "values": [
+                  3.035,
+                  1.015,
+                  0.901,
+                  0.897,
+                  0.915,
+                  0.885,
+                  0.846
+                ]
+              }
+            },
+            "filterDue": {
+              "cold": {
+                "n": 3,
+                "min": 6.9,
+                "median": 7.927,
+                "mean": 7.909,
+                "p95": 8.802,
+                "max": 8.899,
+                "values": [
+                  7.927,
+                  6.9,
+                  8.899
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.362,
+                "median": 1.403,
+                "mean": 2.148,
+                "p95": 4.172,
+                "max": 4.771,
+                "values": [
+                  1.403,
+                  1.362,
+                  1.403,
+                  1.382,
+                  2.775,
+                  1.942,
+                  4.771
+                ]
+              }
+            },
+            "filterEq": {
+              "cold": {
+                "n": 3,
+                "min": 6.823,
+                "median": 9.543,
+                "mean": 9.547,
+                "p95": 12.001,
+                "max": 12.274,
+                "values": [
+                  6.823,
+                  12.274,
+                  9.543
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.232,
+                "median": 1.3,
+                "mean": 1.603,
+                "p95": 2.761,
+                "max": 3.299,
+                "values": [
+                  1.232,
+                  1.3,
+                  1.322,
+                  1.285,
+                  1.274,
+                  1.505,
+                  3.299
+                ]
+              }
+            },
+            "ids40": {
+              "cold": {
+                "n": 3,
+                "min": 5.837,
+                "median": 6.334,
+                "mean": 6.485,
+                "p95": 7.188,
+                "max": 7.283,
+                "values": [
+                  6.334,
+                  5.837,
+                  7.283
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.615,
+                "median": 0.631,
+                "mean": 0.64,
+                "p95": 0.7,
+                "max": 0.725,
+                "values": [
+                  0.616,
+                  0.616,
+                  0.636,
+                  0.631,
+                  0.615,
+                  0.725,
+                  0.64
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 26.704,
+              "warm": {
+                "n": 5,
+                "min": 11.07,
+                "median": 11.876,
+                "mean": 13.247,
+                "p95": 18.286,
+                "max": 19.782,
+                "values": [
+                  11.07,
+                  12.302,
+                  11.876,
+                  11.206,
+                  19.782
+                ]
+              },
+              "payloadBytes": 785
+            },
+            "batch100": {
+              "coldFirstMs": 28.534,
+              "warm": {
+                "n": 5,
+                "min": 11.483,
+                "median": 12.348,
+                "mean": 12.99,
+                "p95": 14.682,
+                "max": 14.788,
+                "values": [
+                  14.788,
+                  14.257,
+                  12.073,
+                  12.348,
+                  11.483
+                ]
+              },
+              "payloadBytes": 7899,
+              "size": 100
+            }
+          }
+        },
+        "tasks": {
+          "queries": {
+            "filterDone": {
+              "cold": {
+                "n": 3,
+                "min": 3.638,
+                "median": 4.892,
+                "mean": 5.037,
+                "p95": 6.413,
+                "max": 6.582,
+                "values": [
+                  4.892,
+                  6.582,
+                  3.638
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.752,
+                "median": 0.775,
+                "mean": 0.977,
+                "p95": 1.604,
+                "max": 1.848,
+                "values": [
+                  0.775,
+                  0.752,
+                  0.755,
+                  0.759,
+                  1.037,
+                  1.848,
+                  0.915
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 12.671,
+              "warm": {
+                "n": 5,
+                "min": 8.406,
+                "median": 9.208,
+                "mean": 9.105,
+                "p95": 9.748,
+                "max": 9.748,
+                "values": [
+                  9.747,
+                  8.406,
+                  9.208,
+                  8.418,
+                  9.748
+                ]
+              },
+              "payloadBytes": 259
+            },
+            "batch100": {
+              "coldFirstMs": 12.758,
+              "warm": {
+                "n": 5,
+                "min": 8.749,
+                "median": 9.924,
+                "mean": 9.882,
+                "p95": 10.873,
+                "max": 10.993,
+                "values": [
+                  8.749,
+                  9.924,
+                  9.352,
+                  10.392,
+                  10.993
+                ]
+              },
+              "payloadBytes": 12299,
+              "size": 100
+            }
+          }
+        }
+      },
+      "serverStartMs": 11.947,
+      "files": {
+        "cards": {
+          "path": "library/collections/cards.json",
+          "seedBytes": 762367,
+          "afterWritesBytes": 762475
+        },
+        "tasks": {
+          "path": "tasks/tasks.json",
+          "seedBytes": 238001,
+          "afterWritesBytes": 246507
+        }
+      }
+    },
+    "10000": {
+      "records": 10000,
+      "seed": {
+        "cardsMs": 68.854,
+        "tasksMs": 21.412
+      },
+      "memory": {
+        "gcExposed": true,
+        "checkpoints": {
+          "baseline": {
+            "rss": 54763520,
+            "heapTotal": 9048064,
+            "heapUsed": 6560480,
+            "external": 3155424,
+            "arrayBuffers": 147343
+          },
+          "repoCardsLoaded": {
+            "rss": 71913472,
+            "heapTotal": 25300992,
+            "heapUsed": 15783992,
+            "external": 3155464,
+            "arrayBuffers": 147343
+          },
+          "repoTasksLoaded": {
+            "rss": 84103168,
+            "heapTotal": 29233152,
+            "heapUsed": 19269384,
+            "external": 3155464,
+            "arrayBuffers": 147343
+          },
+          "repoAfterQueries": {
+            "rss": 178077696,
+            "heapTotal": 61214720,
+            "heapUsed": 9356144,
+            "external": 3149005,
+            "arrayBuffers": 147487
+          },
+          "repoAfterWrites": {
+            "rss": 178618368,
+            "heapTotal": 45424640,
+            "heapUsed": 10160000,
+            "external": 3149005,
+            "arrayBuffers": 147487
+          },
+          "repoAfterClose": {
+            "rss": 178679808,
+            "heapTotal": 45424640,
+            "heapUsed": 10129416,
+            "external": 3149005,
+            "arrayBuffers": 147487
+          },
+          "httpCardsLoaded": {
+            "rss": 181379072,
+            "heapTotal": 42270720,
+            "heapUsed": 15956912,
+            "external": 3341205,
+            "arrayBuffers": 385609
+          },
+          "httpTasksLoaded": {
+            "rss": 180998144,
+            "heapTotal": 42602496,
+            "heapUsed": 19238648,
+            "external": 3263920,
+            "arrayBuffers": 308324
+          },
+          "httpAfterQueries": {
+            "rss": 207360000,
+            "heapTotal": 60690432,
+            "heapUsed": 10814320,
+            "external": 3326948,
+            "arrayBuffers": 371352
+          },
+          "httpAfterWrites": {
+            "rss": 207384576,
+            "heapTotal": 45424640,
+            "heapUsed": 11442384,
+            "external": 3285074,
+            "arrayBuffers": 329478
+          },
+          "httpAfterClose": {
+            "rss": 206966784,
+            "heapTotal": 41291776,
+            "heapUsed": 7274360,
+            "external": 3285074,
+            "arrayBuffers": 329478
+          }
+        }
+      },
+      "repoStats": {
+        "loads": 121,
+        "hits": 94,
+        "misses": 27,
+        "writes": 24,
+        "writeFailures": 0,
+        "invalidations": 26,
+        "queries": 95,
+        "queryHits": 40,
+        "sortHits": 10,
+        "eqIndexBuilds": 6,
+        "idIndexHits": 7,
+        "cached": 1,
+        "queued": 0,
+        "active": 0,
+        "queryCacheEntries": 1,
+        "sortCacheEntries": 0,
+        "eqIndexFields": 0
+      },
+      "repo": {
+        "cards": {
+          "coldReadMs": 44.941,
+          "queries": {
+            "list": {
+              "cold": {
+                "n": 3,
+                "min": 34.467,
+                "median": 36.313,
+                "mean": 38.205,
+                "p95": 43.082,
+                "max": 43.834,
+                "values": [
+                  34.467,
+                  36.313,
+                  43.834
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.142,
+                "median": 0.18,
+                "mean": 0.18,
+                "p95": 0.218,
+                "max": 0.232,
+                "values": [
+                  0.18,
+                  0.18,
+                  0.184,
+                  0.232,
+                  0.181,
+                  0.142,
+                  0.164
+                ]
+              }
+            },
+            "page": {
+              "cold": {
+                "n": 3,
+                "min": 32.034,
+                "median": 34.529,
+                "mean": 35.573,
+                "p95": 39.592,
+                "max": 40.155,
+                "values": [
+                  32.034,
+                  40.155,
+                  34.529
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.083,
+                "median": 0.106,
+                "mean": 0.108,
+                "p95": 0.128,
+                "max": 0.129,
+                "values": [
+                  0.129,
+                  0.086,
+                  0.122,
+                  0.124,
+                  0.106,
+                  0.083,
+                  0.105
+                ]
+              }
+            },
+            "sortedPage": {
+              "cold": {
+                "n": 3,
+                "min": 44.538,
+                "median": 50.658,
+                "mean": 49.661,
+                "p95": 53.476,
+                "max": 53.789,
+                "values": [
+                  53.789,
+                  50.658,
+                  44.538
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.121,
+                "median": 0.124,
+                "mean": 0.127,
+                "p95": 0.138,
+                "max": 0.141,
+                "values": [
+                  0.141,
+                  0.124,
+                  0.124,
+                  0.131,
+                  0.127,
+                  0.121,
+                  0.121
+                ]
+              }
+            },
+            "filterDue": {
+              "cold": {
+                "n": 3,
+                "min": 35.163,
+                "median": 39.692,
+                "mean": 40.498,
+                "p95": 45.943,
+                "max": 46.637,
+                "values": [
+                  35.163,
+                  46.637,
+                  39.692
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.121,
+                "median": 0.128,
+                "mean": 0.13,
+                "p95": 0.142,
+                "max": 0.145,
+                "values": [
+                  0.145,
+                  0.132,
+                  0.128,
+                  0.136,
+                  0.121,
+                  0.125,
+                  0.123
+                ]
+              }
+            },
+            "filterEq": {
+              "cold": {
+                "n": 3,
+                "min": 35.96,
+                "median": 50.659,
+                "mean": 46.937,
+                "p95": 53.838,
+                "max": 54.192,
+                "values": [
+                  35.96,
+                  54.192,
+                  50.659
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.095,
+                "median": 0.126,
+                "mean": 0.124,
+                "p95": 0.144,
+                "max": 0.149,
+                "values": [
+                  0.128,
+                  0.149,
+                  0.112,
+                  0.126,
+                  0.125,
+                  0.131,
+                  0.095
+                ]
+              }
+            },
+            "ids40": {
+              "cold": {
+                "n": 3,
+                "min": 36.139,
+                "median": 38.752,
+                "mean": 41.373,
+                "p95": 48.179,
+                "max": 49.227,
+                "values": [
+                  36.139,
+                  49.227,
+                  38.752
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.123,
+                "median": 0.136,
+                "mean": 0.149,
+                "p95": 0.195,
+                "max": 0.2,
+                "values": [
+                  0.2,
+                  0.183,
+                  0.137,
+                  0.123,
+                  0.131,
+                  0.136,
+                  0.13
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 86.051,
+              "warm": {
+                "n": 5,
+                "min": 40.322,
+                "median": 41.004,
+                "mean": 41.137,
+                "p95": 42.195,
+                "max": 42.354,
+                "values": [
+                  40.447,
+                  40.322,
+                  41.557,
+                  42.354,
+                  41.004
+                ]
+              },
+              "payloadBytes": 779
+            },
+            "batch100": {
+              "coldFirstMs": 73.07,
+              "warm": {
+                "n": 5,
+                "min": 38.336,
+                "median": 40.423,
+                "mean": 43.213,
+                "p95": 50.564,
+                "max": 51.909,
+                "values": [
+                  38.336,
+                  51.909,
+                  40.423,
+                  45.186,
+                  40.209
+                ]
+              },
+              "payloadBytes": 7899,
+              "size": 100
+            }
+          }
+        },
+        "tasks": {
+          "coldReadMs": 15.075,
+          "queries": {
+            "filterDone": {
+              "cold": {
+                "n": 3,
+                "min": 15.41,
+                "median": 16.017,
+                "mean": 18.419,
+                "p95": 23.049,
+                "max": 23.831,
+                "values": [
+                  23.831,
+                  15.41,
+                  16.017
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.122,
+                "median": 0.129,
+                "mean": 0.137,
+                "p95": 0.163,
+                "max": 0.166,
+                "values": [
+                  0.135,
+                  0.127,
+                  0.166,
+                  0.125,
+                  0.122,
+                  0.154,
+                  0.129
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 38.741,
+              "warm": {
+                "n": 5,
+                "min": 17.05,
+                "median": 17.754,
+                "mean": 17.578,
+                "p95": 17.926,
+                "max": 17.927,
+                "values": [
+                  17.924,
+                  17.236,
+                  17.927,
+                  17.754,
+                  17.05
+                ]
+              },
+              "payloadBytes": 226
+            },
+            "batch100": {
+              "coldFirstMs": 31.123,
+              "warm": {
+                "n": 5,
+                "min": 17.754,
+                "median": 18.012,
+                "mean": 18.539,
+                "p95": 20.069,
+                "max": 20.437,
+                "values": [
+                  17.895,
+                  17.754,
+                  18.6,
+                  20.437,
+                  18.012
+                ]
+              },
+              "payloadBytes": 12299,
+              "size": 100
+            }
+          }
+        }
+      },
+      "http": {
+        "cards": {
+          "firstRequestMs": 39.126,
+          "queries": {
+            "list": {
+              "cold": {
+                "n": 3,
+                "min": 37.007,
+                "median": 41.155,
+                "mean": 40.912,
+                "p95": 44.232,
+                "max": 44.574,
+                "values": [
+                  37.007,
+                  41.155,
+                  44.574
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.64,
+                "median": 1.738,
+                "mean": 1.98,
+                "p95": 2.881,
+                "max": 3.276,
+                "values": [
+                  1.892,
+                  1.738,
+                  1.688,
+                  1.67,
+                  1.64,
+                  1.958,
+                  3.276
+                ]
+              }
+            },
+            "page": {
+              "cold": {
+                "n": 3,
+                "min": 38.175,
+                "median": 42.46,
+                "mean": 42.521,
+                "p95": 46.482,
+                "max": 46.929,
+                "values": [
+                  46.929,
+                  38.175,
+                  42.46
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.565,
+                "median": 1.633,
+                "mean": 2.027,
+                "p95": 3.529,
+                "max": 4.273,
+                "values": [
+                  1.678,
+                  1.633,
+                  1.627,
+                  1.565,
+                  4.273,
+                  1.793,
+                  1.622
+                ]
+              }
+            },
+            "sortedPage": {
+              "cold": {
+                "n": 3,
+                "min": 44.037,
+                "median": 45.835,
+                "mean": 49.976,
+                "p95": 58.633,
+                "max": 60.055,
+                "values": [
+                  45.835,
+                  44.037,
+                  60.055
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.962,
+                "median": 1.019,
+                "mean": 2.134,
+                "p95": 6.32,
+                "max": 8.469,
+                "values": [
+                  1.019,
+                  0.99,
+                  0.962,
+                  1.307,
+                  8.469,
+                  1.22,
+                  0.969
+                ]
+              }
+            },
+            "filterDue": {
+              "cold": {
+                "n": 3,
+                "min": 36.448,
+                "median": 41.3,
+                "mean": 41.221,
+                "p95": 45.453,
+                "max": 45.915,
+                "values": [
+                  36.448,
+                  41.3,
+                  45.915
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.428,
+                "median": 1.501,
+                "mean": 1.754,
+                "p95": 2.605,
+                "max": 2.998,
+                "values": [
+                  1.428,
+                  2.998,
+                  1.687,
+                  1.501,
+                  1.495,
+                  1.673,
+                  1.498
+                ]
+              }
+            },
+            "filterEq": {
+              "cold": {
+                "n": 3,
+                "min": 43.822,
+                "median": 44.885,
+                "mean": 46.059,
+                "p95": 49.011,
+                "max": 49.47,
+                "values": [
+                  49.47,
+                  44.885,
+                  43.822
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.299,
+                "median": 1.557,
+                "mean": 1.601,
+                "p95": 2.093,
+                "max": 2.315,
+                "values": [
+                  1.34,
+                  1.299,
+                  1.568,
+                  1.551,
+                  1.557,
+                  1.575,
+                  2.315
+                ]
+              }
+            },
+            "ids40": {
+              "cold": {
+                "n": 3,
+                "min": 38.193,
+                "median": 41.001,
+                "mean": 42.793,
+                "p95": 48.367,
+                "max": 49.185,
+                "values": [
+                  49.185,
+                  38.193,
+                  41.001
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.623,
+                "median": 0.685,
+                "mean": 1.698,
+                "p95": 5.59,
+                "max": 7.55,
+                "values": [
+                  1.019,
+                  7.55,
+                  0.734,
+                  0.685,
+                  0.623,
+                  0.65,
+                  0.627
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 73.557,
+              "warm": {
+                "n": 5,
+                "min": 40.048,
+                "median": 44.208,
+                "mean": 43.304,
+                "p95": 45.123,
+                "max": 45.236,
+                "values": [
+                  44.208,
+                  40.048,
+                  42.356,
+                  45.236,
+                  44.672
+                ]
+              },
+              "payloadBytes": 779
+            },
+            "batch100": {
+              "coldFirstMs": 78.884,
+              "warm": {
+                "n": 5,
+                "min": 42.086,
+                "median": 44.719,
+                "mean": 44.488,
+                "p95": 47.142,
+                "max": 47.555,
+                "values": [
+                  42.588,
+                  44.719,
+                  42.086,
+                  45.492,
+                  47.555
+                ]
+              },
+              "payloadBytes": 7899,
+              "size": 100
+            }
+          }
+        },
+        "tasks": {
+          "queries": {
+            "filterDone": {
+              "cold": {
+                "n": 3,
+                "min": 17.914,
+                "median": 17.915,
+                "mean": 18.087,
+                "p95": 18.381,
+                "max": 18.433,
+                "values": [
+                  17.915,
+                  18.433,
+                  17.914
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.729,
+                "median": 0.795,
+                "mean": 0.817,
+                "p95": 1.014,
+                "max": 1.096,
+                "values": [
+                  1.096,
+                  0.823,
+                  0.807,
+                  0.795,
+                  0.733,
+                  0.729,
+                  0.732
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 39.465,
+              "warm": {
+                "n": 5,
+                "min": 18.211,
+                "median": 19.281,
+                "mean": 19.531,
+                "p95": 20.606,
+                "max": 20.667,
+                "values": [
+                  19.136,
+                  18.211,
+                  20.667,
+                  19.281,
+                  20.361
+                ]
+              },
+              "payloadBytes": 226
+            },
+            "batch100": {
+              "coldFirstMs": 34.969,
+              "warm": {
+                "n": 5,
+                "min": 19.871,
+                "median": 23.065,
+                "mean": 22.578,
+                "p95": 25.328,
+                "max": 25.838,
+                "values": [
+                  23.065,
+                  23.291,
+                  25.838,
+                  20.823,
+                  19.871
+                ]
+              },
+              "payloadBytes": 12299,
+              "size": 100
+            }
+          }
+        }
+      },
+      "serverStartMs": 14.481,
+      "files": {
+        "cards": {
+          "path": "library/collections/cards.json",
+          "seedBytes": 7623712,
+          "afterWritesBytes": 7623817
+        },
+        "tasks": {
+          "path": "tasks/tasks.json",
+          "seedBytes": 2418730,
+          "afterWritesBytes": 2427238
+        }
+      }
+    },
+    "50000": {
+      "records": 50000,
+      "seed": {
+        "cardsMs": 268.687,
+        "tasksMs": 96.837
+      },
+      "memory": {
+        "gcExposed": true,
+        "checkpoints": {
+          "baseline": {
+            "rss": 54976512,
+            "heapTotal": 9048064,
+            "heapUsed": 6560344,
+            "external": 3155424,
+            "arrayBuffers": 147343
+          },
+          "repoCardsLoaded": {
+            "rss": 135524352,
+            "heapTotal": 87306240,
+            "heapUsed": 52451408,
+            "external": 3155464,
+            "arrayBuffers": 147343
+          },
+          "repoTasksLoaded": {
+            "rss": 157175808,
+            "heapTotal": 87707648,
+            "heapUsed": 69945128,
+            "external": 3155464,
+            "arrayBuffers": 147343
+          },
+          "repoAfterQueries": {
+            "rss": 297439232,
+            "heapTotal": 76505088,
+            "heapUsed": 23996984,
+            "external": 3149005,
+            "arrayBuffers": 147487
+          },
+          "repoAfterWrites": {
+            "rss": 302444544,
+            "heapTotal": 61358080,
+            "heapUsed": 25299752,
+            "external": 3149005,
+            "arrayBuffers": 147487
+          },
+          "repoAfterClose": {
+            "rss": 302575616,
+            "heapTotal": 61358080,
+            "heapUsed": 25292808,
+            "external": 3149005,
+            "arrayBuffers": 147487
+          },
+          "httpCardsLoaded": {
+            "rss": 282873856,
+            "heapTotal": 58925056,
+            "heapUsed": 52616624,
+            "external": 3341205,
+            "arrayBuffers": 385609
+          },
+          "httpTasksLoaded": {
+            "rss": 303886336,
+            "heapTotal": 72765440,
+            "heapUsed": 69906944,
+            "external": 3263920,
+            "arrayBuffers": 308324
+          },
+          "httpAfterQueries": {
+            "rss": 309571584,
+            "heapTotal": 77291520,
+            "heapUsed": 25340720,
+            "external": 3325545,
+            "arrayBuffers": 371354
+          },
+          "httpAfterWrites": {
+            "rss": 334938112,
+            "heapTotal": 62930944,
+            "heapUsed": 26543416,
+            "external": 3283669,
+            "arrayBuffers": 329478
+          },
+          "httpAfterClose": {
+            "rss": 332582912,
+            "heapTotal": 43651072,
+            "heapUsed": 7195928,
+            "external": 3283669,
+            "arrayBuffers": 329478
+          }
+        }
+      },
+      "repoStats": {
+        "loads": 121,
+        "hits": 94,
+        "misses": 27,
+        "writes": 24,
+        "writeFailures": 0,
+        "invalidations": 26,
+        "queries": 95,
+        "queryHits": 40,
+        "sortHits": 10,
+        "eqIndexBuilds": 6,
+        "idIndexHits": 7,
+        "cached": 1,
+        "queued": 0,
+        "active": 0,
+        "queryCacheEntries": 1,
+        "sortCacheEntries": 0,
+        "eqIndexFields": 0
+      },
+      "repo": {
+        "cards": {
+          "coldReadMs": 220.41,
+          "queries": {
+            "list": {
+              "cold": {
+                "n": 3,
+                "min": 193.492,
+                "median": 207.948,
+                "mean": 211.375,
+                "p95": 230.212,
+                "max": 232.686,
+                "values": [
+                  207.948,
+                  232.686,
+                  193.492
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.103,
+                "median": 0.111,
+                "mean": 0.115,
+                "p95": 0.129,
+                "max": 0.129,
+                "values": [
+                  0.111,
+                  0.104,
+                  0.103,
+                  0.129,
+                  0.106,
+                  0.127,
+                  0.125
+                ]
+              }
+            },
+            "page": {
+              "cold": {
+                "n": 3,
+                "min": 193.413,
+                "median": 196.357,
+                "mean": 217.618,
+                "p95": 256.41,
+                "max": 263.082,
+                "values": [
+                  196.357,
+                  263.082,
+                  193.413
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.165,
+                "median": 0.177,
+                "mean": 0.178,
+                "p95": 0.193,
+                "max": 0.198,
+                "values": [
+                  0.181,
+                  0.181,
+                  0.198,
+                  0.174,
+                  0.177,
+                  0.167,
+                  0.165
+                ]
+              }
+            },
+            "sortedPage": {
+              "cold": {
+                "n": 3,
+                "min": 242.45,
+                "median": 245.411,
+                "mean": 262.2,
+                "p95": 293.406,
+                "max": 298.739,
+                "values": [
+                  242.45,
+                  298.739,
+                  245.411
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.128,
+                "median": 0.13,
+                "mean": 0.132,
+                "p95": 0.139,
+                "max": 0.14,
+                "values": [
+                  0.14,
+                  0.128,
+                  0.135,
+                  0.13,
+                  0.137,
+                  0.13,
+                  0.128
+                ]
+              }
+            },
+            "filterDue": {
+              "cold": {
+                "n": 3,
+                "min": 196.103,
+                "median": 204.889,
+                "mean": 217.068,
+                "p95": 245.681,
+                "max": 250.213,
+                "values": [
+                  196.103,
+                  250.213,
+                  204.889
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.123,
+                "median": 0.132,
+                "mean": 0.132,
+                "p95": 0.149,
+                "max": 0.153,
+                "values": [
+                  0.153,
+                  0.139,
+                  0.132,
+                  0.134,
+                  0.123,
+                  0.123,
+                  0.123
+                ]
+              }
+            },
+            "filterEq": {
+              "cold": {
+                "n": 3,
+                "min": 199.134,
+                "median": 205.47,
+                "mean": 213.08,
+                "p95": 231.719,
+                "max": 234.636,
+                "values": [
+                  199.134,
+                  234.636,
+                  205.47
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.162,
+                "median": 0.165,
+                "mean": 0.169,
+                "p95": 0.183,
+                "max": 0.184,
+                "values": [
+                  0.168,
+                  0.162,
+                  0.163,
+                  0.165,
+                  0.163,
+                  0.18,
+                  0.184
+                ]
+              }
+            },
+            "ids40": {
+              "cold": {
+                "n": 3,
+                "min": 201.33,
+                "median": 207.009,
+                "mean": 211.626,
+                "p95": 224.586,
+                "max": 226.539,
+                "values": [
+                  201.33,
+                  226.539,
+                  207.009
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.126,
+                "median": 0.131,
+                "mean": 0.142,
+                "p95": 0.183,
+                "max": 0.198,
+                "values": [
+                  0.198,
+                  0.149,
+                  0.134,
+                  0.131,
+                  0.127,
+                  0.127,
+                  0.126
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 357.249,
+              "warm": {
+                "n": 5,
+                "min": 168.169,
+                "median": 188.803,
+                "mean": 184.998,
+                "p95": 202.22,
+                "max": 205.443,
+                "values": [
+                  205.443,
+                  189.328,
+                  188.803,
+                  173.245,
+                  168.169
+                ]
+              },
+              "payloadBytes": 721
+            },
+            "batch100": {
+              "coldFirstMs": 369.778,
+              "warm": {
+                "n": 5,
+                "min": 167.607,
+                "median": 178.919,
+                "mean": 187.791,
+                "p95": 211.592,
+                "max": 214.539,
+                "values": [
+                  178.919,
+                  199.806,
+                  167.607,
+                  214.539,
+                  178.086
+                ]
+              },
+              "payloadBytes": 7899,
+              "size": 100
+            }
+          }
+        },
+        "tasks": {
+          "coldReadMs": 65.098,
+          "queries": {
+            "filterDone": {
+              "cold": {
+                "n": 3,
+                "min": 71.298,
+                "median": 76.116,
+                "mean": 75.298,
+                "p95": 78.244,
+                "max": 78.481,
+                "values": [
+                  71.298,
+                  78.481,
+                  76.116
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.139,
+                "median": 0.162,
+                "mean": 0.162,
+                "p95": 0.175,
+                "max": 0.179,
+                "values": [
+                  0.139,
+                  0.179,
+                  0.162,
+                  0.166,
+                  0.162,
+                  0.166,
+                  0.158
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 147.051,
+              "warm": {
+                "n": 5,
+                "min": 62.855,
+                "median": 72.346,
+                "mean": 70.206,
+                "p95": 76.146,
+                "max": 76.548,
+                "values": [
+                  72.346,
+                  74.535,
+                  62.855,
+                  64.744,
+                  76.548
+                ]
+              },
+              "payloadBytes": 202
+            },
+            "batch100": {
+              "coldFirstMs": 134.879,
+              "warm": {
+                "n": 5,
+                "min": 63.42,
+                "median": 65.941,
+                "mean": 69.55,
+                "p95": 77.551,
+                "max": 78.391,
+                "values": [
+                  63.42,
+                  78.391,
+                  65.808,
+                  65.941,
+                  74.191
+                ]
+              },
+              "payloadBytes": 12299,
+              "size": 100
+            }
+          }
+        }
+      },
+      "http": {
+        "cards": {
+          "firstRequestMs": 197.435,
+          "queries": {
+            "list": {
+              "cold": {
+                "n": 3,
+                "min": 182.484,
+                "median": 188.817,
+                "mean": 198.143,
+                "p95": 219.697,
+                "max": 223.128,
+                "values": [
+                  182.484,
+                  223.128,
+                  188.817
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.587,
+                "median": 1.844,
+                "mean": 2.02,
+                "p95": 2.992,
+                "max": 3.413,
+                "values": [
+                  1.874,
+                  1.844,
+                  2.009,
+                  3.413,
+                  1.818,
+                  1.587,
+                  1.596
+                ]
+              }
+            },
+            "page": {
+              "cold": {
+                "n": 3,
+                "min": 187.896,
+                "median": 198.79,
+                "mean": 204.438,
+                "p95": 223.846,
+                "max": 226.63,
+                "values": [
+                  198.79,
+                  226.63,
+                  187.896
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.631,
+                "median": 1.783,
+                "mean": 1.959,
+                "p95": 2.781,
+                "max": 3.177,
+                "values": [
+                  1.694,
+                  1.779,
+                  1.79,
+                  1.783,
+                  3.177,
+                  1.859,
+                  1.631
+                ]
+              }
+            },
+            "sortedPage": {
+              "cold": {
+                "n": 3,
+                "min": 247.094,
+                "median": 258.738,
+                "mean": 261.724,
+                "p95": 277.278,
+                "max": 279.338,
+                "values": [
+                  258.738,
+                  279.338,
+                  247.094
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.928,
+                "median": 0.981,
+                "mean": 1.09,
+                "p95": 1.576,
+                "max": 1.827,
+                "values": [
+                  0.928,
+                  0.963,
+                  0.958,
+                  0.989,
+                  0.981,
+                  0.987,
+                  1.827
+                ]
+              }
+            },
+            "filterDue": {
+              "cold": {
+                "n": 3,
+                "min": 198.737,
+                "median": 210.719,
+                "mean": 214.581,
+                "p95": 231.93,
+                "max": 234.287,
+                "values": [
+                  210.719,
+                  234.287,
+                  198.737
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.327,
+                "median": 1.596,
+                "mean": 1.821,
+                "p95": 2.894,
+                "max": 3.167,
+                "values": [
+                  3.167,
+                  2.256,
+                  1.596,
+                  1.327,
+                  1.362,
+                  1.44,
+                  1.596
+                ]
+              }
+            },
+            "filterEq": {
+              "cold": {
+                "n": 3,
+                "min": 211.706,
+                "median": 215.524,
+                "mean": 223.534,
+                "p95": 240.588,
+                "max": 243.373,
+                "values": [
+                  211.706,
+                  243.373,
+                  215.524
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 1.502,
+                "median": 1.595,
+                "mean": 1.585,
+                "p95": 1.67,
+                "max": 1.688,
+                "values": [
+                  1.627,
+                  1.6,
+                  1.547,
+                  1.537,
+                  1.502,
+                  1.595,
+                  1.688
+                ]
+              }
+            },
+            "ids40": {
+              "cold": {
+                "n": 3,
+                "min": 201.921,
+                "median": 221.247,
+                "mean": 223.793,
+                "p95": 245.514,
+                "max": 248.211,
+                "values": [
+                  221.247,
+                  248.211,
+                  201.921
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.62,
+                "median": 0.694,
+                "mean": 0.688,
+                "p95": 0.743,
+                "max": 0.751,
+                "values": [
+                  0.751,
+                  0.663,
+                  0.694,
+                  0.724,
+                  0.62,
+                  0.698,
+                  0.665
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 397.307,
+              "warm": {
+                "n": 5,
+                "min": 174.31,
+                "median": 186.339,
+                "mean": 186.563,
+                "p95": 199.837,
+                "max": 202.351,
+                "values": [
+                  180.034,
+                  174.31,
+                  189.783,
+                  202.351,
+                  186.339
+                ]
+              },
+              "payloadBytes": 721
+            },
+            "batch100": {
+              "coldFirstMs": 360.726,
+              "warm": {
+                "n": 5,
+                "min": 169.101,
+                "median": 181.065,
+                "mean": 200.404,
+                "p95": 261.813,
+                "max": 277.458,
+                "values": [
+                  277.458,
+                  175.168,
+                  181.065,
+                  199.23,
+                  169.101
+                ]
+              },
+              "payloadBytes": 7899,
+              "size": 100
+            }
+          }
+        },
+        "tasks": {
+          "queries": {
+            "filterDone": {
+              "cold": {
+                "n": 3,
+                "min": 78.024,
+                "median": 80.067,
+                "mean": 81.413,
+                "p95": 85.538,
+                "max": 86.146,
+                "values": [
+                  86.146,
+                  78.024,
+                  80.067
+                ]
+              },
+              "hot": {
+                "n": 7,
+                "min": 0.72,
+                "median": 0.727,
+                "mean": 0.73,
+                "p95": 0.745,
+                "max": 0.747,
+                "values": [
+                  0.747,
+                  0.72,
+                  0.737,
+                  0.739,
+                  0.72,
+                  0.721,
+                  0.727
+                ]
+              }
+            }
+          },
+          "writes": {
+            "singlePut": {
+              "coldFirstMs": 151.758,
+              "warm": {
+                "n": 5,
+                "min": 55.692,
+                "median": 64.37,
+                "mean": 63.525,
+                "p95": 69.369,
+                "max": 69.536,
+                "values": [
+                  55.692,
+                  59.328,
+                  69.536,
+                  68.7,
+                  64.37
+                ]
+              },
+              "payloadBytes": 202
+            },
+            "batch100": {
+              "coldFirstMs": 121.088,
+              "warm": {
+                "n": 5,
+                "min": 57.051,
+                "median": 59.648,
+                "mean": 63.867,
+                "p95": 76.669,
+                "max": 80.046,
+                "values": [
+                  63.164,
+                  59.648,
+                  80.046,
+                  59.424,
+                  57.051
+                ]
+              },
+              "payloadBytes": 12299,
+              "size": 100
+            }
+          }
+        }
+      },
+      "serverStartMs": 14.79,
+      "files": {
+        "cards": {
+          "path": "library/collections/cards.json",
+          "seedBytes": 38191952,
+          "afterWritesBytes": 38192060
+        },
+        "tasks": {
+          "path": "tasks/tasks.json",
+          "seedBytes": 12203250,
+          "afterWritesBytes": 12211753
+        }
+      }
+    }
+  }
+}

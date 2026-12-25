@@ -8,7 +8,7 @@
 | 命令 | 做什么 | 何时跑 |
 |---|---|---|
 | `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / backup / security / client / cache / settings / tools 十一个套件） | 每次提交前 |
-| `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口）+ 并发写队列 + 单写者锁 + 恢复事务 + CollectionRepository（读缓存/写失败不污染）+ 查询引擎（ids/等值索引/排序缓存/500 组随机对拍） | 改 `dataStore.js`、`dataApi.js`、`server.js`、`dataWriteQueue.js`、`dataDirLock.js`、`restoreEngine.js`、`collectionRepository.js`、`collectionQuery.js`、备份恢复后 |
+| `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口）+ 并发写队列 + 单写者锁 + 恢复事务 + CollectionRepository（读缓存/写失败不污染）+ 查询引擎（ids/等值索引/排序缓存/500 组随机对拍）+ `perfStorage`（性能基准工具自测） | 改 `dataStore.js`、`dataApi.js`、`server.js`、`dataWriteQueue.js`、`dataDirLock.js`、`restoreEngine.js`、`collectionRepository.js`、`collectionQuery.js`、`tools/perf-storage.js`、备份恢复后 |
 | `npm run test:zip` | `zipStore.js` 读写与安全边界 | 改 `zipStore.js`、备份导入导出后 |
 | `npm run test:backup` | 模块备份脱敏（apiKey/tavilyKey）+ 随手记设置随备份导出/导入 | 改 `backupProvider.js`、`views/notes/backup.js`、`secrets.js` 后 |
 | `npm run test:security` | 网页抓取 SSRF 防护：IP 分类 / DNS 全地址校验 / pinned lookup / DNS rebinding / 重定向重校验 / 代理边界 | 改 `webFetchGuard.js`、`server.js` 的 `/api/web/fetch` 后 |
@@ -16,7 +16,7 @@
 | `npm run test:cache` | `CacheRegistry`：注册/事件过滤/错误隔离/attach/detach/统计单测 + 真实 `search`/`state`/`stats`/`review` 接线（dispatch 后缓存确实失效）+ 静态扫描（除 registry 外无直接 `wb:data-restored`/`wb:chunks-changed`/`wb:cards-changed` 监听） | 新增/修改前端内存缓存、改 `lib/cacheRegistry.js`、`views/library/{search,state,stats,review}.js` 后 |
 | `npm run test:settings` | 设置同步脏写检测：服务端 `x-wb-settings-rev` / 409 `SETTINGS_CONFLICT` / 并发 PUT 只成功一个 / 恢复后旧 rev 409；客户端 hydrate 基线、多标签冲突记录与持久化、`resolveSettingsConflict('server'/'local')`、idb 模式、app.js 接线 | 改 `dataApi.js` 的 settings 路由、`lib/settingsSync.js`、`app.js` 冲突 UI 后 |
 | `npm run test:library` | 图书馆纯函数：复习调度 `scheduler`、章节引导 `chapterEnd`、复习统计 `reviewStats`、LRU 缓存 | 改 `assets/js/views/library/study/*` 或 `lib/lruCache.js` 后 |
-| `npm run lint` | 全量 `node --check` 语法检查（220 个 JS/MJS） | 每次提交前 |
+| `npm run lint` | 全量 `node --check` 语法检查（JS/MJS） | 每次提交前 |
 | `npm run test:contracts` | 模块契约：manifest 字段、`data.summary()` 形状、`backup.export()` 信封 | 改 manifest / `data.js` / 备份后 |
 | `npm run build:check` | 构建前完整性：`package.json` 入口、`index.html` 引用、ESM 相对 import 全部可解析 | 改目录结构 / 移动文件后 |
 | `npm run check` | 以上全部（lint + contracts + build:check + 全量测试） | 阶段验收 / CI |
@@ -27,6 +27,7 @@ CI：`.github/workflows/ci.yml`（push / PR 自动跑 lint、contracts、tests�
 
 | 脚本 | 用途 | 说明 |
 |---|---|---|
+| `perf-storage.js`（`npm run perf:storage`） | 存储性能基准（阶段 4.7） | 在 `os.tmpdir()` 生成 1k/10k/50k 条 cards + tasks；仓库层 + HTTP 层；冷/热查询、单条 PUT、100 条 batch patch、JSON 体积、内存；每规模独立子进程（seed → 全新 measure，`--expose-gc`）。`--json [path]` 写完整结果；默认不写仓库文件。结果见 `docs/perf-storage-20261225.json` + `docs/PHASE-4-7-REPORT-20261225.md`；冒烟：`node tools/perf-storage.js --scales 200 --warmup 1 --reps 2 --cold 1 --writes 1` |
 | `cdp-run.js` | 用 CDP 在真实时间跑探针页 | `node tools/cdp-run.js "<url>" [timeoutMs]`；需先启动 `node server.js`（默认 8761）与 Edge |
 | `cdp-ui-matrix.js` | 30 屏 UI 截图矩阵 + 横向溢出/JS 错误检查 | 1280/1440/1920 × 浅/深 × 5 Tab；输出 `screenshots/ui-optimization/` |
 | `perf-baseline.js` | M1 性能基线采集（读 `performance` 埋点） | 结果见 `docs/perf-baseline-20261210.json`、`SELF-TEST.md` |

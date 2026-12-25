@@ -19,9 +19,11 @@
 | **`docs/PERF-CONTRACT.md`** | **性能契约**：C1–C5 五条规矩、性能预算表、新模块准入清单、桌面化路线（Electron） |
 | `docs/ARCHITECTURE-MODULES.md` | 模块化架构评估与决策记录（每模块 data 门面、备份信封、版本策略） |
 | `docs/UI-OPTIMIZATION-REPORT.md` | 图书馆 UI 优化与 30 屏截图矩阵验证报告 |
-| **`docs/SQLITE-MIGRATION-DESIGN.md`** | **SQLite 升级设计（只设计，不启用）**：何时迁移的量化判定、表结构/字段映射、迁移与回滚、备份恢复兼容、里程碑 |
+| **`docs/SQLITE-MIGRATION-DESIGN.md`** | **SQLite 升级设计（只设计，不启用）**：何时迁移的量化判定（已按 4.7 实测校准）、表结构/字段映射、迁移与回滚、备份恢复兼容、里程碑 |
+| **`docs/PHASE-4-7-REPORT-20261225.md`** | **存储性能基准报告（阶段 4.7）**：1k / 10k / 50k × 冷/热 × 仓库/HTTP 的查询、写入、文件体积、内存实测与 SQLite 迁移阈值校准 |
+| `docs/perf-storage-20261225.json` | 4.7 基准的完整结果数据（`npm run perf:storage -- --json …` 产出；含原始样本、内存检查点、方法配置） |
 | **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4.6 完成时）**：当前状态/提交记录/测试基线/下一步 4.7 待办/剩余任务/架构不变量/已知限制（新会话先读） |
-| `docs/PHASE-0…4-5-REPORT-2026122*.md` | 工程优化阶段 0–4.5 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| `docs/PHASE-0…4-7-REPORT-2026122*.md` | 工程优化阶段 0–4.7 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -113,8 +115,8 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，22 个文件 / 1400 断言）
-npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎
+npm test                 # 全量单测（零依赖 runner，23 个文件 / 1519 断言）
+npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎 / 性能基准工具
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
 npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
@@ -122,6 +124,7 @@ npm run test:security    # 网页抓取 SSRF：IP 分类 / DNS 校验 / 固定�
 npm run test:client      # 前端批量写入接入：1 次 /batch 代替 N 次 PUT/DELETE（假后端 + 请求计数）
 npm run test:cache       # CacheRegistry：统一失效入口单测 + 真实模块接线 + 静态扫描无孤立监听
 npm run test:settings    # 设置同步版本号/409 冲突：服务端语义 + 客户端多标签冲突/解决/持久化
+npm run perf:storage     # 存储性能基准（1k/10k/50k × 冷热 × 仓库/HTTP；临时目录，不碰 data/）
 npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
 npm run lint             # 全量 node --check 语法检查
 npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
@@ -300,6 +303,16 @@ export const data = {
   - 新增缓存必须 `registerCache(...)`；`npm run test:cache` 的静态扫描会拦住「又自己 addEventListener」的回归
     （`review.js` 数据恢复后的视图重载监听除外——那是 UI 刷新，不是缓存失效）。
   - `storage` 的 IDB 写缓存只在回滚模式使用，导入时自己 `cache.clear()`。
+- **存储性能基准（阶段 4.7）**：
+  - `tools/perf-storage.js`（`npm run perf:storage`）：在 `os.tmpdir()` 确定性生成 1,000 / 10,000 / 50,000 条
+    `library/cards` + `tasks/tasks`，分别走**仓库层**（进程内直接 `createCollectionRepository`）与
+    **HTTP 层**（真实 `startServer({port:0})` + keep-alive），记录冷/热查询（列表、分页、排序分页、范围/等值筛选、ids）、
+    单条 PUT、100 条 batch patch、JSON 文件体积、内存（独立子进程 + `--expose-gc`，baseline 为空载进程）；
+    结果 JSON + 报告：`docs/perf-storage-20261225.json`、`docs/PHASE-4-7-REPORT-20261225.md`。
+  - 实测：**10,000 条 cards（7.27MB）以内 JSON 仍舒适**（冷查 41–46ms、单条 PUT 44–45ms、热查 1.6–1.7ms）；
+    **50,000 条（36.42MB）命中 3 项 SQLite 迁移阈值**（集合规模 / 单条 PUT P95 200ms / 冷查询 P95 220–277ms），
+    达到设计文档「≥2 项才进入 SQLite 实施」的触发条件；阈值与触发点（约 3.5–4 万条）见
+    `docs/SQLITE-MIGRATION-DESIGN.md` §2。**当前仍不启用 SQLite**（无运行时代码变更）。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

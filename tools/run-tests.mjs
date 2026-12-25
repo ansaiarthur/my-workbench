@@ -39,7 +39,8 @@ const SUITES = {
     'tools/dataDirLock.test.mjs',
     'tools/restoreTransaction.test.mjs',
     'tools/collectionRepository.test.mjs',
-    'tools/collectionQuery.test.mjs'
+    'tools/collectionQuery.test.mjs',
+    'tools/perfStorage.test.mjs'
   ],
   zip: ['tools/zipStore.test.mjs'],
   library: [
