@@ -11,7 +11,7 @@
    与 Electron 37 内置的 Node 22.21.1 都能直接 `node --check` 任意 assets/js 下的 .js 文件。
    若某个旧版 Node 不支持，回退路径是把它当 stdin + --input-type=module 再查一次。
 
-   范围：assets/js、tools、electron、根目录 *.js。不扫 node_modules / dist-desktop /
+   范围：assets/js、tools、electron、dataApi、根目录 *.js。不扫 node_modules / dist-desktop /
    data / .desktop-userdata / 过期文件 / screenshots。
 
    用法：node tools/check-syntax.mjs [--quiet] */
@@ -39,7 +39,8 @@ function collect() {
       }
     }
   };
-  for (const d of ['assets/js', 'tools', 'electron']) walk(path.join(ROOT, d));
+  /* dataApi/ 是阶段 5.2e 拆出的 CJS 模块目录（dataApi.js 入口的同级目录），纳入语法检查 */
+  for (const d of ['assets/js', 'tools', 'electron', 'dataApi']) walk(path.join(ROOT, d));
   for (const ent of fs.readdirSync(ROOT, { withFileTypes: true })) {
     if (ent.isFile() && ent.name.endsWith('.js')) files.push(path.join(ROOT, ent.name));
   }

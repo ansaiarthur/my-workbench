@@ -27,8 +27,9 @@
 | **`docs/PHASE-5-2B-REPORT-20261226.md`** | **拆分 notes/index.js（阶段 5.2b）**：1307 行 → 入口 28 行 + 10 个职责模块（模块地图 / `view`+`ns` 状态所有权 / 无循环依赖）；7 个 notes 探针拆分前后基线对照 |
 | **`docs/PHASE-5-2C-REPORT-20261226.md`** | **拆分 library/state.js（阶段 5.2c）**：199 行 → 聚合门面 + `stateCore` / `dataAccess` / `appearance`（`state`/`bus`/`data` 门面/缓存/主题排版职责分离）；6 个探针拆分前后基线对照 |
 | **`docs/PHASE-5-2D-REPORT-20261226.md`** | **拆分 lib/storage.js + 修复迁移注释漂移（阶段 5.2d + 5.3）**：989 行 → 兼容入口 + `lib/storage/` 8 个职责模块（idbCore / idbCards / idbAdapter / serverClient / migrateFromIdb / serverAdapter / backupIO / facade）；重写当前存储架构与旧 IDB ↔ 服务端迁移关系；5 个探针基线对照 |
-| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到 5.2d + 5.3 完成）**：当前状态/提交记录/测试基线/阶段 5 进展与剩余计划/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
-| `docs/PHASE-0…5-2D-REPORT-2026122*.md` | 工程优化阶段 0–5.2d 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/PHASE-5-2E-REPORT-20261226.md`** | **拆分 dataApi.js（阶段 5.2e）**：850 行 → 53 行入口 + `dataApi/` 10 个 CJS 职责模块（shared / http / settings / manifest / collections / migration / binary / backup / restore / router）；8 个导出不变、0 循环依赖；7 个探针基线对照 |
+| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到 5.2e 完成，只剩 5.4）**：当前状态/提交记录/测试基线/阶段 5 进展与剩余计划/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
+| `docs/PHASE-0…5-2E-REPORT-2026122*.md` | 工程优化阶段 0–5.2e 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -62,6 +63,9 @@ node server.js            # 默认 http://127.0.0.1:8761
 ```
 my-workbench/
 ├── server.js                零依赖 Node：静态资源 + 本机令牌 + 唯一联网出口
+├── dataApi.js               数据接口兼容入口（8 个导出不变；阶段 5.2e 拆分后实现见 dataApi/）
+├── dataApi/                 数据接口 CJS 职责模块（10 个）：shared / http / settings / manifest / collections /
+│                            migration / binary / backup / restore / router
 ├── index.html               外壳：侧栏 / 顶栏 / #view / token meta
 ├── assets/css/
 │   ├── main.css             16 套主题变量与工作台基础样式（勿手改）
@@ -393,6 +397,20 @@ export const data = {
     `init()` 每次加载都会跑 → 5.4 待办）；详见 `docs/PHASE-5-2D-REPORT-20261226.md`。
   - 验证：`npm run check` 全绿；5 个探针（`_probe81/82/84/75/71`）基线 `beee402` 对照一致
     （81=37/3 —— 3 个 FAIL 是探针自身 Stage 5 旧边界断言，两边相同）；详见 `docs/PHASE-5-2D-REPORT-20261226.md`。
+- **数据接口拆分（阶段 5.2e）**：
+  - `dataApi.js`（850 行）改为 **53 行兼容入口**（原 8 个导出不变：`handle / HttpError / COLLECTIONS /
+    SETTINGS_SCOPES / gate / _restoreHooks / invalidateAllCollectionCaches / releaseRepository`）；实现拆到
+    `dataApi/` **10 个 CJS 模块**：`shared`（单例：writeQueue / dataGate / _restoreHooks / repositories + 常量）/
+    `http`（HttpError、safeSegment、resolveBinary、sendBinary、readRawBody、幂等删除）/ `settings`（GET/PUT +
+    x-wb-settings-rev 409）/ `manifest`（collectCounts + getManifest）/ `collections`（查询、单条 PUT/DELETE、
+    `/batch`）/ `migration`（import/verify + MIGRATION_BUFFERS）/ `binary`（books file/cover、index、fonts）/
+    `backup`（zip + 脱敏 + pruneBackups）/ `restore`（gate + wait + restoreEngine + invalidate）/ `router`（handle）。
+  - **0 循环依赖**；进程级单例只在 `shared.js` 一份；`_restoreHooks` 与 `dataStore.atomicWrite` 的测试注入点保持同一引用；
+    `zipStore` / `dataSecrets` / `restoreEngine` 仍函数内 lazy require；`tools/check-syntax.mjs` 扫描范围补上
+    `dataApi/`（lint 292 → 302）。
+  - 验证：`npm run check` 全绿；`dataApi` 111 / `dataConcurrency` 56 / `restoreTransaction` 138 / `collectionQuery` 71 /
+    `perfStorage` 119 全过；7 个探针（`_probe78/80/81/82/75/84/71`）基线 `256292a` 对照一致
+    （81=37/3 同上，两边相同）；详见 `docs/PHASE-5-2E-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
