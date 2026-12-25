@@ -28,8 +28,9 @@
 | **`docs/PHASE-5-2C-REPORT-20261226.md`** | **拆分 library/state.js（阶段 5.2c）**：199 行 → 聚合门面 + `stateCore` / `dataAccess` / `appearance`（`state`/`bus`/`data` 门面/缓存/主题排版职责分离）；6 个探针拆分前后基线对照 |
 | **`docs/PHASE-5-2D-REPORT-20261226.md`** | **拆分 lib/storage.js + 修复迁移注释漂移（阶段 5.2d + 5.3）**：989 行 → 兼容入口 + `lib/storage/` 8 个职责模块（idbCore / idbCards / idbAdapter / serverClient / migrateFromIdb / serverAdapter / backupIO / facade）；重写当前存储架构与旧 IDB ↔ 服务端迁移关系；5 个探针基线对照 |
 | **`docs/PHASE-5-2E-REPORT-20261226.md`** | **拆分 dataApi.js（阶段 5.2e）**：850 行 → 53 行入口 + `dataApi/` 10 个 CJS 职责模块（shared / http / settings / manifest / collections / migration / binary / backup / restore / router）；8 个导出不变、0 循环依赖；7 个探针基线对照 |
-| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到 5.2e 完成，只剩 5.4）**：当前状态/提交记录/测试基线/阶段 5 进展与剩余计划/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
-| `docs/PHASE-0…5-2E-REPORT-2026122*.md` | 工程优化阶段 0–5.2e 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/PHASE-5-4-REPORT-20261226.md`** | **迁移完成标记（阶段 5.4）**：`manifest` 新增 `migrationVersion=1` / `completedAt` / `legacySource='indexeddb'` + 逐模块 `status/snapshot/legacyCounts/fingerprint`；`POST /api/data/migration/{begin,complete}`（迁移前快照 `backups/pre-migration-*.zip`、中断恢复复用快照、complete 服务端独立核对 count 后才写标记）；`lib/migrationMarker.js` 的 `runMarkedMigration`；三 store 接入（旧库指纹未变跳过、变了补迁）；新测试 77 条 + `_probe86` 33/0 |
+| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到阶段 5 全部完成）**：当前状态/提交记录/测试基线/阶段 5 完成情况/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
+| `docs/PHASE-0…5-4-REPORT-2026122*.md` | 工程优化阶段 0–5.4 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -64,8 +65,8 @@ node server.js            # 默认 http://127.0.0.1:8761
 my-workbench/
 ├── server.js                零依赖 Node：静态资源 + 本机令牌 + 唯一联网出口
 ├── dataApi.js               数据接口兼容入口（8 个导出不变；阶段 5.2e 拆分后实现见 dataApi/）
-├── dataApi/                 数据接口 CJS 职责模块（10 个）：shared / http / settings / manifest / collections /
-│                            migration / binary / backup / restore / router
+├── dataApi/                 数据接口 CJS 职责模块（11 个）：shared / http / settings / manifest / collections /
+│                            migration / migrationMarker / binary / backup / restore / router
 ├── index.html               外壳：侧栏 / 顶栏 / #view / token meta
 ├── assets/css/
 │   ├── main.css             16 套主题变量与工作台基础样式（勿手改）
@@ -79,7 +80,8 @@ my-workbench/
 │   │   ├── chrome.js        侧栏导航 / 顶栏按 manifest 渲染
 │   │   └── icons.js         导航图标
 │   ├── lib/                 抽象层：storage / noteStore / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
-│   │   └── storage/         图书馆存储层（阶段 5.2d 拆分）：idbCore / idbCards / idbAdapter / serverClient / migrateFromIdb / serverAdapter / backupIO / facade
+│   │   ├── storage/         图书馆存储层（阶段 5.2d 拆分）：idbCore / idbCards / idbAdapter / serverClient / migrateFromIdb / serverAdapter / backupIO
+│   │   └── migrationMarker.js  旧 IndexedDB → 服务端迁移完成标记编排（阶段 5.4）：runMarkedMigration / stableFingerprint
 │   ├── foliate/             上游 MIT 库（已删 tts.js、裁掉 view.js 的 initTTS）
 │   ├── views/library/
 │   │   ├── manifest.js      模块元信息
@@ -141,7 +143,7 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，29 个文件 / 1905 断言）
+npm test                 # 全量单测（零依赖 runner，30 个文件 / 1982 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎 / 性能基准工具
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数：study/ 全部 9 个模块（scheduler/locate/anchor/cardGen/cardManage/companion/quality/chapterEnd/reviewStats）+ LRU
@@ -411,6 +413,22 @@ export const data = {
   - 验证：`npm run check` 全绿；`dataApi` 111 / `dataConcurrency` 56 / `restoreTransaction` 138 / `collectionQuery` 71 /
     `perfStorage` 119 全过；7 个探针（`_probe78/80/81/82/75/84/71`）基线 `256292a` 对照一致
     （81=37/3 同上，两边相同）；详见 `docs/PHASE-5-2E-REPORT-20261226.md`。
+- **迁移完成标记（阶段 5.4）**：
+  - `data/manifest.json` 新增顶层 `migrationVersion: 1` / `completedAt` / `legacySource: 'indexeddb'` 与
+    `migration{version, status:'in_progress'|'completed', startedAt, completedAt, snapshot, modules{library|notes|tasks{status, snapshot, legacyCounts, fingerprint}}}`；
+    顶层完成字段只在迁移 + 校验成功后写入。
+  - 新端点 `POST /api/data/migration/begin`（先拍迁移前快照 `backups/pre-migration-<stamp>-<module>.zip` → 写
+    `in_progress`；中断后重复 begin 复用未完成快照）与 `POST /api/data/migration/complete`（服务端用实时
+    `collectCounts` 独立核对「服务端 count ≥ 旧库 count」，不满足 → 409 不写标记）；`dataApi/migrationMarker.js`。
+  - 浏览器端 `lib/migrationMarker.js` 的 `runMarkedMigration`：读 manifest + 旧库 `count()` 指纹（`idbCore.storeCounts()`
+    / `noteStore.countLegacy()` / `taskStore.countLegacy()`，**不读记录体**）→ 已完成且指纹未变 → 直接跳过；
+    否则 begin → 按 id 合并（library：books/8 集合/chunks + 索引回读校验；notes/tasks：分页读服务端 id → 缺失走
+    `/batch`）→ 校验 → complete。旧库指纹变了（回滚 idb 写新数据 / 另一浏览器有旧数据）→ 不凭标记忽略，重新补迁。
+  - 同时把 `pickAdapter`/`activePromise`/`storage` 门面从 `storage/facade.js` 移回入口 `lib/storage.js`（删 `facade.js`）：
+    修复 5.2d 后探针 `?seed=`/`?migrate=` 共享 activePromise、旧库迁移断言空跑的问题。
+  - 验证：`npm run check` 全绿（30 文件 / 1982 断言，新增 `tools/migrationMarker.test.mjs` 77 条）；`_probe86` **33/0**
+    （基线 `2e4f8c2` 上 4 通过 / 7 失败 → 能检出特性）；`_probe79` ⑥ 按 5.4 语义更新（21/0）；详见
+    `docs/PHASE-5-4-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

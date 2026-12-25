@@ -16,6 +16,10 @@
                      （normalizeBatchOp / applyBatchOps，整批原子）
      migration.js    POST /api/data/migration/import（分批暂存 → 最后一批 replaceAll + manifest 日志）、
                      GET/POST /api/data/migration/verify
+     migrationMarker.js  POST /api/data/migration/{begin,complete}（阶段 5.4 迁移完成标记：
+                     迁移前快照 backups/pre-migration-*.zip、in_progress、完成标记 migrationVersion/
+                     completedAt/legacySource + 逐模块 legacyCounts/fingerprint；complete 前服务端独立
+                     核对实时 count ≥ 旧库 count，不通过 409 不写标记）
      binary.js       /api/data/library/books/<id>/file|cover、/library/index/<bookId>、/library/fonts/<name>
      backup.js       POST /api/data/backup（zipDirectory 跳过锁与 backups；默认脱敏；pruneBackups 保留 10 份）
      restore.js      POST /api/data/restore（gate 独占 → 等写队列空闲 → restoreEngine.performRestore →

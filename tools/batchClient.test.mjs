@@ -74,6 +74,19 @@ globalThis.fetch = async (url, opts = {}) => {
 
   if (method === 'GET' && p === '/api/data/library/cards') return listRes(db.cards, u.searchParams);
   if (method === 'GET' && p === '/api/data/library/books') return jsonRes(200, { items: [], total: 0, offset: 0, limit: 1000 });
+  /* 阶段 5.4：迁移完成标记端点（storage / noteStore / taskStore 首次 pickAdapter 时调用） */
+  if (method === 'GET' && p === '/api/data/manifest') {
+    return jsonRes(200, {
+      dataVersion: 1, migrations: [],
+      counts: { library: {}, notes: { notes: db.notes.size }, tasks: { tasks: db.tasks.size } }
+    });
+  }
+  if (method === 'POST' && p === '/api/data/migration/begin') {
+    return jsonRes(200, { ok: true, snapshot: 'backups/pre-migration-test.zip', resumed: false, startedAt: new Date().toISOString() });
+  }
+  if (method === 'POST' && p === '/api/data/migration/complete') {
+    return jsonRes(200, { ok: true, completedAt: new Date().toISOString(), migrationVersion: 1 });
+  }
   if (method === 'POST' && p === '/api/data/library/cards/batch') {
     if (failNextBatchStatus) { const s = failNextBatchStatus; failNextBatchStatus = 0; return jsonRes(s, { error: 'simulated batch failure' }); }
     return applyOps(db.cards, body.ops);

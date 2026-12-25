@@ -5,6 +5,7 @@
    抛 HttpError 由 server.js 统一转 JSON 错误响应（e instanceof dataApi.HttpError）。
    路径：/api/data/<...>，先 decodeURIComponent（畸形转义 → 400），再分派：
      manifest / settings/* / backup / restore / migration/{import,verify} /
+     migration/{begin,complete}（阶段 5.4 迁移完成标记，见 migrationMarker.js）/
      library/books/<id>/{file,cover} / library/index/<bookId> / library/fonts/<name> /
      <module>/<collection>[/<id>|/batch]（COLLECTIONS 白名单）。 */
 'use strict';
@@ -17,6 +18,7 @@ const { handleCollection } = require('./collections.js');
 const { handleBackup } = require('./backup.js');
 const { handleRestore } = require('./restore.js');
 const { handleMigrationImport, handleMigrationVerify } = require('./migration.js');
+const { handleMigrationBegin, handleMigrationComplete } = require('./migrationMarker.js');
 const { handleBookBinary, handleIndex, handleFonts } = require('./binary.js');
 
 /* 返回 true 表示这条请求已被数据接口处理；false 交给 server.js 继续走 404。
@@ -53,6 +55,8 @@ async function handle(req, res, pathname, ctx) {
   if (head === 'migration') {
     if (parts[1] === 'import') { await handleMigrationImport(req, res, ctx); return true; }
     if (parts[1] === 'verify') { await handleMigrationVerify(req, res, ctx); return true; }
+    if (parts[1] === 'begin') { await handleMigrationBegin(req, res, ctx); return true; }
+    if (parts[1] === 'complete') { await handleMigrationComplete(req, res, ctx); return true; }
     throw new HttpError(404, `未知的迁移接口：${parts[1] || ''}`);
   }
   if (head === 'restore') {

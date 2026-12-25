@@ -40,7 +40,8 @@ const SUITES = {
     'tools/restoreTransaction.test.mjs',
     'tools/collectionRepository.test.mjs',
     'tools/collectionQuery.test.mjs',
-    'tools/perfStorage.test.mjs'
+    'tools/perfStorage.test.mjs',
+    'tools/migrationMarker.test.mjs'
   ],
   zip: ['tools/zipStore.test.mjs'],
   library: [

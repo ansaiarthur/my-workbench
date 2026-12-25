@@ -149,6 +149,29 @@ export async function all(store, bookId) {
   return allBy(store, bookId, 'bookId');
 }
 
+/* 旧库各 store 的条数（阶段 5.4 迁移指纹用）。
+   只调 objectStore.count()，不读记录体——比全量 getAll 轻得多；每次启动用它和 manifest 里
+   记录的 legacyFingerprint 比对：一致 → 迁移已完成且旧库没变 → 直接跳过，不重读/重传。
+   读失败按 0 处理（与迁移读取「读旧库失败按没有旧数据」的既有口径一致）。 */
+export async function storeCounts() {
+  const out = {};
+  try {
+    const d = await openDB();
+    for (const s of STORES) {
+      out[s] = await new Promise(ok => {
+        try {
+          const rq = d.transaction(s, 'readonly').objectStore(s).count();
+          rq.onsuccess = () => ok(rq.result || 0);
+          rq.onerror = () => ok(0);
+        } catch { ok(0); }
+      });
+    }
+  } catch {
+    for (const s of STORES) if (out[s] === undefined) out[s] = 0;
+  }
+  return out;
+}
+
 /* 到期卡片必须走 due 索引的范围扫描：卡片上万时 getAll 再 filter 会阻塞主线程，
    项目已有翻页 103ms / 冷读 598ms 的卡顿，不能再引入同源问题 */
 function readDueRange(now, cap) {

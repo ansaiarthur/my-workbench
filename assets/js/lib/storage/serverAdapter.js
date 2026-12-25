@@ -13,7 +13,7 @@ import {
   request, colUrl, assetUrl, withToken, stripToken, extOf, requestRaw, fetchBlob,
   listAll, countCol, putCol, delCol, byIds
 } from './serverClient.js';
-import { migrateAll } from './migrateFromIdb.js';
+import { initServerMigration } from './migrateFromIdb.js';
 import { cardsByBook } from './idbCards.js';
 import { IndexedDBAdapter } from './idbAdapter.js';
 import { exportServerAll, importServerAll } from './backupIO.js';
@@ -21,12 +21,12 @@ import { exportServerAll, importServerAll } from './backupIO.js';
 export const ServerAdapter = {
   name: 'server',
 
-  /* 首次接管：逐集合按 id 合并（只补服务端没有的），不会覆盖用户已在服务端的数据。
-     书籍单独处理：file/cover 是 Blob，必须先上传二进制再写元数据。
-     注意：当前每次页面加载都会走一遍（幂等，但会扫描一次旧 IndexedDB）——
-     迁移完成标记 / 跳过已完成扫描是阶段 5.4 的待办。 */
+  /* 首次接管（阶段 5.4 起带迁移完成标记）：逐集合按 id 合并（只补服务端没有的），不会覆盖
+     用户已在服务端的数据。书籍单独处理：file/cover 是 Blob，必须先上传二进制再写元数据。
+     initServerMigration 先比旧库 count() 指纹与 manifest 标记：已完成且未变 → 直接跳过；
+     否则拍迁移前快照 → in_progress → 合并 → 校验 → complete 写 migrationVersion/completedAt。 */
   async init() {
-    return migrateAll();
+    return initServerMigration();
   },
 
   /* ── books / chunks：Stage 6 起也走服务端 ──

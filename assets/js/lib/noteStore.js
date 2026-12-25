@@ -19,6 +19,7 @@
    可随时回退，别再照着 normalizeNote 里那段旧注释以为它是主排序键。 */
 
 import { isIdbMode, isProbePage, setDataMode } from './runtimeMode.js';
+import { runMarkedMigration } from './migrationMarker.js';
 
 const DB_NAME = 'my-workbench-notes';
 /* 独立 DB 从 1 开始，不受图书馆 v2 迁移历史影响 */
@@ -80,6 +81,15 @@ async function readAll() {
   const merged = new Map(rows.map(r => [r.id, r]));
   for (const [id, v] of cache) merged.set(id, v);
   return Array.from(merged.values());
+}
+
+/* 旧库便签条数（阶段 5.4 迁移指纹）：只 count() 不读记录体 */
+async function countLegacy() {
+  const run = () => tx('readonly', os => ({ __rq: os.count() }));
+  let n = null;
+  try { n = await withTimeout(run(), 1200, null); } catch { n = null; }
+  if (n === null) { try { n = await withTimeout(run(), 2500, null); } catch { n = null; } }
+  return typeof n === 'number' ? n : 0;
 }
 
 /* ── 排序：置顶在前 → 更新时间倒序 ──
@@ -246,21 +256,43 @@ const ServerAdapter = {
   name: 'server',
   label: '本地服务数据目录',
 
-  /* 首次接管：服务端为空而浏览器里有旧便签时整批搬上去。
-     只做一次（服务端非空就跳过），读旧库失败按「没有旧数据」处理。 */
+  /* 首次接管（阶段 5.4 起带迁移完成标记，走 runMarkedMigration）：
+     · 已完成且旧库 count() 指纹未变 → 直接跳过（不读记录/不上传/不拍快照）；
+     · 首次 / 旧库有变化 / 上次中断 → begin（拍快照 + in_progress）→ 按 id 合并旧便签
+       （只补服务端没有的，不覆盖服务端已有数据，也不再用「服务端非空就跳过」）→ 校验 → complete；
+     · 读旧库失败按「没有旧数据」处理（countLegacy 返回 0）。 */
   async init() {
-    const r = await request('GET', notesUrl('?countOnly=1'));
-    if (r.total === 0) {
-      let legacy = [];
-      try { legacy = await readAll(); } catch { legacy = []; }
-      const rows = legacy.map(normalizeNote).filter(n => n.id);
-      if (rows.length) {
-        await request('POST', '/api/data/migration/import', {
-          module: 'notes', collection: 'notes', records: rows, batchIndex: 0, totalBatches: 1
-        });
+    return runMarkedMigration({
+      module: 'notes',
+      request,
+      legacyCounts: async () => ({ notes: await countLegacy() }),
+      migrate: async () => {
+        let legacy = [];
+        try { legacy = await readAll(); } catch { legacy = []; }
+        const rows = legacy.map(normalizeNote).filter(n => n.id);
+        if (!rows.length) return { eligibleCounts: { notes: 0 } };
+        /* 服务端已有便签的 id 集合（分页读全量）：只补旧库里多出来的，不能整集合替换 */
+        const known = new Set();
+        for (let offset = 0; ; offset += 1000) {
+          const r = await request('GET', notesUrl(`?limit=1000&offset=${offset}`));
+          const items = r.items || [];
+          for (const it of items) known.add(String(it.id));
+          if (!items.length || offset + items.length >= (r.total || 0) || offset > 200000) break;
+        }
+        const missing = rows.filter(n => !known.has(String(n.id)));
+        for (let i = 0; i < missing.length; i += 1000) {
+          await request('POST', notesUrl('/batch'), {
+            ops: missing.slice(i, i + 1000).map(record => ({ op: 'put', record }))
+          });
+        }
+        return { eligibleCounts: { notes: rows.length } };
+      },
+      verify: async ({ eligibleCounts, manifest }) => {
+        const have = (manifest && manifest.counts && manifest.counts.notes && manifest.counts.notes.notes) || 0;
+        const need = (eligibleCounts && eligibleCounts.notes) || 0;
+        return have >= need ? { ok: true } : { ok: false, reason: `便签服务端 ${have} < 旧库 ${need}` };
       }
-    }
-    return true;
+    });
   },
 
   async listNotes() {

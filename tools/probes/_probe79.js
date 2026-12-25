@@ -6,7 +6,7 @@
    ③ summaryCounts 走 count 查询且数字正确（总计 / 待办 / 今天到期 / 已完成）
    ④ replaceAll 是整体替换（不是追加）
    ⑤ IndexedDB 里的存量任务在首次接管时被整批迁移到服务端
-   ⑥ 没有旧任务、服务端也空时不会凭空造数据
+   ⑥ 阶段 5.4：已完成迁移后再打开不重复导入（不翻倍）；旧库指纹变了（新增 m3）→ 不凭标记忽略，补迁
 
    注意：会改服务端任务数据，开头快照、结尾恢复。
    探针页默认强制 IndexedDB，所以先 history.replaceState 把 pathname 改成 '/',
@@ -130,11 +130,16 @@ try {
   check('legacy-ids-kept', migrated.json.items.map(x => x.id).sort().join(',') === 'm1,m2',
     j(migrated.json.items.map(x => x.id)));
 
-  /* ⑥ 服务端已有数据时重复打开不应再导入旧库、也不应翻倍 */
-  await seedLegacyTasks([{ id: 'm3', title: '不该被导入', due: '', priority: 'normal', done: false, doneAt: '', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' }]);
+  /* ⑥ 阶段 5.4 迁移完成标记：
+       a) 旧库没变 → 再打开只读 manifest + 旧库 count 指纹，直接跳过（不重复导入、不翻倍）；
+       b) 旧库指纹变了（新增 m3）→ 不能凭标记忽略尚未迁移的旧数据，重新迁移补缺。 */
   const fresh2 = await import('../../assets/js/views/tasks/taskStore.js?migrate2=' + Date.now());
   await fresh2.taskStore.activeAdapter();
   check('no-double-import', (await tasksCount()) === 2, await tasksCount());
+  await seedLegacyTasks([{ id: 'm3', title: '旧库新增任务', due: '', priority: 'normal', done: false, doneAt: '', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' }]);
+  const fresh3 = await import('../../assets/js/views/tasks/taskStore.js?migrate3=' + Date.now());
+  await fresh3.taskStore.activeAdapter();
+  check('new-legacy-after-complete-migrated', (await tasksCount()) === 3, await tasksCount());
 
   log('RESULT pass=' + pass + ' fail=' + fail);
 } catch (e) {
