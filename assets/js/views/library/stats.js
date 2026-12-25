@@ -5,6 +5,7 @@ import { storage } from '../../lib/storage.js';
 import { $, esc, dateAdd, today, uid, fmtTime } from '../../lib/ui.js';
 import { state, data } from './state.js';
 import { summarizeReviewLogs, summarizeStudySessions, summarizeReviewsByBook, summarizeCardStates } from './study/reviewStats.js';
+import { registerCache, CACHE_EVENTS } from '../../lib/cacheRegistry.js';
 
 let timer = null, lastActive = 0, statsCache = null;
 let session = null;
@@ -91,7 +92,11 @@ export function stopTimer() {
   flushStudySession();
 }
 export function resetStatsCache() { statsCache = null; }
-window.addEventListener('wb:data-restored', resetStatsCache);
+/* 阶段 4.4：统计缓存失效订阅统一登记到 CacheRegistry（不再自己 addEventListener） */
+registerCache('library.stats', {
+  events: [CACHE_EVENTS.DATA_RESTORED],
+  invalidate: () => resetStatsCache()
+});
 
 const fmtMin = sec => sec < 60 ? `${Math.round(sec)} 秒` : sec < 3600 ? `${Math.round(sec / 60)} 分钟` : `${(sec / 3600).toFixed(1)} 小时`;
 /* KPI 带需要把数字和单位分开排版，所以单独给一个拆好的版本。 */

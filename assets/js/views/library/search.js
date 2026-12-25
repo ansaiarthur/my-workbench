@@ -6,6 +6,7 @@ import { makeBook } from '../../foliate/view.js';
 import { storage } from '../../lib/storage.js';
 import { createLruCache } from '../../lib/lruCache.js';
 import { mark, measure } from '../../lib/perf.js';
+import { registerCache, CACHE_EVENTS } from '../../lib/cacheRegistry.js';
 
 function tokens(text) {
   const s = String(text).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -64,8 +65,16 @@ export async function getChunks(bookId) {
   return rows;
 }
 export function invalidateChunks(bookId) { chunkCache.delete(bookId); }
-window.addEventListener('wb:data-restored', () => chunkCache.clear());
-window.addEventListener('wb:chunks-changed', e => { const id = e.detail?.bookId; if (id) chunkCache.delete(id); });
+/* 阶段 4.4：失效订阅统一登记到 CacheRegistry（不再自己 addEventListener）。
+   语义与原来一致：数据恢复 → 清空全部；某本书索引变化 → 只删那本书。 */
+registerCache('library.search.chunks', {
+  events: [CACHE_EVENTS.DATA_RESTORED, CACHE_EVENTS.CHUNKS_CHANGED],
+  invalidate: ({ event, detail }) => {
+    if (event === CACHE_EVENTS.DATA_RESTORED) { chunkCache.clear(); return; }
+    const id = detail && detail.bookId;
+    if (id) chunkCache.delete(id);
+  }
+});
 
 export async function buildIndex(bookId, file, onProgress, parsedBook) {
   const b = parsedBook || await makeBook(file);

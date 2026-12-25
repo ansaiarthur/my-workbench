@@ -110,13 +110,14 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，18 个文件 / 1198 断言）
+npm test                 # 全量单测（零依赖 runner，20 个文件 / 1294 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
 npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
 npm run test:security    # 网页抓取 SSRF：IP 分类 / DNS 校验 / 固定地址连接 / 重定向 / 代理边界
 npm run test:client      # 前端批量写入接入：1 次 /batch 代替 N 次 PUT/DELETE（假后端 + 请求计数）
+npm run test:cache       # CacheRegistry：统一失效入口单测 + 真实模块接线 + 静态扫描无孤立监听
 npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
 npm run lint             # 全量 node --check 语法检查
 npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
@@ -280,8 +281,16 @@ export const data = {
   服务端每个集合的条数不少于浏览器、执行前自动备份到 `data/backups/`。删除不可恢复。
 - **字体**：服务端模式存 `library/fonts/` + `meta` 只记文件名；IndexedDB 模式存 `meta` 的 `ArrayBuffer`。
   两者 `restore()` 都认，老数据不用迁。
-- 内存缓存：`search` 的 chunks 缓存与 `state.js` 的标注缓存都是 **LRU（上限 20 本书）**；
-  `storage` 的 IDB 写缓存只在回滚模式使用。三者都监听 `wb:data-restored` / `wb:chunks-changed` 失效。
+- 内存缓存与统一失效（阶段 4.4，`lib/cacheRegistry.js`）：
+  - `search` 的 chunks 缓存（LRU 3 本）、`state.js` 的标注缓存（LRU 20 本）与书架列表缓存、`stats.js` 统计缓存、
+    `review.js` 复习页内存状态——全部用 `registerCache(name, {events, invalidate})` 登记到 **CacheRegistry**；
+    模块里不再各自 `addEventListener('wb:data-restored' / 'wb:chunks-changed' / …)`。
+  - registry 每个事件只挂 1 个 window 监听，收到后按事件过滤调用各缓存（`data-restored` 全清、`chunks-changed`
+    只删 `detail.bookId` 那本书、无 detail 不误删）；单个缓存失效抛错不影响其它缓存；`invalidate(name)` /
+    `invalidateEvent` / `invalidateAll` 可手动调用；`listCaches()` / `registryStats()` 可诊断。
+  - 新增缓存必须 `registerCache(...)`；`npm run test:cache` 的静态扫描会拦住「又自己 addEventListener」的回归
+    （`review.js` 数据恢复后的视图重载监听除外——那是 UI 刷新，不是缓存失效）。
+  - `storage` 的 IDB 写缓存只在回滚模式使用，导入时自己 `cache.clear()`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

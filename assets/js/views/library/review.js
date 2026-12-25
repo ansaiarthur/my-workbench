@@ -16,6 +16,7 @@ import { schedule, GRADE, dueLabel } from './study/scheduler.js';
 /* 编辑/暂停/恢复/新建的规则全部收在 cardManage 里：那边的白名单保证编辑碰不到
    due/interval/ease/reps，这里只负责把界面数据递过去，不自己拼调度字段 */
 import { applyEdit, newCard, pauseCard, resumeCard, resumeTargetState, isMastered } from './study/cardManage.js';
+import { registerCache, CACHE_EVENTS } from '../../lib/cacheRegistry.js';
 
 const SOFT_CAP = 30;      // 仅用于出提示文案，不参与任何拦截判断
 const QUEUE_LIMIT = 30;   // 一次最多取这么多张，避免一次拉全量
@@ -1156,13 +1157,21 @@ function reloadCurrent() {
   return openFolders();
 }
 
-window.addEventListener('wb:data-restored', () => {
-  resetQueueState();
-  cardList = [];
-  expanded = new Set();
-  /* 恢复备份会整体换掉卡片集合：选择集里的 id 可能已经不存在，
-     不清空的话「已选 N 张」会指向一批再也勾不上的幽灵卡片 */
-  resetListState();
+/* 阶段 4.4：复习页的内存缓存/瞬时状态失效登记到 CacheRegistry（与其他缓存同一入口）。
+   恢复备份会整体换掉卡片集合：队列里存的是旧对象、选择集里的 id 可能已经不存在
+   （不清空的话「已选 N 张」会指向一批再也勾不上的幽灵卡片），所以统一重置。 */
+registerCache('library.review.state', {
+  events: [CACHE_EVENTS.DATA_RESTORED],
+  invalidate: () => {
+    resetQueueState();
+    cardList = [];
+    expanded = new Set();
+    resetListState();
+  }
+});
+/* 视图刷新不是缓存失效：数据恢复后若正在复习页，重新拉数据重绘。
+   （CacheRegistry 的 window 监听先于本监听注册，上面 reset 已先执行。） */
+window.addEventListener(CACHE_EVENTS.DATA_RESTORED, () => {
   if (!host || !host.isConnected || state.screen !== 'review') return;
   seq++;
   void reloadCurrent();

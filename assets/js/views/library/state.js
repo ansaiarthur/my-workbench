@@ -5,6 +5,7 @@ import { createLruCache } from '../../lib/lruCache.js';
 import { librarySettings as settings } from './settings.js';
 import { fontProvider } from '../../lib/fontProvider.js';
 import { cssVar, isDark, currentTheme } from '../../lib/theme.js';
+import { registerCache, CACHE_EVENTS } from '../../lib/cacheRegistry.js';
 
 export const state = {
   screen: 'shelf',            // shelf | reader | stats | skills | settings
@@ -131,7 +132,16 @@ const annCache = createLruCache(20);
 let booksCache = null;
 let booksPromise = null;
 function invalidateBooksCache() { booksCache = null; booksPromise = null; }
-window.addEventListener('wb:data-restored', () => { annCache.clear(); invalidateBooksCache(); });
+/* 阶段 4.4：两个缓存（标注 / 书架列表）的失效订阅统一登记到 CacheRegistry。
+   写入后的局部失效（saveAnnotation 删对应书、saveBook 清书架）仍走各自的显式调用。 */
+registerCache('library.annotations', {
+  events: [CACHE_EVENTS.DATA_RESTORED],
+  invalidate: () => annCache.clear()
+});
+registerCache('library.books', {
+  events: [CACHE_EVENTS.DATA_RESTORED],
+  invalidate: () => invalidateBooksCache()
+});
 export const data = {
   books: () => {
     if (booksCache) return Promise.resolve(booksCache);
