@@ -23,8 +23,9 @@
 | **`docs/PHASE-4-7-REPORT-20261225.md`** | **存储性能基准报告（阶段 4.7）**：1k / 10k / 50k × 冷/热 × 仓库/HTTP 的查询、写入、文件体积、内存实测与 SQLite 迁移阈值校准 |
 | `docs/perf-storage-20261225.json` | 4.7 基准的完整结果数据（`npm run perf:storage -- --json …` 产出；含原始样本、内存检查点、方法配置） |
 | **`docs/PHASE-5-1-REPORT-20261225.md`** | **study 纯函数单测 + Web Worker 评估（阶段 5.1）**：6 个新测试文件 + scheduler 边界扩展（+386 断言）；2 个缺陷修复（anchor emoji 代理对 / companion 数字题后置）；大书索引构建耗时拆解与 Worker 可行性结论 |
-| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4 完成 + 5.1 完成时）**：当前状态/提交记录/测试基线/阶段 5 剩余计划/剩余任务/架构不变量/已知限制（新会话先读） |
-| `docs/PHASE-0…5-1-REPORT-2026122*.md` | 工程优化阶段 0–5.1 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/PHASE-5-2A-REPORT-20261225.md`** | **拆分 reader.js（阶段 5.2a）**：1455 行 → 兼容门面 + `reader/` 18 个职责模块（模块地图 / 状态所有权 / 无循环依赖）；17 个探针拆分前后基线对照；`batchClient` 静态扫描适配 |
+| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4 完成 + 5.2a 完成时）**：当前状态/提交记录/测试基线/阶段 5 剩余计划/剩余任务/架构不变量/已知限制（新会话先读） |
+| `docs/PHASE-0…5-2A-REPORT-2026122*.md` | 工程优化阶段 0–5.2a 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -77,7 +78,10 @@ my-workbench/
 │   │   ├── index.js         模块入口：5 个 Tab + 全库搜索弹窗 + bus 事件
 │   │   ├── state.js         共享 state / bus / data 门面 / 主题同步 readerCSS / 标注缓存
 │   │   ├── shelf.js         书库：导入、去重、元数据、视图与筛选
-│   │   ├── reader.js        三栏阅读器：排版、标注、书签、搜索、快捷键、AI 面板交互
+│   │   ├── reader.js        三栏阅读器公开门面（re-export 6 个接口；阶段 5.2a 拆分后实现见 reader/）
+│   │   ├── reader/          阅读器职责模块（18 个）：readerState / controller / shell / layout / modes / toc /
+│   │   │                    pagination / panes / aiPane / annotations / docEvents / navigation / companionBridge /
+│   │   │                    appearance / cards / keyboard / events / index
 │   │   ├── search.js        关键词索引与站内搜索（书内 / 全库）
 │   │   ├── ai.js            对话、技能、设置页
 │   │   ├── stats.js         计时与统计图表
@@ -326,6 +330,17 @@ export const data = {
     `want` 条里的数字题会挤掉后面的非数字题）。
   - Web Worker 评估：2000 章 `buildIndex` 2515ms 中 DOM 解析 ~97%（2440ms）、切词仅 3%（86ms）、
     存储 2%、让出 1%；Worker 无 DOMParser，**暂不迁 Worker**（详见 `docs/PHASE-5-1-REPORT-20261225.md` §5）。
+- **阅读器拆分（阶段 5.2a）**：
+  - `views/library/reader.js` 由 1455 行单文件改为 **27 行兼容门面**（仍导出 `enterReader / leaveReader /
+    renderPanes / renderShell / reflowWidth / askAI`，`library/index.js` 与所有探针零改动）；实现按职责拆到
+    `views/library/reader/` **18 个模块**（`readerState` / `controller` / `shell` / `layout` / `modes` / `toc` /
+    `pagination` / `panes` / `aiPane` / `annotations` / `docEvents` / `navigation` / `companionBridge` /
+    `appearance` / `cards` / `keyboard` / `events` / `index`）。
+  - 原 14 个模块级可变变量（定时器 / 目录折叠 Set / 节流时间 / 缓存等）统一收进 `readerState.js` 的 `rs`
+    单例（唯一一份）；`state.*` 共享状态未动；reader 模块内部 **0 循环依赖**；`bindAIPane(el, {refreshPanes})`
+    与 `bindEvents(root, {enterReader, leaveReader})` 用回调注入断环。
+  - 验证：`npm run check` 全绿；17 个相关探针无回归（15 个拆分前后基线 `41ba2d6` 对照一致 + 55/56 通过）；
+    详见 `docs/PHASE-5-2A-REPORT-20261225.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

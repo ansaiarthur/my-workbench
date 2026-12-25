@@ -310,9 +310,12 @@ try {
   /* ══════════ 5. 接线检查（源码级） ══════════ */
   console.log('\n[5] 调用点接线检查');
   {
-    const reader = fs.readFileSync(path.join(WORK, 'assets/js/views/library/reader.js'), 'utf8');
-    ok('reader.js 生成卡片改走 storage.putCards(cards)', /await storage\.putCards\(cards\)/.test(reader));
-    ok('reader.js 不再逐张 putCard 循环', !/for \(const c of cards\) await storage\.putCard\(c\)/.test(reader));
+    /* 阶段 5.2a：reader.js 拆成 reader/ 目录（reader.js 只做兼容门面）；把门面 + 子模块拼起来做静态检查 */
+    const readerDir = path.join(WORK, 'assets/js/views/library/reader');
+    const reader = [fs.readFileSync(path.join(WORK, 'assets/js/views/library/reader.js'), 'utf8'),
+      ...fs.readdirSync(readerDir).filter(f => f.endsWith('.js')).sort().map(f => fs.readFileSync(path.join(readerDir, f), 'utf8'))].join('\n');
+    ok('reader 模块生成卡片改走 storage.putCards(cards)', /await storage\.putCards\(cards\)/.test(reader));
+    ok('reader 模块不再逐张 putCard 循环', !/for \(const c of cards\) await storage\.putCard\(c\)/.test(reader));
     const review = fs.readFileSync(path.join(WORK, 'assets/js/views/library/review.js'), 'utf8');
     ok('review.js 批量暂停/恢复仍走 storage.setCardsState', (review.match(/storage\.setCardsState\(/g) || []).length >= 2);
   }
