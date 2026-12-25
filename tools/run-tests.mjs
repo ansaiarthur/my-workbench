@@ -47,7 +47,13 @@ const SUITES = {
     'assets/js/lib/lruCache.test.mjs',
     'assets/js/views/library/study/scheduler.test.mjs',
     'assets/js/views/library/study/chapterEnd.test.mjs',
-    'assets/js/views/library/study/reviewStats.test.mjs'
+    'assets/js/views/library/study/reviewStats.test.mjs',
+    'assets/js/views/library/study/locate.test.mjs',
+    'assets/js/views/library/study/anchor.test.mjs',
+    'assets/js/views/library/study/cardGen.test.mjs',
+    'assets/js/views/library/study/cardManage.test.mjs',
+    'assets/js/views/library/study/companion.test.mjs',
+    'assets/js/views/library/study/quality.test.mjs'
   ],
   notes: [
     'assets/js/views/notes/columns.test.mjs',

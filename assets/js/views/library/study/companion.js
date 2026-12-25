@@ -229,15 +229,16 @@ function normalizeQuestions(data, want) {
       keyPoints: Array.isArray(src.keyPoints)
         ? src.keyPoints.map(p => clamp(p, 120)).filter(Boolean).slice(0, 8) : []
     });
-    if (out.length >= want) break;
   }
   /* prompt 已禁止考具体数字，但模型遵循度不稳定。
      陪读和卡片生成不同：直接丢会让题目不够，所以「非数字题优先，不够再拿数字题补位」。
-     这样正常情况下用户看到的都是好题，极端情况下也不会一题都没有。 */
+     这里先收齐全部有效题再分流（不能边收边按 want 截断：前 want 条里的数字题会把
+     后面的非数字题挤掉，违背「非数字题优先」）；极端情况下也不会一题都没有。 */
   const clean = out.filter(q => !looksNumericQuestion(q.question).numeric);
-  if (clean.length >= want) return clean.slice(0, want);
   const numeric = out.filter(q => looksNumericQuestion(q.question).numeric);
-  return clean.concat(numeric).slice(0, want);
+  const picked = clean.length >= want ? clean.slice(0, want) : clean.concat(numeric).slice(0, want);
+  /* 过滤后重新编号，保证返回的 id 连续（q1..qN） */
+  return picked.map((q, i) => ({ ...q, id: 'q' + (i + 1) }));
 }
 
 function normalizeFeedback(data) {

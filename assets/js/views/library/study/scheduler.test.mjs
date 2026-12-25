@@ -229,6 +229,115 @@ test('GRADE 常量映射符合契约', () => {
   assert.deepStrictEqual(GRADE, { AGAIN: 0, HARD: 2, GOOD: 4, EASY: 5 });
 });
 
+// ---------- 阶段 5.1 补充：边界条件 ----------
+test('HARD(2) 属于答错分支：reps 归零、lapses+1、ease 扣 0.32', () => {
+  const now = 1700000000000;
+  const out = schedule({ ...baseCard(), reps: 4, interval: 12, lapses: 1, ease: 2.5 }, GRADE.HARD, now);
+  assert.strictEqual(out.lastGrade, 2);
+  assert.strictEqual(out.reps, 0);
+  assert.strictEqual(out.interval, 1);
+  assert.strictEqual(out.lapses, 2);
+  assert.strictEqual(out.state, 'learning');
+  assert.ok(Math.abs(out.ease - 2.18) < 1e-9, `HARD 后 ease 应为 2.18，实际 ${out.ease}`);
+  assert.strictEqual(out.due, now + DAY_MS);
+});
+
+test('grade=3 属于答对分支：reps+1、state=review、ease 扣 0.14', () => {
+  const now = 1700000000000;
+  const out = schedule({ ...baseCard(), reps: 0, interval: 0 }, 3, now);
+  assert.strictEqual(out.state, 'review');
+  assert.strictEqual(out.reps, 1);
+  assert.strictEqual(out.interval, 1);
+  assert.ok(Math.abs(out.ease - 2.36) < 1e-9, `grade=3 后 ease 应为 2.36，实际 ${out.ease}`);
+  const out2 = schedule(out, 3, now);
+  assert.strictEqual(out2.interval, 6, '第二次答对固定 6 天');
+  assert.strictEqual(out2.reps, 2);
+});
+
+test('答错后重新答对：reps 从 0 重新累计，间隔 1 → 6 → round(6*ease)', () => {
+  const now = 1700000000000;
+  let c = schedule({ ...baseCard(), reps: 5, interval: 30, ease: 2.5 }, GRADE.AGAIN, now);
+  assert.strictEqual(c.reps, 0);
+  assert.strictEqual(c.state, 'learning');
+  c = schedule(c, GRADE.GOOD, now);
+  assert.strictEqual(c.reps, 1);
+  assert.strictEqual(c.interval, 1);
+  assert.strictEqual(c.state, 'review');
+  c = schedule(c, GRADE.GOOD, now);
+  assert.strictEqual(c.reps, 2);
+  assert.strictEqual(c.interval, 6);
+  c = schedule(c, GRADE.GOOD, now);
+  assert.strictEqual(c.reps, 3);
+  assert.strictEqual(c.interval, Math.round(6 * c.ease));
+});
+
+test('interval 取整与非有限/负数兜底（始终 >= 1 的整数）', () => {
+  const now = 1700000000000;
+  assert.strictEqual(schedule({ ...baseCard(), reps: 2, interval: 3, ease: 1.3 }, GRADE.GOOD, now).interval, 4, 'round(3*1.3)=4');
+  assert.strictEqual(schedule({ ...baseCard(), reps: 2, interval: 1, ease: 1.3 }, GRADE.GOOD, now).interval, 1);
+  assert.strictEqual(schedule({ ...baseCard(), reps: 4, interval: 'abc', ease: 2.5 }, GRADE.GOOD, now).interval, 1, '非数字 interval 按 0 → 钳到 1');
+  assert.strictEqual(schedule({ ...baseCard(), reps: 4, interval: Infinity, ease: 2.5 }, GRADE.GOOD, now).interval, 1);
+  assert.strictEqual(schedule({ ...baseCard(), reps: 4, interval: -8, ease: 2.5 }, GRADE.GOOD, now).interval, 1);
+  const huge = schedule({ ...baseCard(), reps: 5, interval: 1e6, ease: 2.5 }, GRADE.GOOD, now);
+  assert.strictEqual(huge.interval, 2500000);
+  assert.strictEqual(huge.due, now + 2500000 * DAY_MS);
+  assert.ok(Number.isFinite(huge.due));
+});
+
+test('ease 非有限回退 2.5；ease=0 被 MIN_EASE 1.3 兜底；负 reps/lapses 压到 0', () => {
+  const now = 1700000000000;
+  assert.strictEqual(schedule({ ...baseCard(), ease: 'abc' }, GRADE.GOOD, now).ease, 2.5);
+  assert.strictEqual(schedule({ ...baseCard(), ease: Infinity }, GRADE.GOOD, now).ease, 2.5);
+  assert.strictEqual(schedule({ ...baseCard(), ease: 0 }, GRADE.GOOD, now).ease, 1.3);
+  assert.strictEqual(schedule({ ...baseCard(), ease: 0 }, GRADE.EASY, now).ease, 1.3);
+  assert.strictEqual(schedule({ ...baseCard(), ease: 0 }, GRADE.AGAIN, now).ease, 1.3);
+  const neg = schedule({ ...baseCard(), reps: -4, lapses: -2 }, GRADE.GOOD, now);
+  assert.strictEqual(neg.reps, 1);
+  assert.strictEqual(neg.lapses, 0);
+});
+
+test('now 非法（NaN / 字符串 / undefined / Infinity）回退 Date.now()', () => {
+  for (const bad of [NaN, 'abc', undefined, Infinity]) {
+    const before = Date.now();
+    const out = schedule(baseCard(), GRADE.GOOD, bad);
+    const after = Date.now();
+    assert.ok(out.due >= before + DAY_MS && out.due <= after + DAY_MS, `due 应基于当前时间，实际 ${out.due}`);
+  }
+});
+
+test('非对象 card 也能安全调度（默认值）', () => {
+  const now = 1700000000000;
+  for (const bad of [null, 'card', 42, true]) {
+    const out = schedule(bad, GRADE.GOOD, now);
+    assert.strictEqual(out.ease, 2.5);
+    assert.strictEqual(out.interval, 1);
+    assert.strictEqual(out.reps, 1);
+    assert.strictEqual(out.state, 'review');
+  }
+});
+
+test('dueLabel 跨月/跨年/闰年按自然日计算', () => {
+  const dec31 = new Date(2026, 11, 31, 23, 0, 0).getTime();
+  const jan1 = new Date(2027, 0, 1, 1, 0, 0).getTime();
+  assert.strictEqual(dueLabel(jan1, dec31), '明天', '跨年 12/31 23:00 → 1/1 01:00 是明天');
+  const feb28 = new Date(2024, 1, 28, 22, 0, 0).getTime();
+  const feb29 = new Date(2024, 1, 29, 1, 0, 0).getTime();
+  assert.strictEqual(dueLabel(feb29, feb28), '明天', '闰年 2/28 → 2/29 是明天');
+  const mar1 = new Date(2024, 2, 1, 1, 0, 0).getTime();
+  assert.strictEqual(dueLabel(mar1, feb29), '明天', '闰年 2/29 → 3/1 是明天');
+  assert.strictEqual(dueLabel(new Date(2027, 0, 3, 12, 0, 0).getTime(), dec31), '3 天后');
+});
+
+test('dueLabel 非法输入兜底：非法 due → 今天；非法 now 回退当前时间；数字字符串可接受', () => {
+  const now = new Date(2026, 11, 4, 10, 0, 0).getTime();
+  assert.strictEqual(dueLabel(undefined, now), '今天');
+  assert.strictEqual(dueLabel('abc', now), '今天');
+  assert.strictEqual(dueLabel(NaN, now), '今天');
+  assert.strictEqual(dueLabel('abc', 'abc'), '今天');
+  assert.strictEqual(dueLabel(Date.now() + 2 * DAY_MS, 'abc'), '2 天后', '非法 now 回退 Date.now()');
+  assert.strictEqual(dueLabel(String(now + 2 * DAY_MS), now), '2 天后', '数字字符串 due 也可读');
+});
+
 // ---------- 执行 ----------
 for (const [name, fn] of cases) {
   try {

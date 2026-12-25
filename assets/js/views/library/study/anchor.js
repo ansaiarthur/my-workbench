@@ -106,7 +106,14 @@ function boundaryAt(index, target, isEnd) {
     for (const s of slots) joined += s.norm;
     if (joined !== it.norm) return null;
     const k = target - it.start;
-    if (k < slots.length) return { node: it.node, offset: slots[k].at };
+    /* k 是节点归一化文本里的 UTF-16 单元偏移；slots 是按码点存的（emoji 这类代理对
+       norm.length === 2 但只占一个 slot），不能直接 slots[k]。逐码点累计 norm.length 找到落点；
+       目标落在代理对中间（k 不是码点边界）时无法给出可靠 offset，返回 null。 */
+    let acc = 0;
+    for (const s of slots) {
+      if (acc === k) return { node: it.node, offset: s.at };
+      acc += s.norm.length;
+    }
     return null;
   }
   /* 目标越过全文：终点钳到最后一个节点的末尾，起点没有合法位置 */

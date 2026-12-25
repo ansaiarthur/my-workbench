@@ -22,8 +22,9 @@
 | **`docs/SQLITE-MIGRATION-DESIGN.md`** | **SQLite 升级设计（只设计，不启用）**：何时迁移的量化判定（已按 4.7 实测校准）、表结构/字段映射、迁移与回滚、备份恢复兼容、里程碑 |
 | **`docs/PHASE-4-7-REPORT-20261225.md`** | **存储性能基准报告（阶段 4.7）**：1k / 10k / 50k × 冷/热 × 仓库/HTTP 的查询、写入、文件体积、内存实测与 SQLite 迁移阈值校准 |
 | `docs/perf-storage-20261225.json` | 4.7 基准的完整结果数据（`npm run perf:storage -- --json …` 产出；含原始样本、内存检查点、方法配置） |
-| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4.6 完成时）**：当前状态/提交记录/测试基线/下一步 4.7 待办/剩余任务/架构不变量/已知限制（新会话先读） |
-| `docs/PHASE-0…4-7-REPORT-2026122*.md` | 工程优化阶段 0–4.7 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/PHASE-5-1-REPORT-20261225.md`** | **study 纯函数单测 + Web Worker 评估（阶段 5.1）**：6 个新测试文件 + scheduler 边界扩展（+386 断言）；2 个缺陷修复（anchor emoji 代理对 / companion 数字题后置）；大书索引构建耗时拆解与 Worker 可行性结论 |
+| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4 完成 + 5.1 完成时）**：当前状态/提交记录/测试基线/阶段 5 剩余计划/剩余任务/架构不变量/已知限制（新会话先读） |
+| `docs/PHASE-0…5-1-REPORT-2026122*.md` | 工程优化阶段 0–5.1 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -115,10 +116,10 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，23 个文件 / 1519 断言）
+npm test                 # 全量单测（零依赖 runner，29 个文件 / 1905 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎 / 性能基准工具
 npm run test:zip         # ZIP 读写与安全边界
-npm run test:library     # 图书馆纯函数（study/* + LRU）
+npm run test:library     # 图书馆纯函数：study/ 全部 9 个模块（scheduler/locate/anchor/cardGen/cardManage/companion/quality/chapterEnd/reviewStats）+ LRU
 npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
 npm run test:security    # 网页抓取 SSRF：IP 分类 / DNS 校验 / 固定地址连接 / 重定向 / 代理边界
 npm run test:client      # 前端批量写入接入：1 次 /batch 代替 N 次 PUT/DELETE（假后端 + 请求计数）
@@ -313,6 +314,18 @@ export const data = {
     **50,000 条（36.42MB）命中 3 项 SQLite 迁移阈值**（集合规模 / 单条 PUT P95 200ms / 冷查询 P95 220–277ms），
     达到设计文档「≥2 项才进入 SQLite 实施」的触发条件；阈值与触发点（约 3.5–4 万条）见
     `docs/SQLITE-MIGRATION-DESIGN.md` §2。**当前仍不启用 SQLite**（无运行时代码变更）。
+- **`study/` 纯函数单测（阶段 5.1）**：
+  - `assets/js/views/library/study/` 的 9 个模块全部有零依赖单测：scheduler（20 用例，含 HARD/grade=3
+    分支、答错重来、interval/ease 兜底、跨年/闰年 dueLabel）、locate（exact→prefix→fuzzy 三级定位）、
+    anchor（最小假 DOM 跑归一化→Range→CFI，含跨节点/边界/emoji 代理对/错章校验）、cardGen（Prompt
+    携带已出题去重 ≤40、归一化、数字题过滤、错误分支）、cardManage（编辑白名单/暂停恢复幂等/新建/
+    已掌握）、companion（陪读状态机、中断作废迟到结果、历史题、anchor 窗口）、quality（考数字判定）、
+    chapterEnd、reviewStats。
+  - 5.1 测试顺带修 2 个小缺陷：`anchor.js` 的 emoji 代理对坐标映射（原 `slots[k]` 混用 UTF-16 偏移与
+    码点下标 → 返回 null；改为逐码点累计）；`companion.js` 的数字题「后置」改为收齐后再分流（原先前
+    `want` 条里的数字题会挤掉后面的非数字题）。
+  - Web Worker 评估：2000 章 `buildIndex` 2515ms 中 DOM 解析 ~97%（2440ms）、切词仅 3%（86ms）、
+    存储 2%、让出 1%；Worker 无 DOMParser，**暂不迁 Worker**（详见 `docs/PHASE-5-1-REPORT-20261225.md` §5）。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
