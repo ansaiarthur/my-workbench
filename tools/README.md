@@ -8,7 +8,7 @@
 | 命令 | 做什么 | 何时跑 |
 |---|---|---|
 | `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / backup / security / tools 八个套件） | 每次提交前 |
-| `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口）+ 并发写队列 + 单写者锁 + 恢复事务 + CollectionRepository（读缓存/写失败不污染） | 改 `dataStore.js`、`dataApi.js`、`server.js`、`dataWriteQueue.js`、`dataDirLock.js`、`restoreEngine.js`、`collectionRepository.js`、备份恢复后 |
+| `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口）+ 并发写队列 + 单写者锁 + 恢复事务 + CollectionRepository（读缓存/写失败不污染）+ 查询引擎（ids/等值索引/排序缓存/500 组随机对拍） | 改 `dataStore.js`、`dataApi.js`、`server.js`、`dataWriteQueue.js`、`dataDirLock.js`、`restoreEngine.js`、`collectionRepository.js`、`collectionQuery.js`、备份恢复后 |
 | `npm run test:zip` | `zipStore.js` 读写与安全边界 | 改 `zipStore.js`、备份导入导出后 |
 | `npm run test:backup` | 模块备份脱敏（apiKey/tavilyKey）+ 随手记设置随备份导出/导入 | 改 `backupProvider.js`、`views/notes/backup.js`、`secrets.js` 后 |
 | `npm run test:security` | 网页抓取 SSRF 防护：IP 分类 / DNS 全地址校验 / pinned lookup / DNS rebinding / 重定向重校验 / 代理边界 | 改 `webFetchGuard.js`、`server.js` 的 `/api/web/fetch` 后 |

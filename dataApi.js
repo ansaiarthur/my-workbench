@@ -23,6 +23,7 @@ const path = require('path');
 const dataStore = require('./dataStore.js');
 const { createWriteQueue } = require('./dataWriteQueue.js');
 const { createCollectionRepository } = require('./collectionRepository.js');
+const { parseCollectionQuery } = require('./collectionQuery.js');
 const { SERVER_LOCK_NAME } = require('./dataDirLock.js');
 const { createDataGate } = require('./dataGate.js');
 
@@ -128,23 +129,6 @@ function settingsPath(scope) {
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
-}
-
-function parseOffsetLimit(query) {
-  const limit = Math.min(1000, Math.max(1, Number(query.get('limit')) || 200));
-  const offset = Math.max(0, Number(query.get('offset')) || 0);
-  return { offset, limit };
-}
-
-/* `since` 比较用：记录里常见的时间字段不统一（updatedAt / ts / startedAt / addedAt），
-   取第一个存在的。都没有就跳过该记录（无从判断新旧）。 */
-function recordTime(rec) {
-  for (const k of ['updatedAt', 'ts', 'startedAt', 'addedAt', 'createdAt', 'doneAt']) {
-    const v = rec && rec[k];
-    if (typeof v === 'string' && v) return v;
-    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
-  }
-  return '';
 }
 
 async function fileStatOrNull(abs) {
@@ -343,84 +327,24 @@ async function handleCollection(req, res, parts, ctx, query) {
   if (!set || !set.has(collection)) throw new HttpError(404, `未知的数据集合：${module}/${collection}`);
 
   if (parts.length === 2 && req.method === 'GET') {
-    /* repository 返回缓存数组（只读视图）：下面只用 filter/slice/sort(拷贝) 生成新数组，不改原数组 */
-    const rows = await repositoryFor(ctx.dataDir).read(module, collection);
-    const ids = query.get('ids');
-    const since = query.get('since');
-    const filter = query.get('filter');
-    let filtered = rows;
-    if (ids) {
-      const want = new Set(ids.split(',').map(s => s.trim()).filter(Boolean));
-      filtered = filtered.filter(r => r && want.has(String(r.id)));
-    }
-    if (since) {
-      filtered = filtered.filter(r => {
-        const t = recordTime(r);
-        return t && t >= since;
+    /* 查询（阶段 4.2）：参数解析 → repository.query（缓存 + id 索引 + 等值索引 + 筛选/排序结果缓存）。
+       语义与旧内联实现完全一致；参数格式错误仍是 400（如 filter 格式应为 字段:值）。 */
+    let parsed;
+    try {
+      parsed = parseCollectionQuery({
+        ids: query.get('ids'),
+        since: query.get('since'),
+        filter: query.get('filter'),
+        sort: query.get('sort'),
+        countOnly: query.get('countOnly') === '1',
+        limit: query.get('limit'),
+        offset: query.get('offset')
       });
+    } catch (e) {
+      throw new HttpError(400, e.message);
     }
-    /* filter=done:false,due:2026-12-08 —— 多条件是 AND。
-       值支持数值比较前缀 <= >= < >（卡片到期是「due <= now」这种范围查询，
-       JSON 文件没有索引，服务端线性扫一遍比把整表传给前端再筛仍划算）。
-       只支持「单字段与字面量比较」，够现有模块用；复杂查询应由模块加专用接口，
-       不要把这里做成半个查询语言。 */
-    if (filter) {
-      const conds = filter.split(',').map(s => s.trim()).filter(Boolean).map(s => {
-        const i = s.indexOf(':');
-        if (i <= 0) throw new HttpError(400, `filter 格式应为 字段:值 —— ${s}`);
-        const key = s.slice(0, i);
-        let op = '=', val = s.slice(i + 1);
-        for (const cand of ['<=', '>=', '<', '>']) {
-          if (val.startsWith(cand)) { op = cand; val = val.slice(cand.length); break; }
-        }
-        return { key, op, val };
-      });
-      filtered = filtered.filter(r => conds.every(({ key, op, val }) => {
-        if (!r) return false;
-        const actual = r[key];
-        if (op === '=') {
-          if (typeof actual === 'boolean' || typeof actual === 'number') return String(actual) === val;
-          return String(actual == null ? '' : actual) === val;
-        }
-        const a = Number(actual), b = Number(val);
-        if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
-        if (op === '<=') return a <= b;
-        if (op === '>=') return a >= b;
-        if (op === '<') return a < b;
-        return a > b;
-      }));
-    }
-    /* sort=-pinned,-updatedAt,id —— 客户端分页需要确定的顺序（便签：置顶→更新时间→id）。
-       只支持简单字段：数值/布尔按大小，其余按字符串；前缀 '-' 为降序。 */
-    const sort = query.get('sort');
-    if (sort) {
-      const specs = sort.split(',').filter(Boolean).map(s => {
-        const neg = s.startsWith('-');
-        return { key: neg ? s.slice(1) : s, neg };
-      });
-      filtered = filtered.slice().sort((a, b) => {
-        for (const { key, neg } of specs) {
-          let av = a?.[key], bv = b?.[key];
-          if (typeof av === 'boolean') av = av ? 1 : 0;
-          if (typeof bv === 'boolean') bv = bv ? 1 : 0;
-          if (av == null) av = '';
-          if (bv == null) bv = '';
-          const cmp = (typeof av === 'number' && typeof bv === 'number')
-            ? av - bv : String(av).localeCompare(String(bv), 'zh-CN');
-          if (cmp) return neg ? -cmp : cmp;
-        }
-        return 0;
-      });
-    }
-    /* countOnly=1 只回总数：首页只要一个数字，没必要把整表序列化给前端 */
-    if (query.get('countOnly') === '1') return ctx.send(res, 200, { total: filtered.length });
-    const { offset, limit } = parseOffsetLimit(query);
-    return ctx.send(res, 200, {
-      items: filtered.slice(offset, offset + limit),
-      total: filtered.length,
-      offset,
-      limit
-    });
+    const result = await repositoryFor(ctx.dataDir).query(module, collection, parsed);
+    return ctx.send(res, 200, result);
   }
 
   if (parts.length === 3) {

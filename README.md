@@ -110,8 +110,8 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，16 个文件 / 1057 断言）
-npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存
+npm test                 # 全量单测（零依赖 runner，17 个文件 / 1128 断言）
+npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
 npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
@@ -242,6 +242,15 @@ export const data = {
     **写失败不改缓存**（不会把未落盘数据当已保存返回）。恢复/回滚后 `invalidateAll()` 兜底。
   - 仓库接口（`read/count/mutate/replaceAll/invalidate/invalidateAll/waitForIdle/stats`）
     是将来 SQLite 实现的同一契约（设计见阶段 4.6 文档）。
+- **查询引擎与索引（阶段 4.2）**：
+  - `collectionQuery.js`：ids / since / filter / sort / offset-limit / countOnly 的解析与比较器
+    （与原 `dataApi` 内联实现逐条等价，500 组随机查询对拍固定）。
+  - `repository.query()`：在当前 rows 快照上挂懒建辅助结构——`idMap`（`?ids=` O(k)）、
+    字段等值索引（`done:false`、`recycledAt:`、`pinned:true` 等 `=` 条件走索引）、
+    筛选结果缓存（≤32 条，重复 `countOnly`/分页 O(1)）、排序顺序缓存（≤16 条，翻页不重排）。
+    写入成功换新快照 → 索引/查询缓存自动作废；外部改文件 → stat 变化重读。
+  - 范围谓词（`due:<=now`）与 `since` 仍线性扫描内存缓存数组（不读盘/不解析）。
+    20k 条微基准：旧路径 17–87ms/次 → 热查询 0.13–0.19ms/次；冷首查略慢（建索引），详见阶段 4.2 报告。
 - **备份 / 恢复事务（阶段 2）**：
   - `POST /api/data/backup`：打包 `data/`（跳过 `tmp/`、`backups/`、`.server.lock`），默认脱敏设置里的密钥；
     body 可选 `{ includeSecrets: true }`。备份保留最近 10 份。
