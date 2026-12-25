@@ -110,11 +110,12 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，14 个文件 / 795 断言）
+npm test                 # 全量单测（零依赖 runner，15 个文件 / 992 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
 npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
+npm run test:security    # 网页抓取 SSRF：IP 分类 / DNS 校验 / 固定地址连接 / 重定向 / 代理边界
 npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
 npm run lint             # 全量 node --check 语法检查
 npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
@@ -437,7 +438,12 @@ export const data = {
 - 每次启动生成随机令牌注入 `index.html` 的 `<meta name="wb-token">`，`/api/*`（除 `/api/ping`）必须携带。
 - **唯一联网出口**：`/api/ai/chat`（SSE 透传）、`/api/ai/test`；API Key 随请求体由页面带来，**服务端不写日志、不落盘**。
 - CSP：`script-src 'self'`（内联事件处理器会被禁用，写代码时注意）、`connect-src 'self' https: http://localhost:* http://127.0.0.1:*`、`frame-src 'self' blob:`。
-- API Key 只存在本机 `localStorage`；备份文件里也包含设置（含 Key），分享备份前请自行清理。
+- API Key 只存在本机 `localStorage`；**备份默认脱敏**：模块备份 / 整库备份默认不写 `apiKey`、`tavilyKey`
+  （图书馆设置里勾选「包含 API Key」或整库备份传 `includeSecrets:true` 才会保留）。用脱敏备份恢复后需重新填写 Key。
+- **网页抓取 SSRF 防护（`webFetchGuard.js`）**：`/api/web/fetch`（AI 的 `web_fetch` 工具）先 DNS 解析并校验
+  **所有** IPv4/IPv6 地址是否公网（拒绝回环/私有/链路本地/CGNAT/文档/组播/保留、IPv4-mapped、NAT64、6to4、Teredo 等），
+  再用固定 `lookup` 把连接钉在已验证 IP 上（Host / SNI / TLS 证书校验仍按原主机名）；每次重定向重新校验；
+  DNS 失败/不确定默认拒绝；20 秒超时、2MB 响应上限。**不支持代理**：不读取 `HTTP_PROXY` 等环境变量，环境变量代理不能绕过校验。
 
 ## 常见问题
 

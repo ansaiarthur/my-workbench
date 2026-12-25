@@ -11,6 +11,7 @@ const dataStore = require('./dataStore.js');
 const dataApi = require('./dataApi.js');
 const { acquireDataDirLock, lockPathFor } = require('./dataDirLock.js');
 const { recoverInterruptedRestore } = require('./restoreEngine.js');
+const { fetchWithGuard } = require('./webFetchGuard.js');
 
 const ROOT = __dirname;
 /* 以下四项由 startServer() 赋值，不再在模块顶层直接定死：
@@ -264,77 +265,11 @@ async function doWebSearch(query, count, tavilyKey) {
 }
 
 /* 网页正文抓取：给 AI 的 web_fetch 工具用。
-   安全约束：只允许 http/https，拒绝本机/内网地址（含重定向后的目标），限 2MB、12000 字。 */
-function isPrivateHost(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h) return true;
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (h === '0.0.0.0' || h === '::1' || h === '::' ) return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-  if (/^(fc|fd|fe80)/.test(h)) return true;
-  return false;
-}
-
-function htmlToText(html) {
-  let s = String(html)
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ');
-  s = s.replace(/<\/(p|div|li|h[1-6]|tr|td|th|blockquote|section|article|pre)>/gi, '\n')
-       .replace(/<br\s*\/?>/gi, '\n')
-       .replace(/<[^>]+>/g, ' ');
-  s = s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-       .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
-       .replace(/&#(\d+);/g, (m, n) => String.fromCharCode(+n));
-  return s.replace(/[ \t\f\v\u00a0]+/g, ' ').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
+   阶段 3：完整实现移到 webFetchGuard.js —— DNS 解析 → 校验**所有** IPv4/IPv6 是否公网 →
+   用 Node http/https + 固定 lookup 连到已验证 IP（Host/SNI/证书校验仍按原主机名）→
+   每次重定向重新校验 → 20 秒总超时 / 2MB 流式上限 / 12000 字截断。 */
 async function doWebFetch(rawUrl, limit = 12000) {
-  let target;
-  try { target = new URL(String(rawUrl || '').trim()); }
-  catch { return { ok: false, error: 'URL 格式不正确' }; }
-  if (!/^https?:$/.test(target.protocol)) return { ok: false, error: '只支持 http/https 链接' };
-  if (isPrivateHost(target.hostname)) return { ok: false, error: '出于安全考虑，不抓取本机或内网地址' };
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
-  try {
-    const ua = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
-    let r;
-    /* 手动跟重定向，逐跳复查目标，避免 302 到内网 */
-    for (let hop = 0; hop < 3; hop++) {
-      r = await fetch(target, { headers: ua, signal: ctrl.signal, redirect: 'manual' });
-      if (r.status >= 300 && r.status < 400) {
-        const loc = r.headers.get('location');
-        if (!loc) break;
-        const next = new URL(loc, target);
-        if (!/^https?:$/.test(next.protocol) || isPrivateHost(next.hostname))
-          return { ok: false, error: '网页重定向到不安全的地址，已停止' };
-        target = next;
-        continue;
-      }
-      break;
-    }
-    if (!r.ok) return { ok: false, error: '网页返回 ' + r.status };
-    const ct = r.headers.get('content-type') || '';
-    if (ct && !/text\/html|text\/plain|application\/xhtml|application\/xml|text\/xml/i.test(ct))
-      return { ok: false, error: '不是网页正文（' + ct.split(';')[0] + '）' };
-    const buf = await r.arrayBuffer();
-    if (buf.byteLength > 2 * 1024 * 1024) return { ok: false, error: '网页太大（超过 2MB）' };
-    let charset = (ct.match(/charset=([\w-]+)/i) || [])[1] || '';
-    if (!charset) {
-      const head = new TextDecoder('utf-8').decode(buf.slice(0, 2048));
-      charset = (head.match(/charset=["']?([\w-]+)/i) || [])[1] || 'utf-8';
-    }
-    let html;
-    try { html = new TextDecoder(charset).decode(buf); }
-    catch { html = new TextDecoder('utf-8').decode(buf); }
-    const title = htmlToText((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
-    const text = htmlToText(html);
-    return { ok: true, url: r.url || target.href, title, chars: text.length, truncated: text.length > limit, text: text.slice(0, limit) };
-  } catch (e) {
-    return { ok: false, error: '抓取失败：' + (e.name === 'AbortError' ? '超时（20 秒）' : e.message) };
-  } finally { clearTimeout(timer); }
+  return fetchWithGuard(rawUrl, { limit });
 }
 
 async function handleWebFetch(req, res, body) {

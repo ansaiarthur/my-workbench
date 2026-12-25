@@ -14,6 +14,7 @@
     "test:zip": "node tools/run-tests.mjs zip",
     "test:library": "node tools/run-tests.mjs library",
     "test:backup": "node tools/run-tests.mjs backup",
+    "test:security": "node tools/run-tests.mjs security",
     "test:contracts": "node tools/check-module-contracts.mjs",
     "lint": "node tools/check-syntax.mjs",
     "build:check": "node tools/check-build.mjs",
