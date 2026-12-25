@@ -192,8 +192,9 @@ try {
 
   const expectRegs = {
     'library.search.chunks': 'assets/js/views/library/search.js',
-    'library.annotations': 'assets/js/views/library/state.js',
-    'library.books': 'assets/js/views/library/state.js',
+    /* 阶段 5.2c：state.js 拆成 stateCore / dataAccess / appearance 聚合门面；两个缓存登记随 data 门面移到 dataAccess.js */
+    'library.annotations': 'assets/js/views/library/dataAccess.js',
+    'library.books': 'assets/js/views/library/dataAccess.js',
     'library.stats': 'assets/js/views/library/stats.js',
     'library.review.state': 'assets/js/views/library/review.js'
   };
@@ -202,7 +203,7 @@ try {
     ok(`登记存在：${name}（${file}）`, src.includes(`registerCache('${name}'`), '未找到 registerCache');
   }
   const allSrc = jsFiles.map(f => fs.readFileSync(f, 'utf8')).join('\n');
-  /* 登记点总数 = 5（state.js 2 个，其余 4 个模块各 1 个）；其它文件（除 registry 自身）不得出现 registerCache(' */
+  /* 登记点总数 = 5（dataAccess.js 2 个，其余 3 个模块各 1 个）；其它文件（除 registry 自身）不得出现 registerCache(' */
   const regCounts = {};
   for (const f of jsFiles) {
     if (rel(f) === 'assets/js/lib/cacheRegistry.js') continue;
@@ -211,7 +212,7 @@ try {
   }
   eq('registerCache 登记点恰好 5 处且只在预期模块', Object.entries(regCounts).sort(), Object.entries({
     'assets/js/views/library/search.js': 1,
-    'assets/js/views/library/state.js': 2,
+    'assets/js/views/library/dataAccess.js': 2,
     'assets/js/views/library/stats.js': 1,
     'assets/js/views/library/review.js': 1
   }).sort());

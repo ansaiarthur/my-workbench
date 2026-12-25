@@ -25,8 +25,9 @@
 | **`docs/PHASE-5-1-REPORT-20261225.md`** | **study 纯函数单测 + Web Worker 评估（阶段 5.1）**：6 个新测试文件 + scheduler 边界扩展（+386 断言）；2 个缺陷修复（anchor emoji 代理对 / companion 数字题后置）；大书索引构建耗时拆解与 Worker 可行性结论 |
 | **`docs/PHASE-5-2A-REPORT-20261225.md`** | **拆分 reader.js（阶段 5.2a）**：1455 行 → 兼容门面 + `reader/` 18 个职责模块（模块地图 / 状态所有权 / 无循环依赖）；17 个探针拆分前后基线对照；`batchClient` 静态扫描适配 |
 | **`docs/PHASE-5-2B-REPORT-20261226.md`** | **拆分 notes/index.js（阶段 5.2b）**：1307 行 → 入口 28 行 + 10 个职责模块（模块地图 / `view`+`ns` 状态所有权 / 无循环依赖）；7 个 notes 探针拆分前后基线对照 |
-| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4 完成 + 5.2b 完成时）**：当前状态/提交记录/测试基线/阶段 5 剩余计划/剩余任务/架构不变量/已知限制（新会话先读） |
-| `docs/PHASE-0…5-2B-REPORT-2026122*.md` | 工程优化阶段 0–5.2b 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/PHASE-5-2C-REPORT-20261226.md`** | **拆分 library/state.js（阶段 5.2c）**：199 行 → 聚合门面 + `stateCore` / `dataAccess` / `appearance`（`state`/`bus`/`data` 门面/缓存/主题排版职责分离）；6 个探针拆分前后基线对照 |
+| **`docs/HANDOFF-20261225.md`** | **交接文档（阶段 4 完成 + 5.2c 完成时）**：当前状态/提交记录/测试基线/阶段 5 剩余计划/剩余任务/架构不变量/已知限制（新会话先读） |
+| `docs/PHASE-0…5-2C-REPORT-2026122*.md` | 工程优化阶段 0–5.2c 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
@@ -77,7 +78,10 @@ my-workbench/
 │   ├── views/library/
 │   │   ├── manifest.js      模块元信息
 │   │   ├── index.js         模块入口：5 个 Tab + 全库搜索弹窗 + bus 事件
-│   │   ├── state.js         共享 state / bus / data 门面 / 主题同步 readerCSS / 标注缓存
+│   │   ├── state.js         聚合门面（re-export 8 个接口；阶段 5.2c 拆分后实现见 stateCore / dataAccess / appearance）
+│   │   ├── stateCore.js     共享 state + bus + currentBookTitle / chapterCount
+│   │   ├── dataAccess.js    data 门面 + annCache(LRU20) / booksCache + 2 个 CacheRegistry 登记
+│   │   ├── appearance.js    hlColor / readerCSS / applyAppearance + wb:theme 监听
 │   │   ├── shelf.js         书库：导入、去重、元数据、视图与筛选
 │   │   ├── reader.js        三栏阅读器公开门面（re-export 6 个接口；阶段 5.2a 拆分后实现见 reader/）
 │   │   ├── reader/          阅读器职责模块（18 个）：readerState / controller / shell / layout / modes / toc /
@@ -310,7 +314,7 @@ export const data = {
 - **字体**：服务端模式存 `library/fonts/` + `meta` 只记文件名；IndexedDB 模式存 `meta` 的 `ArrayBuffer`。
   两者 `restore()` 都认，老数据不用迁。
 - 内存缓存与统一失效（阶段 4.4，`lib/cacheRegistry.js`）：
-  - `search` 的 chunks 缓存（LRU 3 本）、`state.js` 的标注缓存（LRU 20 本）与书架列表缓存、`stats.js` 统计缓存、
+- `search` 的 chunks 缓存（LRU 3 本）、`dataAccess.js`（原 `state.js`）的标注缓存（LRU 20 本）与书架列表缓存、`stats.js` 统计缓存、
     `review.js` 复习页内存状态——全部用 `registerCache(name, {events, invalidate})` 登记到 **CacheRegistry**；
     模块里不再各自 `addEventListener('wb:data-restored' / 'wb:chunks-changed' / …)`。
   - registry 每个事件只挂 1 个 window 监听，收到后按事件过滤调用各缓存（`data-restored` 全清、`chunks-changed`
@@ -364,6 +368,15 @@ export const data = {
     `loadMoreNotes` 放 `noteList.js` 断开 `noteList ↔ noteActions` 环；既有 `columns.js`/`markdown.js` 等未改。
   - 验证：`npm run check` 全绿；7 个 notes 探针拆分前后基线 `c9c3ddb` 对照一致（58=56/0、58b=22/0、59=56/0、
     63=33/0、64=11/0、65=6/0、67=12/1 —— 67 的 FAIL 两边相同，为既有问题）；详见 `docs/PHASE-5-2B-REPORT-20261226.md`。
+- **图书馆共享状态拆分（阶段 5.2c）**：
+  - `views/library/state.js`（199 行）改为 **18 行聚合门面**（8 个导出不变：`state / bus / data / hlColor /
+    readerCSS / applyAppearance / currentBookTitle / chapterCount`，全仓库 77 处 import 零改动）；实现按职责拆到
+    `stateCore.js`（`state` + `bus` + 派生）、`dataAccess.js`（`data` 门面 + `annCache` LRU20 + `booksCache` +
+    两个 CacheRegistry 登记）、`appearance.js`（`hlColor` / `readerCSS` / `applyAppearance` + `wb:theme` 监听）。
+  - `state` / `data` 仍是同一对象引用；缓存仍模块私有唯一一份；**0 循环依赖**；`data.js`（模块契约 summary）未改；
+    `tools/cacheRegistry.test.mjs` 的静态扫描期望随之指向 `dataAccess.js`（数量仍 5 处，60 条全过）。
+  - 验证：`npm run check` 全绿；6 个探针（`_probe17/16/14/26/28/35`）拆分前后基线 `8bfe3c4` 对照一致
+    （16/28 的既有 ERR 两边相同）；详见 `docs/PHASE-5-2C-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
@@ -439,7 +452,7 @@ export const data = {
 
 ### 主题与阅读器
 
-- 主题 15 套（`lib/theme.js`），切换时派发 `wb:theme`；`state.js` 的 `readerCSS()` 把语义色解析成具体值注入书页 iframe，`renderer.setStyles()` 应用，不做轮询。
+- 主题 15 套（`lib/theme.js`），切换时派发 `wb:theme`；`appearance.js`（由 `state.js` 聚合导出）的 `readerCSS()` 把语义色解析成具体值注入书页 iframe，`renderer.setStyles()` 应用，不做轮询。
 - **切换入口在左下角「外观设置」**：点开是主题色板（恬淡/清朗/夜间三组），选中即生效并持久化。顶栏不再放主题下拉——主题是全局能力，不该挂在每个模块的上下文里。
 - 高亮色由 `hlColor(key)` 从 `--amber/--green/--accent/--red` 派生（浅色 alpha 0.42 / 深色 0.30）；`library.css` 里 `--overlayer-highlight-opacity: 1` 避免与 foliate 自带的 0.3 叠加（否则几乎看不见）。
 - **标注定位一律用 EPUB CFI**，不用页码/坐标；改字号/行距/页宽后按 CFI 回位（`restoreCfi`），切分页↔滚动按书级进度回位（`restoreFraction`）。

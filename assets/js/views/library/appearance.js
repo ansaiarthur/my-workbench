@@ -1,0 +1,97 @@
+/* 图书馆模块 · 主题与书页排版（阶段 5.2c 从 state.js 抽出）
+   ────────────────────────────────────────────────────────────────
+   hlColor：高亮色由主题语义色派生（不写死十六进制；深色降低不透明度避免刺眼）。
+   readerCSS：书页 iframe 的排版 CSS——默认「尊重原书」（书里声明优先），
+             字体/背景/文字色始终强制（主题契约 + 字体由用户主动选择）。
+   applyAppearance：把 readerCSS 应用到 view，并按新布局重放标注；
+             模块加载时订阅 wb:theme（主题切换自动刷新，不轮询）。
+   本文件由 state.js 聚合 re-export（既有 import 路径不变）。 */
+import { storage } from '../../lib/storage.js';
+import { fontProvider } from '../../lib/fontProvider.js';
+import { cssVar, isDark, currentTheme } from '../../lib/theme.js';
+import { state } from './stateCore.js';
+
+/* ---------- 主题 → 书页 iframe ---------- */
+function withAlpha(hex, a) {
+  const h = String(hex || '').trim().replace('#', '');
+  if (!/^[0-9a-f]{3,8}$/i.test(h)) return `rgba(120,120,120,${a})`;
+  const full = h.length === 3 ? h.split('').map(c => c + c).join('') : h.slice(0, 6);
+  const r = parseInt(full.slice(0, 2), 16), g = parseInt(full.slice(2, 4), 16), b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+/* 高亮色由主题语义色派生，不写死十六进制；深色降低不透明度避免刺眼 */
+export function hlColor(key) {
+  const v = { y: '--amber', g: '--green', b: '--accent', r: '--red' }[key] || '--amber';
+  return withAlpha(cssVar(v), isDark(currentTheme()) ? 0.30 : 0.42);
+}
+/* 书页样式：默认「尊重原书」，本项目的排版只作兜底。
+   实现原理是 CSS 层叠而不是 JS 判断——书里几乎都用类选择器（.calibre2 { text-indent:2em }），
+   特异性高于本文件的元素选择器（p { ... }），所以只要我们不写 !important，书自然赢；
+   书没声明该属性时，我们的普通声明才生效，正好就是「兜底」语义。
+   用户打开「强制我的排版」后才加 !important 反向压过书。
+
+   【字体是唯一的例外，始终强制】
+   字号/行距/缩进/段距可以「书优先」，因为它们属于书的版式设计；
+   但字体是用户在设置面板里主动挑的——选了没反应，那不是「尊重原书」，那是功能坏了。
+   实测：书里只要写了 .calibre2 { font-family: 某字体 }，我们的 body 规则就被类选择器压过，
+   切「等宽」正文纹丝不动。所以 font-family 一律 !important，并且要覆盖到正文常见容器上，
+   只写在 body 上不够（书的类规则会盖住继承值）。SageRead 的默认值也是这个取舍：
+   overrideLayout:false 但 overrideFont:true。
+   代码块保留等宽——那是语义，不是排版偏好。
+
+   为什么背景/文字色始终 !important：项目有 15 套主题，书普遍硬编码白底黑字，
+   不强制的话深色主题下会闪出一整页白纸。这属于主题契约，不是排版偏好。 */
+export function readerCSS() {
+  const L = state.layout;
+  /* 强制档：用户显式要求「我的排版优先」时才加 important */
+  const F = L.overrideLayout ? ' !important' : '';
+  const font = fontProvider.css(L.font);
+  return `
+    @namespace epub "http://www.idpf.org/2007/ops";
+    html { color-scheme: ${isDark(currentTheme()) ? 'dark' : 'light'}; }
+    html, body { background: ${cssVar('--bg')} !important; color: ${cssVar('--text')} !important; }
+    /* 字号必须落在 html 上：书的字号几乎都是 em（.calibre{font-size:0.875em}），
+       em 相对父级计算，基准放 body 会被书的 body 规则顶掉，滑块就失灵了。
+       放 html 后书里的相对字号链仍按原比例缩放，只是整体随滑块变化。 */
+    html { font-size: ${L.fs}px${F}; }
+    body { font-size: ${L.fs}px${F}; line-height: ${L.lh}${F}; }
+    /* 字体强制：正文常见容器全覆盖，否则书的类规则会盖住继承来的字体 */
+    body, p, li, dd, dt, blockquote, td, th, figcaption, section, article,
+    div:not(:has(pre)) { font-family: ${font} !important; }
+    pre, code, kbd, samp, tt { font-family: ${fontProvider.css('mono')} !important; }
+    /* 段落：书没写才用这里的行距/缩进/段距。缩进按中文排版惯例默认 2 字，
+       但书自己声明了 text-indent 时（含 0）一律以书为准。 */
+    p, li, dd, blockquote {
+      line-height: ${L.lh}${F};
+      text-align: justify${F};
+      text-indent: ${L.indent}em${F};
+      margin-bottom: ${L.para}px${F};
+    }
+    /* 这几类本来就不该首行缩进：书里常忘了写，属于排版惯例的兜底 */
+    h1, h2, h3, h4, h5, h6, figcaption, caption, th,
+    li p, ol p, ul p, blockquote p { text-indent: 0${F}; }
+    h1, h2, h3, h4, h5 { color: ${cssVar('--text')}; }
+    a:link, a:visited { color: ${cssVar('--accent')}; }
+    img, svg { max-width: 100% !important; height: auto !important; }
+    ::selection { background: ${cssVar('--accent-soft')}; color: ${cssVar('--text')}; }
+    pre { white-space: pre-wrap !important; }
+    /* 书里把图片单独成段的写法：缩进会让图偏右，必须清掉 */
+    p:has(> img:only-child), p:has(> span:only-child > img:only-child) { text-indent: 0${F}; }
+    aside[epub|type~="endnote"], aside[epub|type~="footnote"] { display: none; }`;
+}
+/* 主题切换时由事件驱动刷新，不轮询 */
+export async function applyAppearance() {
+  if (!state.view) return;
+  try { state.view.renderer.setStyles?.(readerCSS()); } catch (e) { console.warn(e); }
+  try {
+    const list = await storage.listAnnotations(state.bookId);
+    for (const a of list) {
+      if (a.kind === 'highlight' || a.kind === 'underline') {
+        state.view.deleteAnnotation?.({ value: a.cfi });
+        /* 必须带 key/kind：绘制回调靠它们区分颜色与下划线，只传 color 会让下划线退化成琥珀高亮 */
+        state.view.addAnnotation?.({ value: a.cfi, key: a.color, kind: a.kind });
+      }
+    }
+  } catch (e) { console.warn(e); }
+}
+window.addEventListener('wb:theme', () => applyAppearance());
