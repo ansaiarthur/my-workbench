@@ -22,6 +22,7 @@ const fsp = fs.promises;
 const path = require('path');
 const dataStore = require('./dataStore.js');
 const { createWriteQueue } = require('./dataWriteQueue.js');
+const { createCollectionRepository } = require('./collectionRepository.js');
 const { SERVER_LOCK_NAME } = require('./dataDirLock.js');
 const { createDataGate } = require('./dataGate.js');
 
@@ -44,15 +45,16 @@ const KEEP_BACKUPS = 10;
 /* 单次批量写入的 ops 上限（与迁移导入单批 5000 条对齐） */
 const MAX_BATCH_OPS = 5000;
 
-/* ---------- 写入串行化（阶段 1） ----------
-   dataWriteQueue 是**进程内**按 key 串行化的 Promise 队列：
-     · 同一个集合的 PUT / DELETE / 批量 / 迁移导入 → 同一个 key（collection:<module>/<collection>），
-       它们的「读 → 改 → 写」整段按到达顺序执行，互不覆盖；
-     · 不同集合 / manifest 等不同 key 之间互不等待，可以并行；
-     · 队列只保证当前 Node 进程内串行；跨进程由 dataDirLock.js 的「同一 dataDir 只允许
-       一个 server 实例」保证（startServer 启动时获取单写者锁）。
-   ⚠ 不要在队列任务里再次 enqueue 同一个 key（会死锁）；dataWriteQueue 会用
-   AsyncLocalStorage 检测并直接 reject 报错。 */
+/* ---------- 写入串行化 + 集合仓库（阶段 1 / 阶段 4.1） ----------
+   · 集合的读 / 改 / 写统一走 CollectionRepository（collectionRepository.js）：
+       路径映射、进程内读缓存（stat stamp 校验）、按集合串行队列（读-改-写整段在队列任务内）、
+       写后更新缓存、写失败不污染缓存。
+   · dataWriteQueue 是**进程内**按 key 串行化的 Promise 队列：
+       同集合的 PUT / DELETE / 批量 / 迁移导入 → 同一个 key，按到达顺序执行，互不覆盖；
+       不同集合互不等待；跨进程由 dataDirLock.js 的「同一 dataDir 只允许一个 server 实例」保证。
+     ⚠ 不要在队列任务里再次 enqueue 同一个 key（会死锁）；dataWriteQueue 会用 AsyncLocalStorage 检测。
+   · 下面的 writeQueue 只用于 manifest.json 的迁移日志（file:manifest.json）；
+     集合队列由各 dataDir 的 repository 自己持有。恢复前要等两者都空闲（waitForAllWritesIdle）。 */
 const writeQueue = createWriteQueue();
 /* 恢复期间的读写闸门（阶段 2）：恢复请求独占执行；期间其它 /api/data/* 请求一律 503。
    server.js 在进入数据接口前用 dataApi.gate.tryEnter() 计数，流式响应在 finish/close 时释放。 */
@@ -60,11 +62,31 @@ const dataGate = createDataGate();
 /* 仅供测试注入故障钩子（生产为空对象）；见 restoreEngine.js 文件头说明。 */
 const _restoreHooks = {};
 const MANIFEST_QUEUE_KEY = 'file:manifest.json';
-function collectionQueueKey(module, collection) {
-  return `collection:${module}/${collection}`;
+/* 每个 dataDir 一个 repository：缓存必须跨请求共享，不能每次请求新建。
+   测试会依次使用多个临时 dataDir → 按解析后的绝对路径做 key；server 关闭时 release。 */
+const repositories = new Map();
+function repositoryFor(dataDir) {
+  const root = path.resolve(dataDir);
+  let repo = repositories.get(root);
+  if (!repo) {
+    repo = createCollectionRepository({ dataDir: root });
+    repositories.set(root, repo);
+  }
+  return repo;
 }
-function enqueueCollectionWrite(module, collection, task) {
-  return writeQueue.enqueue(collectionQueueKey(module, collection), task);
+/* 恢复（目录切换/回滚）与启动崩溃恢复之后：显式作废全部集合缓存，下次读重新从盘加载。
+   平时靠 stat stamp 变化也能发现；这里是同毫秒同大小等极端巧合的兜底。 */
+function invalidateAllCollectionCaches() {
+  for (const repo of repositories.values()) repo.invalidateAll();
+}
+function releaseRepository(dataDir) {
+  const root = path.resolve(dataDir);
+  const repo = repositories.get(root);
+  if (repo) { repo.invalidateAll(); repositories.delete(root); }
+}
+async function waitForAllWritesIdle() {
+  await writeQueue.waitForIdle();
+  await Promise.all([...repositories.values()].map(r => r.waitForIdle()));
 }
 
 const MIME = {
@@ -100,29 +122,6 @@ function safeExt(raw, fallback) {
 
 function settingsPath(scope) {
   return `settings/${scope}.json`;
-}
-
-/* 集合的落盘位置。notes / tasks 各只有一个集合，按 3.2 的布局放在模块根下；
-   library 的集合多，统一放 collections/。 */
-function collectionPath(module, collection) {
-  if (module === 'library') return `library/collections/${collection}.json`;
-  return `${module}/${collection}.json`;
-}
-
-/* ---------- 读写集合 ---------- */
-
-async function readCollection(dataDir, module, collection) {
-  const rows = await dataStore.readJson(dataDir, collectionPath(module, collection), []);
-  if (!Array.isArray(rows)) {
-    /* 文件存在但不是数组：一定是外面改坏了或版本不兼容。
-       不能当成空数组返回，否则下一次写就把原内容覆盖掉。 */
-    throw new HttpError(500, `集合 ${module}/${collection} 的存储内容不是数组，拒绝读写：${collectionPath(module, collection)}`);
-  }
-  return rows;
-}
-
-async function writeCollection(dataDir, module, collection, rows) {
-  await dataStore.atomicWrite(dataDir, collectionPath(module, collection), rows);
 }
 
 /* ---------- 杂项 ---------- */
@@ -301,14 +300,15 @@ function readRawBody(req, max = MAX_RAW_BODY) {
 /* ---------- 各接口实现 ---------- */
 
 /* 各集合的记录数。manifest 与 migration/verify 共用。
-   注意这是「逐集合读文件数长度」——JSON 没有索引，是 C1 的已知例外，
-   数据变大后要加 counts 缓存或 index 文件（已记在 DATA-MIGRATION Stage 1）。 */
+   阶段 4.1 起走 repository.count()：命中读缓存时只做一次 stat，不读盘不解析；
+   只有缓存未命中（首次 / 文件被外部改动）才真正读文件。 */
 async function collectCounts(dataDir) {
+  const repo = repositoryFor(dataDir);
   const counts = {};
   for (const [mod, set] of Object.entries(COLLECTIONS)) {
     counts[mod] = {};
     for (const col of set) {
-      counts[mod][col] = (await readCollection(dataDir, mod, col)).length;
+      counts[mod][col] = await repo.count(mod, col);
     }
   }
   return counts;
@@ -343,7 +343,8 @@ async function handleCollection(req, res, parts, ctx, query) {
   if (!set || !set.has(collection)) throw new HttpError(404, `未知的数据集合：${module}/${collection}`);
 
   if (parts.length === 2 && req.method === 'GET') {
-    const rows = await readCollection(ctx.dataDir, module, collection);
+    /* repository 返回缓存数组（只读视图）：下面只用 filter/slice/sort(拷贝) 生成新数组，不改原数组 */
+    const rows = await repositoryFor(ctx.dataDir).read(module, collection);
     const ids = query.get('ids');
     const since = query.get('since');
     const filter = query.get('filter');
@@ -437,22 +438,19 @@ async function handleCollection(req, res, parts, ctx, query) {
          直接覆盖成 URL 的 id 并保留 body 其它字段，语义最可预期。 */
       const row = { ...rec, id };
       /* 读-改-写整段进同一个队列任务：并发 PUT 不同记录时不会互相覆盖（阶段 1） */
-      const result = await enqueueCollectionWrite(module, collection, async () => {
-        const rows = await readCollection(ctx.dataDir, module, collection);
+      const result = await repositoryFor(ctx.dataDir).mutate(module, collection, rows => {
         const i = rows.findIndex(r => r && String(r.id) === id);
         if (i >= 0) rows[i] = row; else rows.push(row);
-        await writeCollection(ctx.dataDir, module, collection, rows);
-        return { ok: true, item: row };
+        return { result: { ok: true, item: row } };
       });
       return ctx.send(res, 200, result);
     }
     if (req.method === 'DELETE') {
-      const result = await enqueueCollectionWrite(module, collection, async () => {
-        const rows = await readCollection(ctx.dataDir, module, collection);
+      const result = await repositoryFor(ctx.dataDir).mutate(module, collection, rows => {
         const next = rows.filter(r => !(r && String(r.id) === id));
         const deleted = next.length !== rows.length;
-        if (deleted) await writeCollection(ctx.dataDir, module, collection, next);
-        return { ok: true, deleted };
+        if (!deleted) return { changed: false, result: { ok: true, deleted: false } };
+        return { rows: next, result: { ok: true, deleted: true } };
       });
       return ctx.send(res, 200, result);
     }
@@ -535,11 +533,9 @@ async function handleCollectionBatch(req, res, ctx, module, collection) {
   if (body.ops.length === 0) throw new HttpError(400, 'ops 不能为空');
   if (body.ops.length > MAX_BATCH_OPS) throw new HttpError(413, `单次批量最多 ${MAX_BATCH_OPS} 条（收到 ${body.ops.length}）`);
   const normalized = body.ops.map((o, i) => normalizeBatchOp(o, i));
-  const result = await enqueueCollectionWrite(module, collection, async () => {
-    const rows = await readCollection(ctx.dataDir, module, collection);
+  const result = await repositoryFor(ctx.dataDir).mutate(module, collection, rows => {
     const counts = applyBatchOps(rows, normalized);
-    await writeCollection(ctx.dataDir, module, collection, rows);
-    return { ok: true, applied: normalized.length, total: rows.length, counts };
+    return { result: { ok: true, applied: normalized.length, total: rows.length, counts } };
   });
   return ctx.send(res, 200, result);
 }
@@ -686,10 +682,8 @@ async function handleMigrationImport(req, res, ctx) {
   const t0 = Date.now();
   /* 整集合替换也走该集合的写队列：与并发的单条 PUT/DELETE 串行，
      不会出现「导入写完、同时来的 PUT 又按旧数组写回」的覆盖。 */
-  await enqueueCollectionWrite(module, collection, async () => {
-    await writeCollection(ctx.dataDir, module, collection, all);
-    await logMigration(ctx.dataDir, module, collection, all.length, Date.now() - t0);
-  });
+  await repositoryFor(ctx.dataDir).replaceAll(module, collection, all);
+  await logMigration(ctx.dataDir, module, collection, all.length, Date.now() - t0);
   MIGRATION_BUFFERS.delete(key);
   return ctx.send(res, 200, { ok: true, done: true, count: all.length });
 }
@@ -789,8 +783,15 @@ async function handleRestore(req, res, ctx) {
   let result;
   try {
     result = await dataGate.runExclusive(async () => {
-      await writeQueue.waitForIdle();
-      return await restoreEngine.performRestore({ dataDir: ctx.dataDir, zipBuffer: buf, hooks: _restoreHooks });
+      /* 等 manifest 队列 + 各 dataDir 的集合写队列都清空（已在排队的集合写入先完成） */
+      await waitForAllWritesIdle();
+      try {
+        return await restoreEngine.performRestore({ dataDir: ctx.dataDir, zipBuffer: buf, hooks: _restoreHooks });
+      } finally {
+        /* 成功（目录已切换）、回滚或失败：集合读缓存都可能与磁盘不一致 → 全部作废，
+           下次读重新从盘加载。写队列在恢复期间是空的（新请求被闸门 503），不会丢写。 */
+        invalidateAllCollectionCaches();
+      }
     });
   } catch (e) {
     if (e && e.code === 'GATE_BUSY') throw new HttpError(409, e.message);
@@ -863,4 +864,7 @@ async function handle(req, res, pathname, ctx) {
 
 /* gate：server.js 在进入数据接口前做读写闸门计数（恢复期间 503）。
    _restoreHooks：仅测试用的恢复故障注入点（生产为空对象）。 */
-module.exports = { handle, HttpError, COLLECTIONS, SETTINGS_SCOPES, gate: dataGate, _restoreHooks };
+module.exports = {
+  handle, HttpError, COLLECTIONS, SETTINGS_SCOPES, gate: dataGate, _restoreHooks,
+  invalidateAllCollectionCaches, releaseRepository
+};

@@ -110,8 +110,8 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，15 个文件 / 992 断言）
-npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务
+npm test                 # 全量单测（零依赖 runner，16 个文件 / 1057 断言）
+npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数（study/* + LRU）
 npm run test:backup      # 模块备份脱敏 + 随手记设置随备份往返
@@ -233,6 +233,15 @@ export const data = {
     `node server.js`，或桌面壳开发模式与浏览器服务同时开）会启动失败并提示占用者 PID。
     上次崩溃留下的陈旧锁（PID 已退出）会自动接管；确认无实例运行时也可手工删除锁文件。
   - `data/.server.lock` 是运行期文件，不进备份 zip、不进恢复前快照、恢复时跳过。
+- **数据访问边界与集合读缓存（阶段 4.1）**：
+  - `collectionRepository.js`：`业务模块 → /api/data/*（dataApi）→ CollectionRepository → JSON 文件`；
+    集合路径映射（`collectionRelPath`）只在仓库里；dataApi 不再直接 `readCollection/writeCollection`。
+  - 读缓存：每个 `dataDir` 一个仓库；每次读先 `stat` 比对 stamp（`mtimeMs|ctimeMs|size|ino`），
+    未变 → 直接返回缓存数组（不读盘不解析）；外部修改 / 恢复 / 回滚 → 自动重读。
+  - 写：`mutate()` 在集合写队列内「读 → 改 → 写」，成功后用写后 stamp 更新缓存；
+    **写失败不改缓存**（不会把未落盘数据当已保存返回）。恢复/回滚后 `invalidateAll()` 兜底。
+  - 仓库接口（`read/count/mutate/replaceAll/invalidate/invalidateAll/waitForIdle/stats`）
+    是将来 SQLite 实现的同一契约（设计见阶段 4.6 文档）。
 - **备份 / 恢复事务（阶段 2）**：
   - `POST /api/data/backup`：打包 `data/`（跳过 `tmp/`、`backups/`、`.server.lock`），默认脱敏设置里的密钥；
     body 可选 `{ includeSecrets: true }`。备份保留最近 10 份。

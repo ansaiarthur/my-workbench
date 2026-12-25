@@ -473,6 +473,8 @@ function startServer({ port, dataDir } = {}) {
       /* 启动恢复若用旧目录替换了 dataDir（回滚），旧目录里没有当前进程的锁文件（它在崩溃现场的新目录里，
          刚被删掉）。锁是单写者保证，丢了必须立刻补上；正常情况锁已存在，不重复获取。 */
       if (!fs.existsSync(lockPathFor(DATA_DIR))) dataDirLock = acquireDataDirLock(DATA_DIR);
+      /* 崩溃恢复可能换过目录（回滚/清理 staging）：若本进程之前为同一 dataDir 建过集合读缓存，全部作废 */
+      dataApi.invalidateAllCollectionCaches();
       return dataStore.ensureDataDir(DATA_DIR);
     })
     .then(m => { console.log(`数据目录：${DATA_DIR}（dataVersion ${m.dataVersion}）`); return m; })
@@ -486,6 +488,8 @@ function startServer({ port, dataDir } = {}) {
   const thisServer = server;
   server.on('close', () => {
     if (server === thisServer) server = null;
+    /* 释放该 dataDir 的集合仓库（缓存随实例销毁）；下次启动会重新创建，首次读从盘加载 */
+    try { dataApi.releaseRepository(DATA_DIR); } catch { /* 释放失败不阻断关闭 */ }
     releaseDataDirLock();
   });
   server.listen(PORT, '127.0.0.1', () => {
