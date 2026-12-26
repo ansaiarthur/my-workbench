@@ -53,6 +53,15 @@ for (const pat of (pkg.build && pkg.build.files) || []) {
   check(`build.files 条目有实际文件：${pat}`, globMatch(pat));
 }
 
+/* 打包清单必须覆盖运行时真正会 require 的根级 CJS（阶段 5.2e 拆出 dataApi/ 等之后踩过的坑）：
+   根目录的 *.js 全部在 files 里；dataApi/ 目录要打进去。 */
+const listedExact = new Set(((pkg.build && pkg.build.files) || []).filter(p => !p.includes('**')));
+const rootJs = fs.readdirSync(ROOT).filter(f => f.endsWith('.js') && fs.statSync(path.join(ROOT, f)).isFile());
+for (const f of rootJs) {
+  check(`build.files 覆盖根级 CJS：${f}`, listedExact.has(f));
+}
+check('build.files 包含 dataApi/ 目录', ((pkg.build && pkg.build.files) || []).some(p => p.startsWith('dataApi/**')));
+
 console.log('\n[2] index.html 本地资源引用');
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(m => m[1])
