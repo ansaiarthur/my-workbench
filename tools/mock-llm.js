@@ -20,21 +20,63 @@ const CARD_DATA = {
       answer: '解决月初就把钱花光、后半月没钱用的问题：把当月日常开支均分成四份、每周只用一份，强迫支出节奏跟收入节奏对齐。',
       keyPoints: ['月初花光、后半月没钱', '分成 4 份', '每周用一份'],
       excerpt: '我们可以当工资发到手之后，立即把这个月用来支付日常开支的钱分成4份，每周分配一份。',
-      cfiHint: 'epubcfi(/6/8!/4/2/2)'
+      cfiHint: 'epubcfi(/6/8!/4/2/2)',
+      type: 'mechanism',
+      concepts: ['支出节奏', '收入节奏'],
+      example: '把一个月的时间预算也分成四份',
+      counterfactual: '如果一次性把整月的钱都留在手里，会怎样？'
     },
     {
       question: '为什么说「人性是不耐的」？作者用什么实验来说明？',
       answer: '因为人倾向立刻满足，难以为了更大的延迟回报而等待。作者用给小朋友分糖的实验说明：能忍住不吃糖的孩子最终多得一块，而多数孩子忍不住。',
       keyPoints: ['倾向即时满足', '延迟满足更划算', '分糖实验'],
       excerpt: '把糖放在桌子上，告诉一群小朋友，如果能不吃桌子上的糖，下午会再给一块。',
-      cfiHint: ''
+      cfiHint: '',
+      type: 'concept',
+      concepts: ['延迟满足', '即时满足'],
+      example: '熬夜刷手机 vs 早睡',
+      counterfactual: '如果分糖实验改成当场就能吃，会怎样？'
     },
     {
       question: '「好记性不如烂笔头」在理财上对应哪个习惯？',
       answer: '对应记账：把每一笔支出记下来，靠记录而不是记忆掌握钱的去向，才能发现可以省掉的部分。',
       keyPoints: ['记账', '不依赖记忆', '发现可省项'],
       excerpt: '好记性不如烂笔头，把花掉的每一笔钱记下来，月底才知道钱去哪了。',
-      cfiHint: ''
+      cfiHint: '',
+      type: 'application',
+      concepts: ['记账', '消费追踪'],
+      example: '用记账 App 记录一周开销',
+      counterfactual: '如果只靠记忆不记账，会漏掉什么？'
+    }
+  ]
+};
+/* 阶段 3 的探针专用：三种类型各一张、问题不含数字词（不会被 splitNumericCards 过滤）。
+   card-gen-mock 的 CARD_DATA 保持原样（probe 41 依赖它的 3 张原始返回）。 */
+const CARD_TYPES_DATA = {
+  cards: [
+    {
+      type: 'concept',
+      question: '为什么说「人性是不耐的」？作者用什么实验来说明？',
+      answer: '因为人倾向立刻满足，难以为了更大的延迟回报而等待。作者用给小朋友分糖的实验说明。',
+      keyPoints: ['倾向即时满足', '延迟满足更划算', '分糖实验'],
+      excerpt: '把糖放在桌子上，告诉一群小朋友，如果能不吃桌子上的糖，下午会再给一块。',
+      concepts: ['延迟满足', '即时满足'], example: '熬夜刷手机 vs 早睡', counterfactual: '如果分糖实验改成当场就能吃，会怎样？'
+    },
+    {
+      type: 'mechanism',
+      question: '为什么把每月开支按周分批管理能避免月初就把钱花光？',
+      answer: '因为按周分配强迫支出节奏跟收入节奏对齐，不会一开始就把整月的钱用完。',
+      keyPoints: ['分批管理', '支出节奏对齐收入节奏'],
+      excerpt: '每周分配一份，强迫自己的支出节奏跟收入节奏对齐。',
+      concepts: ['支出节奏', '收入节奏'], example: '把一个月的时间预算也分批安排', counterfactual: '如果一次性把整月的钱都留在手里，会怎样？'
+    },
+    {
+      type: 'application',
+      question: '「好记性不如烂笔头」在理财上对应哪个习惯？',
+      answer: '对应记账：把每一笔支出记下来，靠记录而不是记忆掌握钱的去向。',
+      keyPoints: ['记账', '不依赖记忆', '发现可省项'],
+      excerpt: '好记性不如烂笔头，把花掉的每一笔钱记下来，月底才知道钱去哪了。',
+      concepts: ['记账', '消费追踪'], example: '用记账 App 记录一周开销', counterfactual: '如果只靠记忆不记账，会漏掉什么？'
     }
   ]
 };
@@ -262,6 +304,9 @@ const server = http.createServer((req, res) => {
          stream 两种模式都由下面的 sendToolCall / 文本分支分别覆盖。 */
       if (payload.model === 'card-gen-mock' && payload.tools) {
         return sendToolCall('submit_json', CARD_DATA);
+      }
+      if (payload.model === 'card-gen-types-mock' && payload.tools) {
+        return sendToolCall('submit_json', CARD_TYPES_DATA);
       }
       /* 陪读回退路径：带 tools 直接 400，去掉 tools 后正文给 JSON 代码块（同 card-gen-fallback 的思路） */
       if (payload.model === 'companion-fallback' && payload.tools) {

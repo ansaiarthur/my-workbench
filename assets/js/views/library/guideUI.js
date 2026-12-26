@@ -308,6 +308,10 @@ async function createCardFromGuide() {
     createdAt: now, due: now, interval: 0, ease: 2.5, reps: 0, lapses: 0,
     state: 'new', lastGrade: null, generatedBy: 'feynman', updatedAt: now,
     sourceKind: g.reference ? 'ai' : 'book',
+    type: 'concept',
+    concepts: [], example: '', counterfactual: '', importance: 0,
+    firstExplanation: guideState.history[0]?.answer || '',
+    finalExplanation: guideState.history[guideState.history.length - 1]?.answer || '',
     understanding: effectiveUnderstanding() || ''
   };
   try {

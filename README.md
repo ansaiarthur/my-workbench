@@ -509,6 +509,16 @@ export const data = {
   - 验证：`npm run check` 全绿（lint 324 / 35 文件 2359 断言，`feynman.test.mjs` 31 + `chapterGuide.test.mjs` 83）；
     新 `_probe91` **45/0**；`_probe90` 50/0；回归 43=29/0、47=12/0、87=39/0；
     详见 `docs/LIBRARY-AI-PHASE-2-REPORT-20261226.md`。
+- **图书馆 AI 学习体验重构 · 阶段 3：建立高质量卡片与来源记录**：
+  - 新 `study/cardSchema.js`：三种卡片类型（概念理解卡 / 原理机制卡 / 应用迁移卡）+ 四档来源（书本知识 /
+    AI 延伸讨论 / 用户个人理解 / 来源未验证）+ 关联结构（`concepts[]` / `example` / `counterfactual`）+
+    `importance`（★ 重点）；旧卡读取默认（type 缺省 concept；sourceKind 按 excerpt → book/unknown）。
+  - `cardGen` prompt/schema/normalize 产出 type + 结构字段（sourceKind 'book'）；`cardManage` 编辑白名单 / newCard 扩展。
+  - **确认后入队**：`reader/cards.js` 生成后弹勾选确认弹窗（确认前 0 张入队；取消勾选只写勾选的；取消不新增）。
+  - `review.js` 卡片列表类型/来源/★标签 + 展开显示关联结构；编辑/新建表单新增 `#cfType #cfSrc #cfConcepts
+    #cfExample #cfCf #cfImp`；调度字段不动。
+  - 验证：`npm run check` 全绿（lint 327 / 36 文件 2398 断言，`cardSchema.test.mjs` 39）；新 `_probe92` **34/0**；
+    回归 41=10/0、51=33/0、52=27/0、52d=22/0、90=50/0、91=45/0；详见 `docs/LIBRARY-AI-PHASE-3-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

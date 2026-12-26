@@ -16,6 +16,10 @@ import { schedule, GRADE, dueLabel } from './study/scheduler.js';
 /* 编辑/暂停/恢复/新建的规则全部收在 cardManage 里：那边的白名单保证编辑碰不到
    due/interval/ease/reps，这里只负责把界面数据递过去，不自己拼调度字段 */
 import { applyEdit, newCard, pauseCard, resumeCard, resumeTargetState, isMastered } from './study/cardManage.js';
+import {
+  CARD_TYPES, CARD_TYPE_LABELS, CARD_TYPE_NOTES,
+  SOURCE_KINDS, SOURCE_KIND_LABELS, cardMetaOf
+} from './study/cardSchema.js';
 import { registerCache, CACHE_EVENTS } from '../../lib/cacheRegistry.js';
 
 const SOFT_CAP = 30;      // 仅用于出提示文案，不参与任何拦截判断
@@ -563,8 +567,13 @@ function cardRowHTML(card, now) {
   const checked = selected.has(card.id);
   const dueText = paused ? '已暂停，不参与复习' : `下次复习：${dueLabel(card.due, now)}`;
   /* 章节名不再出现在卡片上（契约 3.1）：组标题已经说明了，重复只会让每行都变长 */
+  /* 阶段 3：类型 / 来源标签（旧卡没有字段 → cardMetaOf 给默认值，不改旧记录） */
+  const cm = cardMetaOf(card);
   const meta = [
     `<span class="review-state" data-s="${esc(stateName)}">${esc(STATE_LABEL[stateName] || '新卡')}</span>`,
+    `<span class="card-type-tag" data-type="${esc(cm.type)}">${esc(cm.typeLabel)}</span>`,
+    `<span class="card-source-tag" data-source="${esc(cm.sourceKind)}">${esc(cm.sourceLabel)}</span>`,
+    card.importance === 1 ? '<span class="card-important">★ 重点</span>' : '',
     isMastered(card) ? '<span>已掌握</span>' : '',
     `<span>${esc(dueText)}</span>`,
     card.editedAt ? '<span>已编辑</span>' : ''
@@ -770,6 +779,8 @@ function openCardForm({ mode, card, chapterId }) {
   const src = editing ? card : null;
   const preselect = editing ? chapKeyOf(card) : (chapterId == null ? '' : String(chapterId));
   const points = Array.isArray(src && src.keyPoints) ? src.keyPoints.join('\n') : '';
+  /* 阶段 3：类型 / 来源 / 关联结构（旧卡缺字段时 cardMetaOf 给默认值） */
+  const curMeta = editing ? cardMetaOf(src) : { type: 'concept', sourceKind: 'user', concepts: [], example: '', counterfactual: '' };
   const bodyHTML = `<div class="card-form">
       <label><span>问题<span class="req">*</span></span>
         <textarea id="cfQ" rows="3" placeholder="卡片正面，一句话提问">${esc(src ? src.question : '')}</textarea>
@@ -790,6 +801,24 @@ function openCardForm({ mode, card, chapterId }) {
         <select id="cfChap">${chapterOptionsHTML(preselect, editing ? src.chapterTitle : '')}</select>
         <div class="card-form-hint">不属于任何章节的卡片归到「通用」，一样会进入复习队列。</div>
       </label>
+      <div class="row2">
+        <label><span>卡片类型</span>
+          <select id="cfType">${CARD_TYPES.map(t => `<option value="${t}"${curMeta.type === t ? ' selected' : ''} title="${esc(CARD_TYPE_NOTES[t])}">${esc(CARD_TYPE_LABELS[t])}</option>`).join('')}</select>
+        </label>
+        <label><span>来源类别</span>
+          <select id="cfSrc">${SOURCE_KINDS.map(k => `<option value="${k}"${curMeta.sourceKind === k ? ' selected' : ''}>${esc(SOURCE_KIND_LABELS[k])}</option>`).join('')}</select>
+        </label>
+      </div>
+      <label><span>关联概念</span>
+        <input id="cfConcepts" placeholder="用逗号分隔，如：提取练习，间隔重复" value="${esc(curMeta.concepts.join('，'))}">
+      </label>
+      <label><span>现实例子（可选）</span>
+        <textarea id="cfExample" rows="2" placeholder="这个知识点解释了什么现象？">${esc(curMeta.example)}</textarea>
+      </label>
+      <label><span>反事实 / 应用问题（可选）</span>
+        <textarea id="cfCf" rows="2" placeholder="反过来会怎样？还能用在哪里？">${esc(curMeta.counterfactual)}</textarea>
+      </label>
+      <label class="set-check"><input type="checkbox" id="cfImp"${src && src.importance === 1 ? ' checked' : ''}><span>标为重点（复习队列优先）</span></label>
     </div>`;
   const footHTML = `<button class="btn sm" data-act="close-modal">取消</button>
       <button class="btn sm primary" data-act="card-save">${editing ? '保存' : '创建卡片'}</button>`;
@@ -829,6 +858,14 @@ async function submitCardForm({ editing, card, mask }) {
   const answer = fieldValue(mask, '#cfA');
   const keyRaw = fieldValue(mask, '#cfK');
   const excerpt = fieldValue(mask, '#cfX');
+  /* 阶段 3：类型 / 来源 / 关联结构 / 重要程度 */
+  const type = fieldValue(mask, '#cfType') || 'concept';
+  const sourceKind = fieldValue(mask, '#cfSrc') || 'user';
+  const concepts = fieldValue(mask, '#cfConcepts').split(/[，,、\n]/).map(s => s.trim()).filter(Boolean);
+  const example = fieldValue(mask, '#cfExample');
+  const counterfactual = fieldValue(mask, '#cfCf');
+  const impEl = mask.querySelector('#cfImp');
+  const importance = !!(impEl && impEl.checked);
   const sel = mask.querySelector('#cfChap');
   const chapterId = sel ? String(sel.value == null ? '' : sel.value) : '';
   const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
@@ -851,9 +888,9 @@ async function submitCardForm({ editing, card, mask }) {
       /* 编辑前重读一次库里的卡：applyEdit 是「展开原对象再覆盖白名单字段」，
          拿界面上的旧副本去展开，会把期间别处刚算好的 due/interval 覆盖回旧值 */
       const fresh = await storage.getCards([card.id]).then(list => (Array.isArray(list) && list[0]) || null).catch(() => null);
-      next = applyEdit(fresh || card, { question, answer, keyPoints, excerpt, chapterId, chapterTitle });
+      next = applyEdit(fresh || card, { question, answer, keyPoints, excerpt, chapterId, chapterTitle, type, sourceKind, concepts, example, counterfactual, importance });
     } else {
-      next = newCard({ bookId: activeBookId, question, answer, keyPoints, excerpt, chapterId, chapterTitle });
+      next = newCard({ bookId: activeBookId, question, answer, keyPoints, excerpt, chapterId, chapterTitle, type, sourceKind, concepts, example, counterfactual, importance });
     }
     await storage.putCard(next);
     closeModal();
@@ -1025,8 +1062,21 @@ function keyPointsOf(card) {
 /* 答案 + 要点的公共片段：复习队列与只读卡片列表共用，避免两处各写一份 */
 function answerBodyHTML(card) {
   const points = keyPointsOf(card);
+  const cm = cardMetaOf(card);
+  /* 阶段 3：关联概念 / 现实例子 / 反事实或应用问题（可选；旧卡没有就不显示） */
+  const extras = [
+    cm.concepts.length
+      ? `<div class="review-extra review-extra-concepts"><span class="review-extra-k">关联概念</span>${cm.concepts.map(x => `<span class="pill">${esc(x)}</span>`).join(' ')}</div>`
+      : '',
+    cm.example
+      ? `<div class="review-extra review-extra-example"><span class="review-extra-k">例子</span>${esc(cm.example)}</div>`
+      : '',
+    cm.counterfactual
+      ? `<div class="review-extra review-extra-cf"><span class="review-extra-k">反事实 / 应用</span>${esc(cm.counterfactual)}</div>`
+      : ''
+  ].filter(Boolean).join('');
   return `<div class="review-a">${esc(card.answer || '这张卡片没有写参考答案')}</div>
-      ${points.length ? `<ol class="review-points">${points.map(p => `<li>${esc(p)}</li>`).join('')}</ol>` : ''}`;
+      ${points.length ? `<ol class="review-points">${points.map(p => `<li>${esc(p)}</li>`).join('')}</ol>` : ''}${extras}`;
 }
 
 function answerHTML(card) {

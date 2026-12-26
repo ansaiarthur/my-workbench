@@ -7,6 +7,7 @@ import { llmClient, LLMError } from '../../../lib/llmClient.js';
 import { uid } from '../../../lib/ui.js';
 import { state } from '../state.js';
 import { splitNumericCards } from './quality.js';
+import { normalizeCardExtras } from './cardSchema.js';
 
 /* 与 ai.js 的 CHAPTER_LIMIT 保持一致。ai.js 里它是模块内常量、没有导出，
    契约又禁止改 ai.js，只能在这里另立一份；改一处要同步另一处。 */
@@ -53,6 +54,14 @@ function buildMessages({ bookTitle, chapterTitle, text, truncated, existingQuest
 - 答案要能独立看懂，不依赖原文；能用原文的表述就用原文
 - keyPoints 是判分要点，2-4 条短语，覆盖答案的关键信息
 - excerpt 从原文里摘一句能支撑答案的话，原样摘录，不要改写
+- 每张卡必须标明 type，三选一：
+  * concept = 概念理解卡（用自己的语言解释一个概念，区分相近概念）
+  * mechanism = 原理机制卡（解释某个现象为什么发生、关键因果关系是什么）
+  * application = 应用迁移卡（把知识应用到新场景、现实问题或反事实情境）
+- 可选结构字段（有就写，没有就留空）：
+  * concepts：关联概念，2-4 个短语
+  * example：一个现实例子
+  * counterfactual：一个反事实或应用问题
 - 只输出 JSON，不要解释，不要 Markdown 代码块`;
   const user = `书名：《${bookTitle || '未命名'}》
 章节：${chapterTitle || '当前章节'}
@@ -61,7 +70,7 @@ ${avoid}
 ${text}
 
 请输出 3-5 张复习卡片，严格按下面的结构，只输出 JSON：
-{"cards":[{"question":"一两句话可答的问题","answer":"参考答案","keyPoints":["要点1","要点2"],"excerpt":"原文摘录一句","cfiHint":"可选的原文定位提示"}]}`;
+{"cards":[{"type":"concept|mechanism|application","question":"一两句话可答的问题","answer":"参考答案","keyPoints":["要点1","要点2"],"excerpt":"原文摘录一句","concepts":["关联概念"],"example":"一个现实例子","counterfactual":"一个反事实或应用问题","cfiHint":"可选的原文定位提示"}]}`;
   return [{ role: 'system', content: sys }, { role: 'user', content: user }];
 }
 
@@ -69,10 +78,14 @@ ${text}
    值写成「字段说明字符串」而不是真实值，chatJSON 会把它转成带 description 的 JSON Schema。 */
 const SCHEMA_HINT = {
   cards: [{
+    type: 'concept | mechanism | application',
     question: '一两句话可答的问题',
     answer: '参考答案',
     keyPoints: ['判分要点'],
     excerpt: '原文摘录一句',
+    concepts: ['关联概念'],
+    example: '一个现实例子',
+    counterfactual: '一个反事实或应用问题',
     cfiHint: '可选的原文定位提示'
   }]
 };
@@ -94,6 +107,8 @@ function normalizeCard(raw, { bookId, chapterIndex, chapterTitle }) {
   const keyPoints = Array.isArray(src.keyPoints)
     ? src.keyPoints.map(p => asText(p, 200)).filter(Boolean).slice(0, 8)
     : [];
+  /* 阶段 3：类型 / 关联结构（可选）；来源 = 书本知识（有章节原文 / excerpt 依据） */
+  const extras = normalizeCardExtras(src);
   return {
     id: uid(),
     bookId,
@@ -105,6 +120,12 @@ function normalizeCard(raw, { bookId, chapterIndex, chapterTitle }) {
     answer,
     keyPoints,
     excerpt: asText(src.excerpt, 500),
+    type: extras.type,
+    sourceKind: 'book',
+    concepts: extras.concepts,
+    example: extras.example,
+    counterfactual: extras.counterfactual,
+    importance: 0,
     createdAt: now,
     /* 新卡立即到期，生成完就能在复习页看到，否则用户会以为生成失败 */
     due: now,
