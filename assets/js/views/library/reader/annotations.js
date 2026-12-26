@@ -91,6 +91,8 @@ export function onDocMouseup(doc, e) {
     <button data-act="note">写笔记</button>
     <button data-act="excerpt-one">摘录</button>
     <button data-act="copy">复制</button>
+    <button data-act="sel-practice" title="把选中的这段文字当参考，用自己的话解释一遍（不建卡）">转为理解练习</button>
+    <button data-act="sel-material" title="把这段文字保存为学习素材（书本原文，不建卡）">保存素材</button>
     <button data-act="ask-sel" title="将选中段落（${text.length} 字）和你的问题发送到：${esc(mi.label)}。${esc(AI_PRIVACY_NOTE)}">问 AI</button>
     <span class="selbar-ctx" title="${esc(AI_PRIVACY_NOTE)}">将发送：选中段落 ${text.length} 字 · ${esc(mi.label)}</span>`;
   bar.hidden = false;

@@ -31,6 +31,7 @@ export function toolbarHTML() {
     <span class="tb-chap" id="tbChap"></span>
     <span style="flex:1"></span>
     <button class="icon-btn" data-act="gen-cards" title="把这一章生成复习卡片">卡片</button>
+    <button class="icon-btn" data-act="quick-review" title="查看这本书待复习的知识点，或在阅读间隙复习 1 张">复习</button>
     <button class="icon-btn ${state.rightOpen ? 'on' : ''}" data-act="toggle-right" title="AI 对话 / 笔记">AI</button>
     <details class="tb-menu" id="tbMenu">
       <summary class="icon-btn" title="更多：阅读模式 / 外观 / 布局">⋯</summary>

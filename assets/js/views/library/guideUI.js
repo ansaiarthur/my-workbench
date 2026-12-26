@@ -60,6 +60,18 @@ export async function runChapterGuide({ chapterIndex, chapterTitle, bookTitle } 
       chat: state.chat || [],
       onPhase
     });
+    /* 阶段 5：把最近的「待理解问题」记到 meta，首页「今天的学习」可以显示（只读投影） */
+    const gq = guideState.guide;
+    if (guideState.phase === 'awaiting' && gq?.question) {
+      try {
+        await storage.putMeta('study.lastGuideQuestion', {
+          question: gq.question,
+          chapterTitle: chapterTitle ?? state.chapter ?? '',
+          bookTitle: bookTitle ?? state.book?.title ?? '',
+          createdAt: Date.now()
+        });
+      } catch { /* meta 只是首页的锦上添花，失败不影响引导 */ }
+    }
     if (token === seq) paint();
   } catch (e) {
     if (token !== seq) return;
@@ -259,7 +271,9 @@ function bind() {
     } else if (act === 'guide-later') {
       pendingAnswer = ''; skipGuide('later'); paint();
     } else if (act === 'guide-finish') {
-      pendingAnswer = ''; finishGuide(); paint();
+      pendingAnswer = ''; finishGuide();
+      try { await storage.putMeta('study.lastGuideQuestion', null); } catch {}
+      paint();
     } else if (act === 'guide-retry') {
       pendingAnswer = ''; retryGuide(); paint();
     } else if (act === 'guide-followup') {
@@ -269,7 +283,9 @@ function bind() {
     } else if (act === 'guide-card-yes') {
       await createCardFromGuide();
     } else if (act === 'guide-card-no') {
-      decideCard('declined'); paint();
+      decideCard('declined');
+      try { await storage.putMeta('study.lastGuideQuestion', null); } catch {}
+      paint();
     }
   };
   host.oninput = e => {
@@ -319,6 +335,7 @@ async function createCardFromGuide() {
     window.dispatchEvent(new CustomEvent('wb:cards-changed'));
     toast('已生成知识卡片', 'ok');
     decideCard('created');
+    try { await storage.putMeta('study.lastGuideQuestion', null); } catch {}
     paint();
   } catch (e) {
     toast('生成卡片失败：' + (e?.message || e), 'warn');

@@ -4,12 +4,13 @@ import { state, bus, data } from './state.js';
 import { mountShelf, importFiles, ensureDemoBook } from './shelf.js';
 import { enterReader, leaveReader } from './reader.js';
 import { mountStats } from './stats.js';
-import { mountReview } from './review.js';
+import { mountReview, requestReviewAutoStart } from './review.js';
 import { mountSkills, mountSettings, ensureSkills } from './ai.js';
 import { search } from './search.js';
 import { setCrossSearch } from '../../lib/crossSearch.js';
 import manifest from './manifest.js';
 import { ensureStyles } from '../../shell/styles.js';
+import { takeLibraryIntent } from '../../lib/libraryIntent.js';
 
 export const meta = { key: 'library', title: '图书馆', sub: '本地书库 · AI 可对话' };
 const TABS = [['shelf', '书库'], ['review', '复习'], ['stats', '统计'], ['skills', '技能'], ['settings', '设置']];
@@ -40,6 +41,15 @@ export function mount(root) {
   bindGlobalHandlers();
   ensureSkills();
   ensureDemoBook();
+  /* 阶段 5：首页「开始今天的回忆 / 继续上次阅读」的一次性意图（sessionStorage，用完即删） */
+  const intent = takeLibraryIntent();
+  if (intent && intent.type === 'open-book' && intent.bookId) { void enterReader(root, intent.bookId); return; }
+  if (intent && (intent.type === 'today-review' || intent.type === 'review-book')) {
+    state.screen = 'review';
+    requestReviewAutoStart({ bookId: intent.type === 'review-book' ? (intent.bookId || null) : null });
+  } else if (intent && intent.type === 'review') {
+    state.screen = 'review';
+  }
   if (state.screen === 'reader' && state.bookId) { void enterReader(root, state.bookId); return; }
   void redraw(root);
 }

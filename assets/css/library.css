@@ -621,3 +621,60 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
 /* 兜底：即使遮罩误显示，也不能挡住拖拽的命中测试（它是全屏 fixed + 高 z-index）。
    pointer-events:none 后拖放事件会落到下面的元素上，仍能冒泡到 document 的文件导入监听。 */
 .drop-hint { pointer-events: none; }
+
+/* ---------- 阶段 5 · 阅读器轻量复习（quickReview 弹窗） ---------- */
+.qrv-list, .qrv-box { font-size: 13px; line-height: 1.7; }
+.qrv-sum { font-size: 13px; margin-bottom: 8px; color: var(--text); }
+.qrv-items { margin: 0 0 8px; padding-left: 20px; }
+.qrv-item { margin-bottom: 8px; }
+.qrv-q { display: block; font-size: 13.5px; color: var(--text); line-height: 1.6; }
+.qrv-meta { display: block; font-size: 11px; color: var(--text-3); margin-top: 2px; }
+.qrv-question { font-size: 16px; font-weight: 500; line-height: 1.7; color: var(--text); margin-bottom: 8px; }
+.qrv-tip { font-size: 12.5px; color: var(--text-2); line-height: 1.7; margin-bottom: 8px; }
+.qrv-input { width: 100%; box-sizing: border-box; min-height: 92px; resize: vertical; font-size: 13.5px; line-height: 1.7; }
+.qrv-hints { margin: 8px 0 0; padding-left: 20px; font-size: 12.5px; line-height: 1.8; color: var(--text-2); }
+.qrv-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.qrv-boundary { margin-top: 8px; }
+.qrv-your-answer { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 10px; background: var(--surface-2); }
+.qrv-k { display: block; font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
+.qrv-a-text { font-size: 13.5px; line-height: 1.75; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.qrv-loading { font-size: 12.5px; color: var(--text-3); padding: 8px 0; }
+.qrv-ai { border: 1px solid var(--accent-line); border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 10px; background: var(--accent-soft); }
+.qrv-ai.is-uncertain, .qrv-ai-error { border-color: var(--line-amber); background: var(--amber-soft); }
+.qrv-ai-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.qrv-ai-k { font-size: 11px; color: var(--text-3); }
+.qrv-ai-q { font-size: 13.5px; font-weight: 500; color: var(--text); }
+.qrv-uncertain { font-size: 11px; color: var(--amber); border: 1px solid var(--line-amber); border-radius: 20px; padding: 1px 8px; }
+.qrv-ai-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 12px; margin-top: 4px; }
+.qrv-ai-l { color: var(--text-3); }
+.qrv-ai-note { font-size: 12.5px; line-height: 1.7; color: var(--text-2); margin-top: 6px; }
+.qrv-answer { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.qrv-a { font-size: 14px; line-height: 1.85; color: var(--text); white-space: pre-wrap; }
+.qrv-points { margin: 10px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.8; color: var(--text-2); }
+.qrv-selfrate { margin-top: 12px; }
+.qrv-rate-title { font-size: 13px; margin-bottom: 6px; color: var(--text); }
+.qrv-grades { display: flex; flex-wrap: wrap; gap: 6px; }
+.qrv-rate { font-size: 12px; }
+.qrv-peek-note { font-size: 12.5px; line-height: 1.7; color: var(--text-2); background: var(--amber-soft); border: 1px solid var(--line-amber); border-radius: var(--r-sm); padding: 8px 10px; margin-bottom: 10px; }
+.qrv-done-title { font-size: 13px; color: var(--text-3); }
+.qrv-next-due { font-size: 15px; color: var(--text); margin-top: 4px; }
+.qrv-next-due b { color: var(--accent); font-weight: 500; }
+.qrv-decision { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+.qrv-empty { text-align: center; padding: 10px 0; }
+.qrv-big { font-size: 16px; font-weight: 500; color: var(--text); margin-bottom: 6px; }
+
+/* ---------- 阶段 5 · 阅读结束的学习收尾条（非模态、可跳过） ---------- */
+.reader-wrap {
+  position: fixed; right: 18px; bottom: 18px; z-index: 600;
+  width: min(400px, calc(100vw - 36px));
+  padding: 12px 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 8px 24px var(--mask);
+  font-size: 12px; line-height: 1.7; color: var(--text-2);
+}
+.reader-wrap-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-3); margin-bottom: 4px; }
+.reader-wrap-x { border: none; background: none; color: var(--text-3); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 2px; }
+.reader-wrap-line { font-size: 12px; color: var(--text-2); }
+.reader-wrap-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

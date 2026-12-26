@@ -265,6 +265,31 @@ export function seedPracticeFromAnswer({ question = '', answer = '' } = {}) {
   return guideState;
 }
 
+/** 阶段 5 · 阅读器划词「转为理解练习」：用选中的原文当参考，请用户用自己的话解释。
+ *  与 seedPracticeFromAnswer 同一个 awaiting 状态机（评估 / 追问 / 卡片确认全部沿用）。 */
+export function seedPracticeFromSelection({ text = '', chapter = '' } = {}) {
+  runId++;
+  onPhaseCb = null;
+  const reference = clamp(String(text || ''), 1500);
+  const goal = '用自己的话解释这段文字的核心意思';
+  Object.assign(guideState, {
+    chapterIndex: null,
+    guide: {
+      question: `请用自己的话解释你刚才选中的这段文字。${chapter ? `（${clamp(txt(chapter), 60)}）` : ''}`,
+      focus: goal,
+      goal,
+      excerpt: '',
+      keyPoints: [],
+      summary: '',
+      reference
+    },
+    goal,
+    round: 0, answer: '', diagnosis: null, history: [], userUnderstanding: null,
+    goalMet: null, cardDecision: null, signals: null, reason: null, phase: 'awaiting'
+  });
+  return guideState;
+}
+
 export function retryGuide() {
   if (guideState.phase !== 'feedback') return guideState;
   guideState.answer = '';

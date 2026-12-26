@@ -113,3 +113,31 @@
   .topbar { padding: 0 14px; }
   .view { padding: 16px; }
 }
+
+/* ── 阶段 5 · 首页「今天的学习」区 ── */
+#homeTodayBox:not(:empty) { margin-top: 16px; }
+.home-today {
+  display: flex; gap: 18px; align-items: flex-start;
+  padding: 16px 18px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-lg);
+  background: var(--accent-soft);
+}
+.home-today-main { flex: 1; min-width: 0; }
+.home-today-kicker { font-size: 11px; letter-spacing: .06em; color: var(--text-3); margin-bottom: 4px; }
+.home-today-title { font-size: 17px; font-weight: 600; color: var(--text); margin: 0 0 4px; }
+.home-today-sub { font-size: 12px; line-height: 1.7; color: var(--text-2); margin: 0 0 8px; }
+.home-today-list { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.home-today-item { font-size: 13px; line-height: 1.5; }
+.home-today-q { display: block; color: var(--text); }
+.home-today-meta { display: block; font-size: 11px; color: var(--text-3); margin-top: 2px; }
+.home-today-empty { font-size: 12.5px; color: var(--text-2); margin-top: 6px; }
+.home-today-side { flex: 0 0 230px; display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.home-today-side .btn { width: 100%; }
+.home-today-last, .home-today-pending, .home-today-recent { font-size: 11.5px; line-height: 1.6; color: var(--text-2); }
+.home-today-pending { border-left: 2px solid var(--accent-line); padding-left: 7px; }
+@media (max-width: 900px) {
+  .home-today { flex-direction: column; }
+  .home-today-side { flex-basis: auto; width: 100%; flex-direction: row; flex-wrap: wrap; }
+  .home-today-side .btn { width: auto; }
+}

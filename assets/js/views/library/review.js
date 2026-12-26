@@ -83,6 +83,13 @@ export function mountReview(root) {
   host.onclick = onClick;
   host.oninput = onRecallInput;
   host.onkeydown = onRecallKeydown;
+  /* 阶段 5：从首页「开始今天的回忆」进来 → 跳过文件夹首屏，直接进今日重点队列 */
+  if (autoStartRequest) {
+    const req = autoStartRequest;
+    autoStartRequest = null;
+    void startQueue(req.bookId == null ? null : String(req.bookId));
+    return;
+  }
   void openFolders();
 }
 
@@ -927,6 +934,12 @@ let recall = null;      // 当前卡的回忆状态（freshRecall 的形状）
 let attemptId = 0;      // 当前卡的 AI 评估序号：换卡 / 重试后旧响应作废
 let snoozedCount = 0;   // 本轮「稍后再来」的张数（空队列文案用）
 let dailyGoal = 3;      // 本轮每日重点张数（librarySettings.study.memory.dailyGoal）
+let autoStartRequest = null;  // 阶段 5：首页跳来的一次性「直接开今日重点队列」请求
+
+/** 首页「开始今天的回忆」用：下次 mountReview 时直接进队列（bookId=null → 全局）。 */
+export function requestReviewAutoStart({ bookId = null } = {}) {
+  autoStartRequest = { bookId };
+}
 
 function freshRecall() {
   return {

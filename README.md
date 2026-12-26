@@ -535,6 +535,20 @@ export const data = {
   - 验证：`npm run check` 全绿（lint 336 / 40 文件 2449 断言，+4 文件 51 条）；新 `_probe93` **84/0**（含刷新后记录仍在 →
     删除）；回归 39=44/0（按阶段 4 语义更新）、41=10/0、51=33/0、52=27/0、52d=22/0、90=50/0、91=45/0、92=34/0；
     `cdp-ui-matrix8 --quick` 18/18；详见 `docs/LIBRARY-AI-PHASE-4-REPORT-20261226.md`。
+- **图书馆 AI 学习体验重构 · 阶段 5：复习入口融入首页和阅读器**：
+  - 新 `lib/libraryIntent.js`（sessionStorage 一次性意图）+ `study/todayLearning.js`（纯函数）+ `data.todayLearning()`；
+    首页 `#homeToday`「今天的学习」：今日到期数、今日建议 1–3 个、开始今天的回忆、继续上次阅读、上次读到、
+    待理解问题（`meta['study.lastGuideQuestion']`）、近 7 天进展、今天真正理解了哪个知识点。
+  - 「开始今天的回忆」→ 意图 `today-review` → 图书馆挂载后直接进今日重点队列（`requestReviewAutoStart`）；
+    「继续上次阅读」→ `open-book` → 直接打开阅读器。
+  - 阅读器工具栏「复习」→ `reader/quickReview.js` 弹窗（本书待复习列表 +「开始回忆 1 张」→ 主动回忆 →
+    AI 评估 → 5 档自评 → 阶梯调度 → reviewLog →「回到阅读」）；划词浮条「转为理解练习」「保存素材」
+    （`seedPracticeFromSelection` / annotations kind material + sourceKind book，不建卡）。
+  - `reader/wrapUp.js`：章节结束非模态学习收尾条（今天读到了哪里 / 今天真正理解了哪个知识点 / 本章卡片 /
+    到期复习；「复习 1 张」「理解这一章」「先这样，继续阅读」）。
+  - 验证：`npm run check` 全绿（lint 342 / 41 文件 2457 断言，+`todayLearning.test.mjs` 8）；新 `_probe94` **48/0**；
+    回归 71=16/0、43=29/0、47=12/0、46=14/0、48=8/0、49=19/0、87=39/0、90=50/0、91=45/0、92=34/0、93=84/0、
+    39=44/0、52d=22/0；`cdp-ui-matrix8 --quick` 18/18；详见 `docs/LIBRARY-AI-PHASE-5-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

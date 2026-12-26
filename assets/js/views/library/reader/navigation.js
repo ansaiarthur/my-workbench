@@ -12,6 +12,7 @@ import { clearCompanionMarks, triggerChapterGuide } from './companionBridge.js';
 import { activeTocKey } from './toc.js';
 import { renderLeftBody } from './panes.js';
 import { rs } from './readerState.js';
+import { showChapterWrapUp, hideChapterWrapUp } from './wrapUp.js';
 
 /* ---------- foliate 事件 ---------- */
 export function onRelocate(e) {
@@ -37,6 +38,8 @@ export function onRelocate(e) {
   /* 判定走独立策略模块，判据本身不写在这里（用户要求保留换判据的余地） */
   const currIndex = state.sectionIndex;
   if (prevIndex !== currIndex) {
+    /* 阶段 5：换章先撤掉上一章的学习收尾条（如还挂着） */
+    hideChapterWrapUp();
     /* 换章就撤掉上一章的陪读高亮：高亮锚在旧章的 CFI 上，留在新章里既画不出来
        也会让 state.companionMarks 越积越多。这一步与是否触发提问无关。 */
     clearCompanionMarks();
@@ -50,6 +53,8 @@ export function onRelocate(e) {
       resetCompanionPane();
       resetGuidePane();
       void triggerChapterGuide(r.chapterIndex);
+      /* 阶段 5：章节结束的可跳过学习收尾（非模态，不抢焦点） */
+      void showChapterWrapUp(r.chapterIndex);
     } else {
       /* 没有触发章节结束（往回翻 / 跳章 / 已问过）时，上一章的陪读 / 引导会话已经失效，
          必须清掉，否则新章节的面板里还挂着旧章节的问题（契约 2.2） */

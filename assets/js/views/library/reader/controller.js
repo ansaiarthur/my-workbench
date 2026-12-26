@@ -19,6 +19,7 @@ import { onLoad } from './docEvents.js';
 import { paintAllDocs, onDrawAnnotation, onShowAnnotation, onCreateOverlay } from './annotations.js';
 import { bindEvents } from './events.js';
 import { rs, LEFT_W, LEFT_RANGE, RIGHT_RANGE } from './readerState.js';
+import { hideChapterWrapUp } from './wrapUp.js';
 
 /* ---------- 打开 / 离开 ---------- */
 export async function enterReader(root, bookId) {
@@ -110,6 +111,7 @@ export function leaveReader() {
      resetCompanionPane 会先把这一轮陪读写入 studySessions，再清空面板状态。 */
   resetCompanionPane();
   resetGuidePane();
+  hideChapterWrapUp();
   state.companionMarks = [];
   if (state.view) { try { state.view.close(); } catch {} state.view.remove(); state.view = null; }
   $('#selBar').hidden = true;

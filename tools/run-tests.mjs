@@ -62,6 +62,7 @@ const SUITES = {
     'assets/js/views/library/study/recallAssess.test.mjs',
     'assets/js/views/library/study/recallHints.test.mjs',
     'assets/js/views/library/study/elaboration.test.mjs',
+    'assets/js/views/library/study/todayLearning.test.mjs',
     'tools/aiContext.test.mjs'
   ],
   notes: [

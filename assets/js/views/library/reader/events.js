@@ -18,6 +18,8 @@ import { readerKeys } from './keyboard.js';
 import { rs, LEFT_W, LEFT_RANGE, RIGHT_RANGE } from './readerState.js';
 import { refreshAiContextPanel } from '../ai.js';
 import { flashSearchHitSoon } from './searchFlash.js';
+import { openQuickReview } from './quickReview.js';
+import { seedPracticeFromSelection } from '../study/chapterGuide.js';
 
 export function bindEvents(root, { enterReader, leaveReader } = {}) {
   const onAct = async e => {
@@ -38,6 +40,7 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
     }
     else if (act === 'appearance') appearancePop();
     else if (act === 'gen-cards') { void generateCards(); }
+    else if (act === 'quick-review') { void openQuickReview(); }
     else if (act === 'toggle-right') {
       state.rightOpen = !state.rightOpen;
       if (state.ui.reading === 'focus') state.ui.reading = 'compare';
@@ -144,6 +147,36 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
       }
     }
     else if (act === 'copy') { if (state.pending) { await navigator.clipboard.writeText(state.pending.text).catch(() => {}); hideSel(); toast('已复制'); } }
+    /* 阶段 5 · 划词浮条：当前选区 → 理解练习 / 学习素材（都不建卡；素材存 annotations） */
+    else if (act === 'sel-practice') {
+      const text = state.pending?.text || '';
+      const chapter = state.chapter || '';
+      hideSel();
+      if (!text) return;
+      seedPracticeFromSelection({ text, chapter });
+      state.rightTab = 'guide'; state.rightOpen = true;
+      if (state.ui.reading === 'focus') state.ui.reading = 'compare';
+      state.focus = false; document.body.classList.remove('focus-mode');
+      await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
+      toast('已转为理解练习：用自己的话解释这段文字', 'ok');
+    }
+    else if (act === 'sel-material') {
+      const text = state.pending?.text || '';
+      if (!text) return;
+      let cfi = '';
+      try { if (state.view && state.pending?.range) cfi = state.view.getCFI(state.sectionIndex, state.pending.range); } catch {}
+      const rec = {
+        id: uid(), bookId: state.bookId, kind: 'material', color: 'b', cfi,
+        chapter: state.chapter || '', text: text.slice(0, 2000), note: '', createdAt: Date.now(),
+        sourceKind: 'book', sourceLabel: '书本原文',
+        source: { bookId: state.bookId, bookTitle: state.book?.title || '', chapter: state.chapter || '' }
+      };
+      await data.saveAnnotation(rec);
+      hideSel();
+      toast('已保存为学习素材（书本原文）', 'ok');
+      bus.emit('annotations-changed');
+      await renderPanes();
+    }
     else if (act === 'ask-sel') {
       const text = state.pending?.text || ''; hideSel();
       state.rightTab = 'ai'; state.rightOpen = true;
