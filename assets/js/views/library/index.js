@@ -8,9 +8,15 @@ import { mountReview } from './review.js';
 import { mountSkills, mountSettings, ensureSkills } from './ai.js';
 import { search } from './search.js';
 import { setCrossSearch } from '../../lib/crossSearch.js';
+import manifest from './manifest.js';
+import { ensureStyles } from '../../shell/styles.js';
 
 export const meta = { key: 'library', title: '图书馆', sub: '本地书库 · AI 可对话' };
 const TABS = [['shelf', '书库'], ['review', '复习'], ['stats', '统计'], ['skills', '技能'], ['settings', '设置']];
+/* 阶段 9：5 个 Tab 的专属 CSS（manifest.tabStyles 声明）。redraw 前按 Tab await 对应文件，
+   加载完才写 DOM —— 与模块级 styles（library.css / library-ui.css，由 registry.loadModule 加载）一起，
+   保证渲染时样式已经到位，不会出现「先裸 HTML、后样式到位」的闪烁。 */
+const TAB_STYLES = manifest.tabStyles || {};
 let gTimer = null, viewRoot = null;
 /* 模块级监听的解绑函数。空数组表示尚未绑定；mount 可被反复调用（探针），
    所以绑定要幂等，unmount 后置空以便下次重绑。 */
@@ -21,9 +27,9 @@ function bindGlobalHandlers() {
   const onSearch = () => openGlobalSearch();
   offBus = [
     bus.on('open-book', id => { void enterReader(viewRoot, id); }),
-    bus.on('goto-shelf', () => { state.screen = 'shelf'; redraw(viewRoot); }),
-    bus.on('annotations-changed', () => { if (state.screen !== 'reader') redraw(viewRoot); }),
-    bus.on('skills-changed', () => redraw(viewRoot)),
+    bus.on('goto-shelf', () => { state.screen = 'shelf'; void redraw(viewRoot); }),
+    bus.on('annotations-changed', () => { if (state.screen !== 'reader') void redraw(viewRoot); }),
+    bus.on('skills-changed', () => void redraw(viewRoot)),
     () => window.removeEventListener('wb:global-search', onSearch)
   ];
   window.addEventListener('wb:global-search', onSearch);
@@ -35,7 +41,7 @@ export function mount(root) {
   ensureSkills();
   ensureDemoBook();
   if (state.screen === 'reader' && state.bookId) { void enterReader(root, state.bookId); return; }
-  redraw(root);
+  void redraw(root);
 }
 
 /* 模块契约：壳切走时调用。
@@ -49,22 +55,29 @@ export function unmount() {
   viewRoot = null;
 }
 
-function redraw(root) {
+/* 阶段 9 起 redraw 是 async：先 await 当前 Tab 的专属 CSS，再写 DOM。
+   drawToken 防乱序（连点两个 Tab：只有最后一次生效）；await 期间若已卸载 / 已进阅读器，也要放弃。 */
+let drawToken = 0;
+async function redraw(root) {
   if (!root) return;
   state.screen = state.screen === 'reader' ? 'shelf' : state.screen;
+  const screen = state.screen;
+  const token = ++drawToken;
+  await ensureStyles(TAB_STYLES[screen] || []);
+  if (token !== drawToken || viewRoot !== root || state.screen !== screen) return;
   root.className = 'view lib-view';
   root.innerHTML = `<div class="tabbar" id="libTabs">${TABS.map(([k, n]) =>
-    `<div class="tab ${state.screen === k ? 'on' : ''}" data-tab="${k}">${n}</div>`).join('')}</div><div id="libBody" class="lib-page lib-page-${state.screen}"></div>`;
+    `<div class="tab ${screen === k ? 'on' : ''}" data-tab="${k}">${n}</div>`).join('')}</div><div id="libBody" class="lib-page lib-page-${screen}"></div>`;
   const body = $('#libBody');
-  if (state.screen === 'shelf') mountShelf(body);
-  else if (state.screen === 'review') mountReview(body);
-  else if (state.screen === 'stats') mountStats(body);
-  else if (state.screen === 'skills') mountSkills(body);
-  else if (state.screen === 'settings') mountSettings(body);
+  if (screen === 'shelf') mountShelf(body);
+  else if (screen === 'review') mountReview(body);
+  else if (screen === 'stats') mountStats(body);
+  else if (screen === 'skills') mountSkills(body);
+  else if (screen === 'settings') mountSettings(body);
   $('#libTabs').onclick = e => {
     const t = e.target.closest('[data-tab]'); if (!t) return;
     state.screen = t.dataset.tab;
-    redraw(root);
+    void redraw(root);
   };
 }
 

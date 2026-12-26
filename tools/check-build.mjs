@@ -17,7 +17,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+/* manifest 是 ESM 且 package.json 没有 type:module → 动态 import 会打类型警告（预期噪声） */
+process.removeAllListeners('warning');
+process.on('warning', w => { if (w && w.code === 'MODULE_TYPELESS_PACKAGE_JSON') return; console.warn(w); });
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERBOSE = process.argv.includes('--verbose');
@@ -114,6 +118,35 @@ for (const name of ['main.js', 'launch.js', 'updater.js', 'preload.js']) {
     check(`electron/${name} require 目标存在：${m[1]}`, fs.existsSync(target) || fs.existsSync(target + '.js'));
   }
 }
+
+console.log('\n[5] 模块 manifest.styles（阶段 9 CSS 按需加载）');
+const cssDir = path.join(ROOT, 'assets', 'css');
+const allCss = fs.readdirSync(cssDir).filter(f => f.endsWith('.css')).sort();
+const PUBLIC_CSS = ['main.css', 'shell.css'];
+const declaredCss = new Set();
+for (const m of ['home', 'library', 'notes', 'tasks']) {
+  const mod = await import(pathToFileURL(path.join(ROOT, 'assets/js/views', m, 'manifest.js')).href);
+  const man = mod.default || {};
+  check(`${m}.manifest.styles 是字符串数组`, Array.isArray(man.styles) && man.styles.every(s => typeof s === 'string'));
+  for (const f of man.styles || []) {
+    check(`${m}.manifest.styles 引用的 CSS 存在：assets/css/${f}`, fs.existsSync(path.join(cssDir, f)));
+    declaredCss.add(f);
+  }
+  if (man.tabStyles !== undefined) {
+    check(`${m}.manifest.tabStyles 是对象`, !!man.tabStyles && typeof man.tabStyles === 'object' && !Array.isArray(man.tabStyles));
+    for (const list of Object.values(man.tabStyles || {})) {
+      for (const f of Array.isArray(list) ? list : []) {
+        check(`${m}.manifest.tabStyles 引用的 CSS 存在：assets/css/${f}`, fs.existsSync(path.join(cssDir, f)));
+        declaredCss.add(f);
+      }
+    }
+  }
+}
+for (const f of PUBLIC_CSS) {
+  check(`公共 CSS 仍由 index.html 静态加载：${f}`, new RegExp(`<link[^>]+href="assets/css/${f.replace('.', '\\.')}"`).test(html));
+}
+for (const f of declaredCss) check(`manifest 声明的 CSS 不是公共样式：${f}`, !PUBLIC_CSS.includes(f));
+for (const f of allCss) check(`assets/css/${f} 有归属（公共样式或 manifest 声明）`, PUBLIC_CSS.includes(f) || declaredCss.has(f));
 
 console.log('\n══════════════════════════════════════════════════════');
 console.log(`构建完整性检查：${pass} 通过 / ${fail} 失败`);

@@ -29,7 +29,7 @@
 | **`docs/PHASE-5-2D-REPORT-20261226.md`** | **拆分 lib/storage.js + 修复迁移注释漂移（阶段 5.2d + 5.3）**：989 行 → 兼容入口 + `lib/storage/` 8 个职责模块（idbCore / idbCards / idbAdapter / serverClient / migrateFromIdb / serverAdapter / backupIO / facade）；重写当前存储架构与旧 IDB ↔ 服务端迁移关系；5 个探针基线对照 |
 | **`docs/PHASE-5-2E-REPORT-20261226.md`** | **拆分 dataApi.js（阶段 5.2e）**：850 行 → 53 行入口 + `dataApi/` 10 个 CJS 职责模块（shared / http / settings / manifest / collections / migration / binary / backup / restore / router）；8 个导出不变、0 循环依赖；7 个探针基线对照 |
 | **`docs/PHASE-5-4-REPORT-20261226.md`** | **迁移完成标记（阶段 5.4）**：`manifest` 新增 `migrationVersion=1` / `completedAt` / `legacySource='indexeddb'` + 逐模块 `status/snapshot/legacyCounts/fingerprint`；`POST /api/data/migration/{begin,complete}`（迁移前快照 `backups/pre-migration-*.zip`、中断恢复复用快照、complete 服务端独立核对 count 后才写标记）；`lib/migrationMarker.js` 的 `runMarkedMigration`；三 store 接入（旧库指纹未变跳过、变了补迁）；新测试 77 条 + `_probe86` 33/0 |
-| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到阶段 5 全部完成）**：当前状态/提交记录/测试基线/阶段 5 完成情况/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
+| **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到阶段 9 全部完成）**：当前状态/提交记录/测试基线/阶段 0–9 完成情况/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
 | `docs/PHASE-0…5-4-REPORT-2026122*.md` | 工程优化阶段 0–5.4 各小任务报告（改动文件、测试命令与实测结果、限制） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
@@ -68,15 +68,18 @@ my-workbench/
 ├── dataApi/                 数据接口 CJS 职责模块（11 个）：shared / http / settings / manifest / collections /
 │                            migration / migrationMarker / binary / backup / restore / router
 ├── index.html               外壳：侧栏 / 顶栏 / #view / token meta
-├── assets/css/
+├── assets/css/              10 个样式：main.css + shell.css 公共（index.html 静态加载）；
+│   │                        其余 8 个按模块按需加载（manifest.styles / tabStyles，见 shell/styles.js）
 │   ├── main.css             16 套主题变量与工作台基础样式（勿手改）
-│   ├── library.css          图书馆与阅读器样式
+│   ├── library*.css         图书馆：library / library-ui + 4 个 Tab 专属（shelf / review / stats / skills-settings）
 │   ├── notes.css            随手记样式（含主题感知的便签底色）
-│   └── tasks.css            任务管理样式
+│   ├── tasks.css            任务管理样式
+│   └── shell.css            外壳 + 首页（公共）
 ├── assets/js/
 │   ├── app.js               应用外壳：路由、主题、Ctrl K
 │   ├── shell/
-│   │   ├── registry.js      模块注册表（manifest 静态引入 + 业务代码懒加载）
+│   │   ├── registry.js      模块注册表（manifest 静态引入 + 业务代码懒加载 + loadModule 按需加载 manifest.styles）
+│   │   ├── styles.js        阶段 9：模块 CSS 按需加载（ensureStyles / styleHref / STYLE_ORDER）
 │   │   ├── chrome.js        侧栏导航 / 顶栏按 manifest 渲染
 │   │   └── icons.js         导航图标
 │   ├── lib/                 抽象层：storage / noteStore / fileSource / llmClient / fontProvider / backupProvider / settings / theme / ui
@@ -204,7 +207,7 @@ export const data = {
 新增模块时只需要：① 建目录写 `manifest.js`、`index.js`（需要设置/汇总/备份再补 `settings.js`/`data.js`/`backup.js`）；
 ② 在 `shell/registry.js` 的 `ENTRIES` 里加一行
 `{ manifest, load: () => import('../views/<module>/index.js') }`。**壳、侧栏、路由都不用改。**
-若模块自带独立 CSS，再在 `index.html` 加一行 `<link>`（只加载样式，不涉及路由/侧栏）。
+若模块自带独立 CSS：把文件放 `assets/css/`，在 `manifest.js` 里写 `styles: ['xxx.css']` —— `shell/registry.js` 的 `loadModule()` 会在 mount 前 `await ensureStyles(...)`（有 Tab 级样式可再写 `tabStyles: { tab: ['xxx.css'] }`，由模块入口在渲染前 await）。**不要**再往 `index.html` 加模块 CSS 的 `<link>`（那里只留公共的 `main.css` + `shell.css`）。
 
 三条隔离铁律：
 
@@ -469,6 +472,19 @@ export const data = {
     数据备份与恢复 / 索引与性能）+ `<details>` 高级折叠 + 备份导入确认；弹窗焦点圈/Esc/焦点还原。
   - 验证：`npm run check` 全绿（lint 314 / 32 文件 2161 断言）；`cdp-ui-matrix8` 90/90 + 720 zoom 18/18；`_probe88` 44/0；
     回归 `_probe20/47/70/58/58b/59/63` 通过；详见 `docs/PHASE-8-REPORT-20261226.md`。
+- **CSS 按模块加载（阶段 9）**：
+  - `index.html` 只静态加载公共样式 `main.css` + `shell.css`（10 个 link / 168,041B → 2 个 / 46,689B = 27.8%）；
+    其余 8 个 CSS 由 `assets/js/shell/styles.js` 的 `ensureStyles()` 按需注入（`STYLE_ORDER` = 改前 index.html 顺序）。
+  - 声明：`manifest.styles`（library：`library.css` + `library-ui.css`；notes：`notes.css`；tasks：`tasks.css`；home：`[]`）+
+    `library.manifest.tabStyles`（shelf / review / stats / skills+settings → 4 个 Tab 专属 CSS）。
+  - `registry.loadModule()` 在 `entry.load()` 后 `await ensureStyles(manifest.styles)` 才返回（app.js 拿到模块 → mount 时样式已就绪）；
+    `views/library/index.js` 的 `redraw()` 改 async：先 await 当前 Tab 的 CSS 再写 DOM（`drawToken` 防连点乱序、卸载/进阅读器守卫）。
+  - 去重：同 href 一个 `<link>`（并发共用 Promise、已有 link 复用）；乱序访问也按 `STYLE_ORDER` 插入 → 72 组跨文件重名选择器
+    （`.note-card` / `.chip` 等）级联结果不变（快照在 `tools/styleLoader.test.mjs` 的 `ALLOWED_OVERLAPS`）；
+    `styleHref()` 用 `import.meta.url` 解析绝对 URL（http 与 file:// 都成立）；加载失败 warn 不 reject + 3s 超时。
+  - 验证：`npm run check` 全绿（lint 317 / contracts 107 / build 53 / **33 文件 2245 断言**，新增 `tools/styleLoader.test.mjs` 84 条）；
+    新 `_probe89` **50/0**（iframe 加载真实 index.html）；`cdp-ui-matrix8` 90/90；回归 `_probe88` 44/0 等；
+    详见 `docs/PHASE-9-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

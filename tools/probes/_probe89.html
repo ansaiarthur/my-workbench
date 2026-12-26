@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- 探针 89：阶段 9 —— CSS 按模块加载
+     直接在 iframe 里加载真实 index.html（不复制外壳）：验证 index.html 只剩公共样式、
+     模块 CSS 在 mount 前按需加载、Tab 专属 CSS 在 redraw 前加载、不重复、顺序不变。 -->
+<html lang="zh-CN" data-theme="chenwu">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>probe89</title>
+<style>
+  body { margin: 0; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+  #out { padding: 8px 12px; white-space: pre-wrap; max-height: 100px; overflow: auto; }
+  #appFrame { width: 1440px; height: 900px; border: 1px solid #ccc; }
+</style>
+</head>
+<body>
+<div id="out">start</div>
+<iframe id="appFrame" src="/#/home"></iframe>
+<script type="module" src="_probe89.js"></script>
+</body>
+</html>

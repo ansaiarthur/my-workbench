@@ -15,10 +15,11 @@
 | `npm run test:client` | 前端批量写入接入：`storage.setCardsState` / `putCards`、`noteStore` reorder/ensureOrder/purgeAll/importJSON、`taskStore.replaceAll`（内存假后端 + 请求计数，断言 1 次 `/batch` 代替 N 次 PUT/DELETE） | 改 `assets/js/lib/storage.js`、`noteStore.js`、`views/tasks/taskStore.js`、`views/library/reader.js` 的写路径后 |
 | `npm run test:cache` | `CacheRegistry`：注册/事件过滤/错误隔离/attach/detach/统计单测 + 真实 `search`/`state`/`stats`/`review` 接线（dispatch 后缓存确实失效）+ 静态扫描（除 registry 外无直接 `wb:data-restored`/`wb:chunks-changed`/`wb:cards-changed` 监听） | 新增/修改前端内存缓存、改 `lib/cacheRegistry.js`、`views/library/{search,state,stats,review}.js` 后 |
 | `npm run test:settings` | 设置同步脏写检测：服务端 `x-wb-settings-rev` / 409 `SETTINGS_CONFLICT` / 并发 PUT 只成功一个 / 恢复后旧 rev 409；客户端 hydrate 基线、多标签冲突记录与持久化、`resolveSettingsConflict('server'/'local')`、idb 模式、app.js 接线 | 改 `dataApi.js` 的 settings 路由、`lib/settingsSync.js`、`app.js` 冲突 UI 后 |
+| （tools 套件）`tools/styleLoader.test.mjs` | 阶段 9 CSS 按模块加载：`STYLE_ORDER` / `PUBLIC_STYLES` / index.html 只剩 2 个公共 link / manifest.styles+tabStyles 覆盖全部 CSS / 假 DOM 的 ensureStyles（按需、并发去重、已有 link 复用、乱序插入、失败 warn 不 reject、超时）/ `loadModule` await CSS / 跨文件重名选择器快照（`ALLOWED_OVERLAPS` 72 组） | 改 `shell/styles.js`、`manifest.styles`、`index.html`、`library/index.js` 的 redraw 后 |
 | `npm run test:library` | 图书馆纯函数：study 全部 9 个模块（`scheduler` / `locate` / `anchor` / `cardGen` / `cardManage` / `companion` / `quality` / `chapterEnd` / `reviewStats`）+ LRU 缓存 + 阶段 7 `aiContext` 上下文徽标/隐私文案（11 文件 / 546 断言；阶段 5.1 补齐 study，阶段 7 加 aiContext 60） | 改 `assets/js/views/library/study/*`、`lib/lruCache.js`、`lib/aiContext.js` 后 |
 | `npm run lint` | 全量 `node --check` 语法检查（JS/MJS） | 每次提交前 |
 | `npm run test:contracts` | 模块契约：manifest 字段、`data.summary()` 形状、`backup.export()` 信封 | 改 manifest / `data.js` / 备份后 |
-| `npm run build:check` | 构建前完整性：`package.json` 入口、`index.html` 引用、ESM 相对 import 全部可解析 | 改目录结构 / 移动文件后 |
+| `npm run build:check` | 构建前完整性：`package.json` 入口、`index.html` 引用、ESM 相对 import 全部可解析、`manifest.styles` / `tabStyles` 引用的 CSS 存在且 `assets/css` 每个文件都有归属（阶段 9） | 改目录结构 / 移动文件 / 加 CSS 后 |
 | `npm run check` | 以上全部（lint + contracts + build:check + 全量测试） | 阶段验收 / CI |
 
 CI：`.github/workflows/ci.yml`（push / PR 自动跑 lint、contracts、tests、build:check）。
@@ -65,6 +66,9 @@ CI：`.github/workflows/ci.yml`（push / PR 自动跑 lint、contracts、tests�
 阶段 5.1 新增 `_probe27b.html/js`：只读 `assets/_big-book.epub`（2000 章 / 1.77MB），拆解 `buildIndex`
 耗时（`makeBook` / 逐章 DOM / 切词 / 存储 / 让出）并实测「全部章节文本 postMessage 进 Worker 再回来」
 的 structured clone 开销，用于 Web Worker 可行性评估（结论见 `docs/PHASE-5-1-REPORT-20261225.md` §5）。
+阶段 9 新增 `_probe89.html/js`：在 iframe 里加载**真实 index.html**（app.js 真跑），验证首屏只有 `main.css` + `shell.css`、
+进图书馆 / 5 个 Tab / 随手记 / 任务各自按需加载（内容出现时 `link.sheet` 已就绪）、不重复、顺序 == `STYLE_ORDER`、
+reload 直链 `#/notes` 只加载 3 个 CSS（50 条）。
 跑探针时务必用 `MW_DATA_DIR=<临时目录>` 起 server，别让探针写进真实 `data/`。
 
 ## 五、目录约定

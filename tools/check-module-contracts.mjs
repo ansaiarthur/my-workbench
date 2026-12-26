@@ -184,6 +184,12 @@ for (const m of ALL) {
   for (const b of ['hideTopbarTitle', 'globalSearch']) {
     if (man && man[b] !== undefined) check(`${m}.manifest.${b} 为布尔`, typeof man[b] === 'boolean');
   }
+  /* 阶段 9：模块 CSS 声明（shell/registry.js 的 loadModule 按它按需加载） */
+  check(`${m}.manifest.styles 为字符串数组`, !!man && Array.isArray(man.styles) && man.styles.every(s => typeof s === 'string'));
+  if (man && man.tabStyles !== undefined) {
+    check(`${m}.manifest.tabStyles 的每个值都是字符串数组`,
+      !!man.tabStyles && typeof man.tabStyles === 'object' && Object.values(man.tabStyles).every(v => Array.isArray(v) && v.every(s => typeof s === 'string')));
+  }
 }
 
 console.log('\n[2] 注册表与 manifest 一致');

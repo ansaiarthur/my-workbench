@@ -17,6 +17,7 @@ import libraryManifest from '../views/library/manifest.js';
 import notesManifest from '../views/notes/manifest.js';
 import tasksManifest from '../views/tasks/manifest.js';
 import { mark, measure } from '../lib/perf.js';
+import { ensureStyles } from './styles.js';
 
 const ENTRIES = [
   { manifest: homeManifest, load: () => import('../views/home/index.js') },
@@ -48,11 +49,15 @@ export function find(key) {
 }
 
 /* 模块业务代码的加载耗时：manifest 静态引入不算，动态 import() 才是首屏重活。
-   app.js 通过这里加载模块，这样「加载」的计时只在一个地方维护。 */
+   app.js 通过这里加载模块，这样「加载」的计时只在一个地方维护。
+   阶段 9：manifest.styles 声明的模块 CSS 也在这里按需加载，并且 await 完才返回 ——
+   app.js 拿到模块时样式已就绪，mount 之后不会出现无样式闪烁。 */
 export async function loadModule(entry) {
   mark('mw:module-load-start');
   try {
-    return await entry.load();
+    const mod = await entry.load();
+    await ensureStyles(entry.manifest.styles || []);
+    return mod;
   } finally {
     mark('mw:module-load-end');
     measure('mw:module-first-load', 'mw:module-load-start', 'mw:module-load-end');

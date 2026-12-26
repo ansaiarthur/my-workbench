@@ -67,7 +67,7 @@ const SUITES = {
   client: ['tools/batchClient.test.mjs'],
   cache: ['tools/cacheRegistry.test.mjs', 'tools/cacheRegistryWiring.test.mjs'],
   settings: ['tools/settingsConflict.test.mjs', 'tools/settingsSyncClient.test.mjs'],
-  tools: []
+  tools: ['tools/styleLoader.test.mjs']
 };
 
 /* 自动发现：assets/js 与 tools 下所有 *.test.mjs（不扫 probes 的历史验证页）。 */
