@@ -15,7 +15,7 @@
 | `npm run test:client` | 前端批量写入接入：`storage.setCardsState` / `putCards`、`noteStore` reorder/ensureOrder/purgeAll/importJSON、`taskStore.replaceAll`（内存假后端 + 请求计数，断言 1 次 `/batch` 代替 N 次 PUT/DELETE） | 改 `assets/js/lib/storage.js`、`noteStore.js`、`views/tasks/taskStore.js`、`views/library/reader.js` 的写路径后 |
 | `npm run test:cache` | `CacheRegistry`：注册/事件过滤/错误隔离/attach/detach/统计单测 + 真实 `search`/`state`/`stats`/`review` 接线（dispatch 后缓存确实失效）+ 静态扫描（除 registry 外无直接 `wb:data-restored`/`wb:chunks-changed`/`wb:cards-changed` 监听） | 新增/修改前端内存缓存、改 `lib/cacheRegistry.js`、`views/library/{search,state,stats,review}.js` 后 |
 | `npm run test:settings` | 设置同步脏写检测：服务端 `x-wb-settings-rev` / 409 `SETTINGS_CONFLICT` / 并发 PUT 只成功一个 / 恢复后旧 rev 409；客户端 hydrate 基线、多标签冲突记录与持久化、`resolveSettingsConflict('server'/'local')`、idb 模式、app.js 接线 | 改 `dataApi.js` 的 settings 路由、`lib/settingsSync.js`、`app.js` 冲突 UI 后 |
-| `npm run test:library` | 图书馆纯函数：study 全部 9 个模块（`scheduler` / `locate` / `anchor` / `cardGen` / `cardManage` / `companion` / `quality` / `chapterEnd` / `reviewStats`）+ LRU 缓存（10 文件 / 486 断言；阶段 5.1 补齐） | 改 `assets/js/views/library/study/*` 或 `lib/lruCache.js` 后 |
+| `npm run test:library` | 图书馆纯函数：study 全部 9 个模块（`scheduler` / `locate` / `anchor` / `cardGen` / `cardManage` / `companion` / `quality` / `chapterEnd` / `reviewStats`）+ LRU 缓存 + 阶段 7 `aiContext` 上下文徽标/隐私文案（11 文件 / 546 断言；阶段 5.1 补齐 study，阶段 7 加 aiContext 60） | 改 `assets/js/views/library/study/*`、`lib/lruCache.js`、`lib/aiContext.js` 后 |
 | `npm run lint` | 全量 `node --check` 语法检查（JS/MJS） | 每次提交前 |
 | `npm run test:contracts` | 模块契约：manifest 字段、`data.summary()` 形状、`backup.export()` 信封 | 改 manifest / `data.js` / 备份后 |
 | `npm run build:check` | 构建前完整性：`package.json` 入口、`index.html` 引用、ESM 相对 import 全部可解析 | 改目录结构 / 移动文件后 |

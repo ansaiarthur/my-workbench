@@ -54,7 +54,8 @@ const SUITES = {
     'assets/js/views/library/study/cardGen.test.mjs',
     'assets/js/views/library/study/cardManage.test.mjs',
     'assets/js/views/library/study/companion.test.mjs',
-    'assets/js/views/library/study/quality.test.mjs'
+    'assets/js/views/library/study/quality.test.mjs',
+    'tools/aiContext.test.mjs'
   ],
   notes: [
     'assets/js/views/notes/columns.test.mjs',

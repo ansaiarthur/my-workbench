@@ -7,7 +7,8 @@ import { state, data } from '../state.js';
 import { $, toast } from '../../../lib/ui.js';
 import { friendlyError } from '../../../lib/llmClient.js';
 import {
-  renderChat, refreshSessions, ensureSkills, sendQuestion, saveCurrentSession, loadSession, newSession, saveAnswer
+  renderChat, refreshSessions, ensureSkills, sendQuestion, saveCurrentSession, loadSession, newSession, saveAnswer,
+  refreshAiContextPanel
 } from '../ai.js';
 import { rs } from './readerState.js';
 
@@ -17,7 +18,7 @@ export function bindAIPane(el, { refreshPanes } = {}) {
     const act = t.dataset.act;
     if (act === 'chat-send') {
       const q = $('#chatText')?.value.trim();
-      if (q) { await askAI(q, state.__pendingSelection || ''); state.__pendingSelection = ''; }
+      if (q) { await askAI(q, state.__pendingSelection || ''); state.__pendingSelection = ''; refreshAiContextPanel(); }
     }
     else if (act === 'chat-stop') { state.abort?.abort(); state.streaming = false; }
     else if (act === 'chat-clear') { await newSession(); renderChat(); }
@@ -62,8 +63,9 @@ export function bindAIPane(el, { refreshPanes } = {}) {
 export async function askAI(question, selection = '', skill = null) {
   if (state.streaming) { toast('上一条回答还在输出，请稍候或点「中断」', 'warn'); return; }
   const shown = question || (skill ? skill.name : '就选段提问');
-  state.chat.push({ role: 'user', content: shown });
-  if (selection) state.chat.push({ role: 'notice', content: `已附带选中的 ${selection.length} 字作为上下文锚点` });
+  const userMsg = { role: 'user', content: shown };
+  state.chat.push(userMsg);
+  if (selection) state.chat.push({ role: 'notice', content: `本轮附带：选中段落（${selection.length} 字）` });
   const notice = { role: 'notice', content: '' };
   notice.content = '正在思考…';
   state.chat.push(notice);
@@ -76,8 +78,9 @@ export async function askAI(question, selection = '', skill = null) {
   try {
     const res = await sendQuestion({
       question, selection, skill,
-      onMeta: ({ citations, mode, count, agent, toolsUnsupported }) => {
+      onMeta: ({ citations, mode, count, agent, toolsUnsupported, context }) => {
         rs.currentCitations = citations;
+        if (context) { userMsg.context = context; aiMsg.context = context; }
         notice.content = toolsUnsupported
           ? '模型不支持工具调用，已退回直接回答（仍可正常聊天）'
           : agent
@@ -117,6 +120,7 @@ export async function askAI(question, selection = '', skill = null) {
     });
     aiMsg.content = res.text || '（没有返回内容）';
     aiMsg.mode = res.mode || '';
+    if (res.context) { userMsg.context = res.context; aiMsg.context = res.context; }
   } catch (err) {
     /* 中断要保留已经流出来的半截回答，直接盖成提示会把用户想看的内容弄丢 */
     const partial = aiMsg.content || '';

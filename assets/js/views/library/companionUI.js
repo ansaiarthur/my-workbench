@@ -9,6 +9,8 @@ import {
   nextQuestion, finishCompanion
 } from './study/companion.js';
 import { cfiFromExcerpt } from './study/anchor.js';
+import { librarySettings } from './settings.js';
+import { AI_PRIVACY_NOTE, modelInfo } from '../../lib/aiContext.js';
 
 let host = null;
 /* 与 review.js 同款：异步回调只认最新一次挂载，切走 Tab 后旧回调不能回写新界面 */
@@ -117,13 +119,22 @@ async function attachLocations() {
 /* ---------- 渲染 ---------- */
 function companionHTML() {
   const p = companionState.phase;
-  if (p === 'idle' || p === 'aborted') return idleHTML();
-  if (p === 'asking') return loadingHTML('正在准备问题…');
-  if (p === 'awaiting') return questionHTML();
-  if (p === 'assessing') return loadingHTML('正在评估你的回答…');
-  if (p === 'feedback') return feedbackHTML();
-  if (p === 'done') return doneHTML();
-  return idleHTML();
+  let html;
+  if (p === 'idle' || p === 'aborted') html = idleHTML();
+  else if (p === 'asking') html = loadingHTML('正在准备问题…');
+  else if (p === 'awaiting') html = questionHTML();
+  else if (p === 'assessing') html = loadingHTML('正在评估你的回答…');
+  else if (p === 'feedback') html = feedbackHTML();
+  else if (p === 'done') html = doneHTML();
+  else html = idleHTML();
+  return `<div class="companion-page">${html}${companionContextHTML()}</div>`;
+}
+
+/* 阶段 7：陪读每轮都会把「当前章节节选」发给模型（前 3000 字 + 当前段附近），
+   与对话区的上下文徽标保持同一套口径；陪读不使用联网工具。 */
+function companionContextHTML() {
+  const mi = modelInfo(librarySettings.get().chat);
+  return `<div class="companion-ctx" title="${esc(AI_PRIVACY_NOTE)}">本轮上下文：当前章节节选 · ${esc(mi.label)} · 不联网</div>`;
 }
 
 /* 只更新内容不重挂事件，避免输入框里的文字被打断 */

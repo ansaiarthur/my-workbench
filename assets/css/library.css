@@ -143,6 +143,22 @@ foliate-view {
 .msg .cite { border-left: 2px solid var(--accent-line); padding: 5px 8px; margin: 7px 0; background: var(--surface); font-size: 12px; color: var(--text-2); border-radius: 0 6px 6px 0; }
 .msg .ai-note { font-size: 10.5px; color: var(--text-3); margin-top: 6px; }
 
+/* ---------- 阶段 7：AI 上下文徽标 / 隐私提示 ---------- */
+.ai-ctx-panel { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 7px 8px; margin: 0 0 8px; font-size: 11px; line-height: 1.55; color: var(--text-2); }
+.ai-ctx-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.ai-ctx-model { font-size: 11px; color: var(--text-2); }
+.ai-ctx-model b { color: var(--text); font-weight: 600; }
+.ai-ctx-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 5px; }
+.ai-ctx-badge { display: inline-block; font-size: 10.5px; padding: 1px 6px; border-radius: 20px; border: 1px solid var(--border-2); color: var(--text-2); background: var(--surface-2); white-space: nowrap; }
+.ai-ctx-badge.on { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); }
+.ai-ctx-mode { font-size: 10.5px; color: var(--text-3); margin-left: 2px; }
+.ai-ctx-privacy { margin-top: 5px; font-size: 10.5px; color: var(--text-3); line-height: 1.5; }
+.ai-ctx-modes { margin-top: 4px; font-size: 10.5px; color: var(--text-3); }
+.ai-ctx-modes summary { cursor: pointer; }
+.ai-ctx-modes p { margin: 4px 0 0; line-height: 1.5; }
+.ai-msg-ctx { margin-top: 5px; padding-top: 4px; border-top: 1px dashed var(--border); }
+.ai-msg-ctx .ai-ctx-badge { background: var(--surface); }
+
 /* AI 回答的 Markdown 排版：只用主题变量，深浅色自动跟随 */
 .msg.ai p { margin: 0 0 8px; }
 .msg.ai p:last-child { margin-bottom: 0; }
@@ -184,6 +200,7 @@ foliate-view {
 .sel-bar button { border: none; background: transparent; color: var(--text-2); font-size: 12px; padding: 5px 9px; border-radius: 6px; cursor: pointer; font-family: inherit; white-space: nowrap; }
 .sel-bar button:hover { background: var(--accent-soft); color: var(--accent); }
 .sel-bar .dot { width: 13px; height: 13px; border-radius: 50%; display: inline-block; vertical-align: -2px; margin-right: 4px; }
+.sel-bar .selbar-ctx { align-self: center; max-width: 190px; padding: 0 6px; font-size: 10.5px; line-height: 1.4; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pop { position: absolute; top: 46px; right: 10px; width: 290px; z-index: 250; background: var(--surface); border: 1px solid var(--border-2); border-radius: var(--r-lg); box-shadow: 0 10px 30px rgba(0,0,0,.11); padding: 14px; }
 .pop h4 { font-size: 12.5px; font-weight: 500; color: var(--text-2); margin: 0 0 8px; }
 .pop .pop-sec { border-top: 1px dashed var(--border); padding-top: 12px; margin-top: 12px; }
@@ -391,6 +408,10 @@ body.left-closed .pane-left, body.right-closed .pane-right { display: none; }
 .companion-miss { border-color:var(--border-2); }
 .companion-miss .companion-label { color:var(--red); }
 .companion-fb { font-size:12.5px; line-height:1.8; color:var(--text-2); margin-top:6px; }
+/* 阶段 7：陪读上下文提示（与对话区的上下文徽标同一口径） */
+.companion-page { display:flex; flex-direction:column; height:100%; min-height:0; }
+.companion-page .companion-wrap { flex:1 1 auto; min-height:0; height:auto; overflow-y:auto; }
+.companion-ctx { flex:0 0 auto; padding:8px 14px 10px; border-top:1px solid var(--border); font-size:10.5px; line-height:1.5; color:var(--text-3); }
 
 /* ---------- 陪读：原文定位（第三阶段B）---------- */
 .companion-goto { align-self:flex-start; border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--accent); font-size:12px; padding:4px 10px; border-radius:var(--r-sm); cursor:pointer; font-family:inherit; }

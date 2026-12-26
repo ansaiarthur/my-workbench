@@ -16,6 +16,7 @@ import { renderPanes, renderLeftBody, noteListHTMLCached, searchResultsHTML } fr
 import { addAnnotation, hideSel, exportExcerpts, paintAllDocs } from './annotations.js';
 import { readerKeys } from './keyboard.js';
 import { rs, LEFT_W, LEFT_RANGE, RIGHT_RANGE } from './readerState.js';
+import { refreshAiContextPanel } from '../ai.js';
 
 export function bindEvents(root, { enterReader, leaveReader } = {}) {
   const onAct = async e => {
@@ -150,6 +151,7 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
       await renderPanes(); saveUI(); $('#readerToolbar').innerHTML = toolbarHTML();
       const ta = $('#chatText'); if (ta) { ta.value = '请结合这段内容讲解：' + text.slice(0, 60); ta.focus(); }
       state.__pendingSelection = text;
+      refreshAiContextPanel();
     }
     else if (act === 'ann-ask') { /* 由 onShowAnnotation 独立处理 */ }
     else if (act === 'page-prev') { void turnPage(-1); }

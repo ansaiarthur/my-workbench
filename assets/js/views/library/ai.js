@@ -5,13 +5,17 @@ import { llmClient, LLMError, friendlyError } from '../../lib/llmClient.js';
 import { $, esc, toast, modal, closeModal, setModalFoot, fmtTime, uid } from '../../lib/ui.js';
 import { backupProvider } from '../../lib/backupProvider.js';
 import { state, bus, data, currentBookTitle } from './state.js';
+import {
+  AI_PRIVACY_NOTE, AI_MODE_LABELS, AI_MODE_NOTES, AI_CHAPTER_LIMIT,
+  buildChatContext, contextPromptSection, modelInfo
+} from '../../lib/aiContext.js';
 
 /* 默认只有两个技能：阅读向导（系统提示词）+ 生成思维导图（可启用/关闭）。
    旧版内置的 6 个预设会在 ensureSkills 里清理，用户自建技能保留。 */
 const MINDMAP_SYSTEM = `# 生成思维导图标准流程
 将内容转换为可视化思维导图的完整指南。
 ## 执行步骤
-1. **获取内容** - 获取相关内容（当前章节 / 选段 / 检索片段）
+1. **获取内容** - 获取相关内容（当前章节 / 选段 / 用户问题）
 2. **整理结构** - 将内容整理成 Markdown 层级结构
 3. **输出结构** - 按下方 Markdown 格式规范输出
 ## Markdown 格式规范
@@ -75,7 +79,7 @@ export function renderTemplate(tpl, vars) {
 /* ---------- Agent 工具（页面侧执行） ---------- */
 /* 工具必须在浏览器里执行：章节正文在 IndexedDB 的 EPUB 里，服务端读不到。 */
 
-const CHAPTER_LIMIT = 6000;   // 单次读章上限，避免把整本大书塞进上下文
+const CHAPTER_LIMIT = AI_CHAPTER_LIMIT;   // 单次读章上限，避免把整本大书塞进上下文（与 aiContext 同源）
 const MAX_ROUNDS = 4;
 
 /* 目录 href → 章节 index，用于 read_chapter 的编号和结果标题 */
@@ -268,25 +272,29 @@ export async function sendQuestion({ question, selection, skill, onDelta, onStep
       '- web_search(query)：搜索互联网',
       '- web_fetch(url)：抓取搜索结果里某个链接的正文'
     ] : []);
+  /* 阶段 7：本轮上下文（与 UI 徽标、system 提示同一份 ctx）——先取章节正文再拼 sys */
+  const needCtx = !!(skill && String(skill.user || '').includes('{{context}}'));
+  const context = needCtx ? await chapterText() : '';
+  const ctx = buildChatContext({ selection: selection || '', chapterChars: context.length, webEnabled });
   const sys = `【当前阅读图书元信息】
 书名：《${currentBookTitle()}》
 作者：${state.book?.author || '未知'}
 当前章节：${state.chapter || '未知'}（index ${state.sectionIndex ?? 0}）
 ${toc ? `\n【目录】\n${toc}\n` : ''}
+${contextPromptSection(ctx)}
+
 你是用户的 AI 助手，正在陪读这本书。可用工具：
 ${toolLines.join('\n')}
 
 【回答依据：三层来源，按这个顺序】
 1. 你自己的知识（训练时学到的）：常识、概念、推理，能答就直接答，不要为了显得严谨每次都检索。
-2. 用户给的上下文（选中的文字、当前章节、粘贴的文本）：问「这段/这章/这本书」时以它为准；需要更多原文用 read_chapter。与外部信息冲突时说明差异，不要用外部知识覆盖原文。
+2. 本轮用户消息里实际附带的上下文（见上方【本轮上下文】）：问「这段/这章/这本书」时以它为准；需要更多原文用 read_chapter。与外部信息冲突时说明差异，不要用外部知识覆盖原文。
 3. 工具检索：只在你的记忆可能过期或不足时才用——涉及时效性信息（新闻、价格、版本、政策、人物近况）、具体数据、或你确实拿不准的事实时，先 web_search；需要细读某条结果再 web_fetch 它的链接${webEnabled ? '' : '（联网已关闭，本轮只能靠你自己的知识和书中原文）'}。
 
 检索后仍不确定、结果不相关或抓取失败，就明确说「没查到可靠信息」或「可能已过期」，不要编造。引用外部信息时附上来源链接。
 
 回答用中文，条理清晰、直接有用。`;
 
-  const needCtx = !!(skill && String(skill.user || '').includes('{{context}}'));
-  const context = needCtx ? await chapterText() : '';
   const vars = {
     selection: selection || '', chapter: state.chapter || '当前章节',
     book_title: currentBookTitle(), context, question: question || ''
@@ -302,18 +310,18 @@ ${toolLines.join('\n')}
   ];
   const tools = [TOOL_READ_CHAPTER, ...(webEnabled ? [TOOL_WEB_SEARCH, TOOL_WEB_FETCH] : [])];
   state.abort = new AbortController();
-  onMeta?.({ citations: [], mode: webEnabled ? 'Agent（可读章节 + 联网）' : 'Agent（可读章节）', count: 0, agent: true });
+  onMeta?.({ citations: [], mode: webEnabled ? 'Agent（可读章节 + 联网）' : 'Agent（可读章节）', count: 0, agent: true, context: ctx });
   try {
     const r = await runAgent({ messages, tools, onDelta, onStep, signal: state.abort.signal });
-    return { text: r.text, citations: [], mode: sourceLabel(r.used) };
+    return { text: r.text, citations: [], mode: sourceLabel(r.used), context: ctx };
   } catch (e) {
     if (e?.kind !== 'tools_unsupported') throw e;
-    onMeta?.({ citations: [], mode: '直接回答（模型不支持工具）', count: 0, agent: false, toolsUnsupported: true });
+    onMeta?.({ citations: [], mode: '直接回答（模型不支持工具）', count: 0, agent: false, toolsUnsupported: true, context: ctx });
     const text = await llmClient.chat({
       messages, onDelta, signal: state.abort.signal,
       temperature: s.chat.temperature, maxTokens: s.chat.maxTokens
     });
-    return { text, citations: [], mode: '内部知识' };
+    return { text, citations: [], mode: '内部知识', context: ctx };
   }
 }
 
@@ -352,6 +360,53 @@ export async function loadSession(id) {
 export async function newSession() { await saveCurrentSession(); state.sessionId = null; state.chat = []; }
 
 /* ---------- AI 面板渲染 ---------- */
+
+/* 阶段 7：本轮上下文徽标 / 隐私提示。
+   `pendingChatContext` 用与 sendQuestion 同一个 buildChatContext（选段 / 联网状态实时读），
+   所以面板上的「本轮上下文」就是下一次请求真正会带上的内容。 */
+function pendingChatContext() {
+  const s = settings.get();
+  return buildChatContext({
+    selection: state.__pendingSelection || '',
+    chapterChars: 0,
+    webEnabled: !!s.webSearch?.enabled
+  });
+}
+
+function contextBadgesHTML(ctx, extraClass = '') {
+  if (!ctx || !Array.isArray(ctx.badges)) return '';
+  return `<div class="ai-ctx-badges ${extraClass}">${ctx.badges.map(b =>
+    `<span class="ai-ctx-badge${b.key === 'web' && ctx.webEnabled ? ' on' : ''}" title="${esc(b.detail || '')}">${esc(b.text || '')}</span>`
+  ).join('')}<span class="ai-ctx-mode">${esc(ctx.modeLabel || '')}</span></div>`;
+}
+
+function aiContextInnerHTML() {
+  const s = settings.get();
+  const mi = modelInfo(s.chat);
+  return `
+    <div class="ai-ctx-top">
+      <span class="ai-ctx-model" title="Base URL：${esc(s.chat.baseUrl || '未填写')}">模型：<b>${esc(mi.label)}</b></span>
+    </div>
+    ${contextBadgesHTML(pendingChatContext(), 'ai-ctx-current')}
+    <div class="ai-ctx-privacy">${esc(AI_PRIVACY_NOTE)}</div>
+    <details class="ai-ctx-modes">
+      <summary>三种模式：${esc(AI_MODE_LABELS.chat)} · ${esc(AI_MODE_LABELS.content)} · ${esc(AI_MODE_LABELS.book)}（未实现）</summary>
+      <p>${esc(AI_MODE_NOTES.chat)}</p>
+      <p>${esc(AI_MODE_NOTES.content)}</p>
+      <p>${esc(AI_MODE_NOTES.book)}</p>
+      <p>另外：最近 8 条历史消息（每条截断至 1200 字）也会随请求发送。</p>
+    </details>`;
+}
+
+export function aiContextPanelHTML() {
+  return `<div class="ai-ctx-panel" id="aiCtxPanel">${aiContextInnerHTML()}</div>`;
+}
+
+export function refreshAiContextPanel() {
+  const el = $('#aiCtxPanel');
+  if (el) el.innerHTML = aiContextInnerHTML();
+}
+
 export function aiPaneHTML() {
   const ready = llmClient.isConfigured('chat');
   const link = llmClient.linkLabel();
@@ -374,6 +429,7 @@ export function aiPaneHTML() {
       <button class="btn sm" data-act="session-rename" title="重命名会话">名</button>
     </div>
     <div class="linkline" style="margin:0 0 8px">当前链路：<b>${esc(link)}</b></div>
+    ${aiContextPanelHTML()}
     <div class="chat-list" id="chatList" style="flex:1;min-height:0;overflow-y:auto;padding-right:2px"></div>
     <div class="chat-quick" id="skillQuick"></div>
     <div class="chat-input" style="padding:8px 0 0;border-top:none">
@@ -395,6 +451,7 @@ export function renderChat() {
       ? esc(m.content || '').replace(/\n/g, '<br>')
       : mdToHtml(m.content || '');
     return `<div class="msg ${m.role === 'user' ? 'user' : 'ai'}">${html}
+      ${m.role === 'user' && m.context ? contextBadgesHTML(m.context, 'ai-msg-ctx') : ''}
       ${m.role === 'ai' && m.content ? `<div style="margin-top:8px;display:flex;gap:6px">
         <button class="btn sm" data-act="answer-note" data-i="${m.__i ?? ''}">存为笔记</button>
         <button class="btn sm" data-act="answer-excerpt">存为摘录</button></div>` : ''}
@@ -523,7 +580,7 @@ const SKILL_VARS = [
   ['selection', '当前选中的文本'],
   ['chapter', '当前章节标题'],
   ['book_title', '当前书名'],
-  ['context', '检索到的书籍片段'],
+  ['context', '当前章节正文（最多 6000 字，不是检索结果）'],
   ['question', '用户的补充提问']
 ];
 function skillVarsHTML() {
@@ -711,8 +768,9 @@ export function mountSettings(root) {
           </div>
           <div class="set-group-body">
             <div class="set-note">
-              <p>导入时建立关键词索引，仅用于本书库内的全文搜索；AI 提问不再检索书籍，问题会直接发送给你配置的模型。</p>
-              <p>首次提问前，AI 面板会明确提示「本次将把书籍片段 N 段 + 你的问题发送到你所配置的模型端点」。API Key 只存在本机浏览器，不写入服务端日志。</p>
+              <p>导入时建立关键词索引，仅用于本书库内的全文搜索，不参与 AI 提问。</p>
+              <p>本地数据不会自动上传。发送 AI 请求时，本轮输入及主动选择的上下文将发送到你配置的模型服务。请根据实际使用的模型服务了解其数据处理政策。</p>
+              <p>每次提问的「本轮上下文」徽标会写明实际附带的内容：仅书名/元信息、选中段落、当前章节；是否联网也以徽标为准。API Key 只保存在本机设置里（浏览器本地存储与本地 data/settings），不写入服务端日志。</p>
             </div>
           </div>
         </section>

@@ -9,6 +9,8 @@ import { Overlayer as OL } from '../../../foliate/overlayer.js';
 import { renderPanes } from './panes.js';
 import { askAI } from './aiPane.js';
 import { HL_KEYS } from './readerState.js';
+import { librarySettings as settings } from '../settings.js';
+import { AI_PRIVACY_NOTE, modelInfo } from '../../../lib/aiContext.js';
 
 /* 导入书的 CSS 可能自带白底/固定宽度，主题样式在某些文档里会被盖掉：
    直接在文档根节点上写 important 背景色与文字色，保证深浅主题一致 */
@@ -57,7 +59,7 @@ export async function onShowAnnotation(e) {
       <div class="nm"><span>${esc(a.chapter || '')} · ${fmtTime(a.createdAt)}</span></div></div>
     <label class="field"><span>备注</span><textarea id="annNote" rows="3">${esc(a.note || '')}</textarea></label>`);
   setModalFoot(`<button class="btn sm" data-act="ann-save" data-id="${esc(a.id)}">保存备注</button>
-    <button class="btn sm" data-act="ann-ask" data-text="${esc(a.text)}">问 AI 这段</button>
+    <button class="btn sm" data-act="ann-ask" data-text="${esc(a.text)}" title="将这段文字作为选中段落发送：${esc(AI_PRIVACY_NOTE)}">问 AI 这段</button>
     <button class="btn sm danger" data-act="ann-del" data-id="${esc(a.id)}">删除</button>
     <button class="btn sm" data-act="close-modal">关闭</button>`);
   body.closest('.modal-mask').addEventListener('click', async ev => {
@@ -82,13 +84,15 @@ export function onDocMouseup(doc, e) {
   const r = range.getBoundingClientRect();
   state.pending = { text, range };
   const bar = $('#selBar');
+  const mi = modelInfo(settings.get().chat);
   bar.innerHTML = `
     ${Object.entries(HL_KEYS).map(([k, n]) => `<button data-act="hl" data-c="${k}" title="${n}高亮"><span class="dot" style="background:${hlColor(k)}"></span>${n}</button>`).join('')}
     <button data-act="underline">下划线</button>
     <button data-act="note">写笔记</button>
     <button data-act="excerpt-one">摘录</button>
     <button data-act="copy">复制</button>
-    <button data-act="ask-sel">问 AI</button>`;
+    <button data-act="ask-sel" title="将选中段落（${text.length} 字）和你的问题发送到：${esc(mi.label)}。${esc(AI_PRIVACY_NOTE)}">问 AI</button>
+    <span class="selbar-ctx" title="${esc(AI_PRIVACY_NOTE)}">将发送：选中段落 ${text.length} 字 · ${esc(mi.label)}</span>`;
   bar.hidden = false;
   const bw = bar.offsetWidth, bh = bar.offsetHeight;
   bar.style.left = Math.max(8, Math.min(window.innerWidth - bw - 8, r.left + fr.left + r.width / 2 - bw / 2)) + 'px';

@@ -143,7 +143,7 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，31 个文件 / 2101 断言）
+npm test                 # 全量单测（零依赖 runner，32 个文件 / 2161 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎 / 性能基准工具
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数：study/ 全部 9 个模块（scheduler/locate/anchor/cardGen/cardManage/companion/quality/chapterEnd/reviewStats）+ LRU
@@ -444,6 +444,20 @@ export const data = {
     流式恢复流程未重写（评估结论与后续方案见 `docs/PHASE-6-REPORT-20261226.md` §4）。
   - 验证：`npm run check` 全绿（31 文件 / 2101 断言，新增 `tools/zipSecurity.test.mjs` 113 条）；`restoreTransaction`
     138→144；`_probe75` 39/0、`_probe86` 33/0。
+- **AI 上下文徽标 / 隐私提示 / 三种模式（阶段 7）**：
+  - 新 `assets/js/lib/aiContext.js`（纯函数）：`AI_PRIVACY_NOTE`（隐私提示原文）、`AI_MODE_LABELS/NOTES`、
+    `providerLabel/modelInfo`（baseUrl 主机 → 服务商 + 模型名）、`buildChatContext`（上下文徽标）、
+    `contextPromptSection`（system 的【本轮上下文】段）——UI 徽标与 prompt 用同一份 ctx。
+  - AI 对话区 `#aiCtxPanel`：模型服务商 + 模型名、模式（普通对话 / 当前内容辅助）、上下文徽标
+    （仅书名/元信息 · 选中段落 · 当前章节 · 联网搜索：开/关）、隐私提示原文、三模式说明（整本书检索写「未实现」）。
+    每条 user 消息下显示该轮实际 `context` 徽标；划词浮条 `.selbar-ctx`「将发送：选中段落 N 字 · 模型」；
+    陪读面板 `.companion-ctx` 一行。
+  - `sendQuestion` 用同一 ctx 生成【本轮上下文】prompt 段并回传 `onMeta.context` / `context`；prompt 明确
+    「本轮没有附带正文片段」/选段字数/章节字数/联网开关，以及「不具备整本书检索能力，不要声称已读整本书」。
+  - 文案修正：设置页旧「首次提问前提示 N 段」→ 隐私提示原文；`SKILL_VARS.context`「检索到的书籍片段」→
+    「当前章节正文（最多 6000 字，不是检索结果）」；思维导图预设「检索片段」→「用户问题」。
+  - 验证：`npm run check` 全绿（32 文件 / 2161 断言，新增 `tools/aiContext.test.mjs` 60 条）；`_probe87` **39/0**
+    （mock-llm `/__log` 真实 payload 对照）；回归 `_probe32/31/23/30/33` 一致；详见 `docs/PHASE-7-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
@@ -605,16 +619,16 @@ export const data = {
 系统提示里写死了优先级，模型按这个顺序取用：
 
 1. **参数化知识**（训练时学到的）：常识、概念、推理，能直接答就直接答，不为了显得严谨每次都检索。
-2. **用户给的上下文**（选中文字、当前章节、粘贴的文本）：问「这段 / 这章 / 这本书」时以它为准；需要更多原文用 `read_chapter`。与外部信息冲突时说明差异，不用外部知识覆盖原文。
+2. **本轮用户消息里实际附带的上下文**（见 AI 面板的「本轮上下文」徽标：选中段落 / 当前章节）：问「这段 / 这章 / 这本书」时以它为准；需要更多原文用 `read_chapter`。与外部信息冲突时说明差异，不用外部知识覆盖原文。
 3. **工具检索**：只在模型判断「记忆可能过期或不足」时才发起——时效性信息（新闻、价格、版本、政策、人物近况）、具体数据、拿不准的事实。先 `web_search`，需要细读再用 `web_fetch`。
 
 检索后仍不确定、结果不相关或抓取失败时，要求模型明确说「没查到可靠信息」，不得编造；引用外部信息要附来源链接。
 
 ### AI 行为说明（重要）
 
-- **提问不会检索书籍**：程序只把「书名 / 作者 / 当前章节」和你的问题（以及选中的文本，如果有）发给模型，**不会把整本书或书里的片段发出去**。
+- **提问不会检索整本书**：普通对话只发「书名 / 作者 / 当前章节名 / 目录」等元信息 + 你的问题；只有你选中段落，或用带 context 变量的技能时，才把选中段落 / 当前章节正文（≤6000 字）随消息发出；模型还可按需调用 `read_chapter` 读某一章（每次 ≤6000 字）。不做跨章节的整本书检索。每轮实际附带了什么，以 AI 面板的「本轮上下文」徽标为准。
 - **模型是否联网取决于服务商**：本程序只做原样转发。Kimi / Perplexity / 开启 web search 的 OpenAI 接口会自己联网查；普通本地 Ollama 模型没有联网能力，只能凭自身知识回答。
-- 默认技能只有「生成思维导图」（可在技能页关闭），也是唯一会附带**当前章节正文**（≤12000 字）的技能——那是你正在读的内容，不是检索。原「阅读向导」长提示词已删除（它会限制联网与自由作答）。
+- 默认技能只有「生成思维导图」（可在技能页关闭），也是唯一会附带**当前章节正文**（≤6000 字）的技能——那是你正在读的内容，不是检索。原「阅读向导」长提示词已删除（它会限制联网与自由作答）。
 - 对话输入框 **Enter 发送、Shift+Enter 换行**（中文输入法组合中不会误发）。
 - 回答下方保留「存为笔记」「存为摘录」。
 - AI 回答按 **Markdown 渲染**（标题、粗体、列表、表格、引用、代码块、链接），不再显示 `##`、`**`、`|` 这些原始符号；用户消息仍按纯文本显示。渲染前先转义 HTML，链接只放行 http(s)。
