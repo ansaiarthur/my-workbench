@@ -7,6 +7,7 @@ import { state, data, hlColor } from '../state.js';
 import { $, esc, fmtTime } from '../../../lib/ui.js';
 import { aiPaneHTML, renderChat, renderSkillQuick } from '../ai.js';
 import { mountCompanion } from '../companionUI.js';
+import { mountGuide } from '../guideUI.js';
 import { bindAIPane } from './aiPane.js';
 import { applyUI } from './layout.js';
 import { paneHead } from './shell.js';
@@ -29,7 +30,7 @@ export async function renderPanes() {
          </div>`
       : '');
   if (state.leftMode === 'open') await renderLeftBody();
-  right.innerHTML = paneHead([['ai', 'AI 对话'], ['companion', '陪读'], ['notes', '笔记']], state.rightTab)
+  right.innerHTML = paneHead([['ai', 'AI 对话'], ['guide', '引导'], ['companion', '陪读'], ['notes', '笔记']], state.rightTab)
     + `<div class="pane-body" id="rightBody" style="padding:0;display:flex;flex-direction:column"></div>`;
   await renderRightBody();
 }
@@ -128,7 +129,7 @@ export function noteListHTML(list, filter, color, limit = 150) {
     ${arr.map(a => `<div class="note-card" data-act="goto-note" data-cfi="${esc(a.cfi)}" data-id="${esc(a.id)}">
       <div class="nq" style="border-left-color:${hlColor(a.color || 'y')}">${esc((a.text || '').slice(0, 90))}</div>
       ${a.note ? `<div style="margin-top:5px;font-size:12px;color:var(--text-2)">${esc(a.note)}</div>` : ''}
-      <div class="nm"><span>${esc(a.kind || '标注')} · ${fmtTime(a.createdAt)}</span>
+      <div class="nm"><span>${esc(a.kind === 'material' ? '学习素材' + (a.sourceLabel ? ' · ' + a.sourceLabel : '') : (a.kind || '标注'))} · ${fmtTime(a.createdAt)}</span>
         <span data-act="del-note" data-id="${esc(a.id)}" style="color:var(--text-3)">删除</span></div></div>`).join('')}`).join('') + more;
 }
 
@@ -156,6 +157,8 @@ export async function renderRightBody() {
     renderChat(); renderSkillQuick(); bindAIPane(el, { refreshPanes: renderPanes });
   } else if (state.rightTab === 'companion') {
     mountCompanion(el);
+  } else if (state.rightTab === 'guide') {
+    mountGuide(el);
   } else {
     const list = await data.annotations(state.bookId);
     el.innerHTML = `<div style="flex:1;overflow-y:auto;padding:10px">${noteListHTML(list, '', '')}</div>`;

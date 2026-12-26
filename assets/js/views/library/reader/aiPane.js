@@ -8,8 +8,9 @@ import { $, toast } from '../../../lib/ui.js';
 import { friendlyError } from '../../../lib/llmClient.js';
 import {
   renderChat, refreshSessions, ensureSkills, sendQuestion, saveCurrentSession, loadSession, newSession, saveAnswer,
-  refreshAiContextPanel
+  saveLearningMaterial, refreshAiContextPanel
 } from '../ai.js';
+import { openPracticeFromAnswer } from '../guideUI.js';
 import { rs } from './readerState.js';
 
 export function bindAIPane(el, { refreshPanes } = {}) {
@@ -38,6 +39,26 @@ export function bindAIPane(el, { refreshPanes } = {}) {
     else if (act === 'answer-note' || act === 'answer-excerpt') {
       const last = [...state.chat].reverse().find(m => m.role === 'ai');
       if (last) await saveAnswer(act === 'answer-excerpt' ? 'excerpt' : 'note', last.content);
+    }
+    else if (act === 'answer-material') {
+      /* 阶段 1：保存为学习素材 = 收藏（不自动建待复习卡片），来源标「AI 延伸讨论」 */
+      const last = [...state.chat].reverse().find(m => m.role === 'ai');
+      if (last?.content) await saveLearningMaterial(last);
+    }
+    else if (act === 'answer-practice') {
+      /* 阶段 1：转为理解练习 = 请用户用自己的话解释刚才的讨论（复用「引导」Tab 的作答/反馈流程） */
+      const last = [...state.chat].reverse().find(m => m.role === 'ai');
+      if (!last?.content) return;
+      const i = state.chat.indexOf(last);
+      let prevUser = '';
+      for (let k = i - 1; k >= 0; k--) {
+        if (state.chat[k]?.role === 'user') { prevUser = state.chat[k].content || ''; break; }
+      }
+      openPracticeFromAnswer({ question: prevUser, answer: last.content });
+      state.rightTab = 'guide';
+      state.rightOpen = true;
+      if (state.ui.reading === 'focus') { state.ui.reading = 'compare'; state.focus = false; document.body.classList.remove('focus-mode'); }
+      await refreshPanes?.();
     }
     else if (act === 'session-new') { await newSession(); await refreshSessions(); refreshPanes?.(); }
     else if (act === 'session-del') {

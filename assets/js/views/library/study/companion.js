@@ -35,7 +35,7 @@ const WINDOW_LIMIT = 1200;
 
 /* 截断时把最后一个字符换成省略号：保证结果长度不超过 max。
    不写成 slice(0,max)+'…'，那样会多出一个字——feedback 的「120 字以内」是契约硬要求。 */
-function clamp(v, max) {
+export function clamp(v, max) {
   const s = String(v == null ? '' : v).trim();
   if (!max || s.length <= max) return s;
   return s.slice(0, Math.max(0, max - 1)) + '…';
@@ -76,7 +76,7 @@ function headingsOf(doc) {
   } catch { return []; }
 }
 
-async function readChapterBody(index) {
+export async function readChapterBody(index) {
   const secs = state.view?.book?.sections || [];
   if (!secs.length) throw new LLMError('书籍尚未打开，先打开书再开始陪读', 'config');
   let i = Number(index);
@@ -100,7 +100,7 @@ async function readChapterBody(index) {
  * 为什么还要段落窗口：只给开头 3000 字，问到的是早已翻过去的内容，题目会显得跑题。
  * 「当前段落」用调用方传的锚点（通常是用户刚划选的原文）近似；拿不到锚点就只给前 3000 字。
  */
-function contextWindow(fullText, { anchor } = {}) {
+export function contextWindow(fullText, { anchor } = {}) {
   const full = String(fullText || '');
   const head = full.slice(0, CONTEXT_LIMIT);
   const truncated = full.length > CONTEXT_LIMIT;
@@ -164,7 +164,7 @@ ${text}
 /* 契约 2.3：输入「用户解释 + 要点清单」。
    【用户的解释】这个标记是刻意留的：tools/mock-llm.js 靠它把评估请求和提问请求分开
    （提问请求里是【章节正文】）。改这段 Prompt 的措辞要同步改 mock 的 isAssessRequest。 */
-function buildAssessMessages({ question, answer, keyPoints, focus, excerpt }) {
+export function buildAssessMessages({ question, answer, keyPoints, focus, excerpt, reference }) {
   const sys = `用户正在用自己的话解释刚读的内容。请对照要点清单判断命中情况。
 要求：
 - hitPoints 只放用户确实讲到的要点，尽量沿用要点清单里的原短语，不要新造
@@ -175,8 +175,9 @@ function buildAssessMessages({ question, answer, keyPoints, focus, excerpt }) {
 - 只输出 JSON，不要解释，不要 Markdown 代码块`;
   const points = (Array.isArray(keyPoints) ? keyPoints : [])
     .map(p => clamp(p, 120)).filter(Boolean).slice(0, 8);
+  const refBlock = reference ? `【参考解释（只用于对照，不要把整段复述给用户）】\n${clamp(reference, 1200)}\n` : '';
   const user = `【问题】${question || '（未提供）'}
-${focus ? `【考点】${focus}\n` : ''}${excerpt ? `【原文摘录】${excerpt}\n` : ''}【要点清单】
+${focus ? `【考点】${focus}\n` : ''}${excerpt ? `【原文摘录】${excerpt}\n` : ''}${refBlock}【要点清单】
 ${points.length ? points.map((p, i) => `${i + 1}. ${p}`).join('\n') : '（没有要点清单，按你认为的关键信息判断是否讲到）'}
 
 【用户的解释】
@@ -191,7 +192,7 @@ ${answer}
 const QUESTION_SCHEMA = {
   questions: [{ question: '一两句话可答的问题', focus: '这个题想考什么', excerpt: '从正文逐字复制的原句，找不到就留空字符串' }]
 };
-const ASSESS_SCHEMA = {
+export const ASSESS_SCHEMA = {
   hitPoints: ['用户讲到的要点'],
   missedPoints: ['用户漏掉的要点'],
   feedback: '不超过 120 字的简短讲解',
@@ -202,7 +203,7 @@ const ASSESS_SCHEMA = {
 /* 摘录只做「去空白 + 去首尾引号」，绝不截断、绝不补省略号：
    它要被拿去正文里逐字定位（第三阶段B），任何加工都会让匹配失败。
    超过 200 字视为模型把整段抄了回来，也直接丢弃——太长的摘录容易跨段落。 */
-function excerptOf(v) {
+export function excerptOf(v) {
   const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
   if (!s) return '';
   if (s.length > 200) return '';
@@ -241,7 +242,7 @@ function normalizeQuestions(data, want) {
   return picked.map((q, i) => ({ ...q, id: 'q' + (i + 1) }));
 }
 
-function normalizeFeedback(data) {
+export function normalizeFeedback(data) {
   const src = data && typeof data === 'object' ? data : {};
   const arr = v => (Array.isArray(v) ? v.map(x => clamp(x, 200)).filter(Boolean).slice(0, 8) : []);
   const missedPoints = arr(src.missedPoints);

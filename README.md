@@ -485,6 +485,18 @@ export const data = {
   - 验证：`npm run check` 全绿（lint 317 / contracts 107 / build 53 / **33 文件 2245 断言**，新增 `tools/styleLoader.test.mjs` 84 条）；
     新 `_probe89` **50/0**（iframe 加载真实 index.html）；`cdp-ui-matrix8` 90/90；回归 `_probe88` 44/0 等；
     详见 `docs/PHASE-9-REPORT-20261226.md`。
+- **图书馆 AI 学习体验重构 · 阶段 1：降低学习启动阻力**：
+  - 章节结束不再自动出 3 题陪读 → 右栏新「引导」Tab 的 **1 个动态理解问题**（`study/chapterGuide.js` + `guideUI.js`）：
+    可跳过 / 稍后再想；没有值得验证的点时只给一句 `summary`；prompt 带「读者关注」信号（本章高亮 ≤6 / 笔记 ≤4 /
+    学习素材 ≤4 / 本轮提问 ≤5）+ 上下文徽标计数；`guideState.phase = idle|asking|awaiting|assessing|feedback|summary|done|skipped`。
+  - 右栏 4 Tab：AI 对话 / 引导 / 陪读 / 笔记（多题「陪读」保留手动「现在问我」）。
+  - AI 回答下新增「转为理解练习」「保存为学习素材」：素材存 `annotations`（`kind:'material'`，`sourceKind:'ai'`，
+    `sourceLabel:'AI 延伸讨论'`），不建待复习卡片；「转为理解练习」用该回答作 `reference` 走「引导」Tab 作答 → 反馈。
+  - 设置页改「章节理解引导」开关（`#compEnabled`），取消 `#compCount`；顺手修了 `companionBridge` 的 `$` 未 import
+    （原「章节结束自动三问」真实调用会 ReferenceError）。
+  - 验证：`npm run check` 全绿（lint 321 / 34 文件 2305 断言，新增 `chapterGuide.test.mjs` 60 条）；新 `_probe90` **50/0**；
+    回归 43=29/0、47=12/0、46=14/0、48=8/0、49=19/0、87=39/0；`cdp-ui-matrix8 --quick` 18/18；
+    详见 `docs/LIBRARY-AI-PHASE-1-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

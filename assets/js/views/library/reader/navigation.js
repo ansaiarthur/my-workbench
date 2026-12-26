@@ -7,7 +7,8 @@ import { $, $$ } from '../../../lib/ui.js';
 import { noteChapterVisit } from '../stats.js';
 import { onChapterRelocate } from '../study/chapterEnd.js';
 import { resetCompanionPane } from '../companionUI.js';
-import { clearCompanionMarks, triggerCompanion } from './companionBridge.js';
+import { resetGuidePane } from '../guideUI.js';
+import { clearCompanionMarks, triggerChapterGuide } from './companionBridge.js';
 import { activeTocKey } from './toc.js';
 import { renderLeftBody } from './panes.js';
 import { rs } from './readerState.js';
@@ -44,12 +45,16 @@ export function onRelocate(e) {
       currFraction: state.fraction, prevDwellMs, flow: state.layout?.mode, settings: settings.get()
     });
     if (r?.ended) {
-      /* 提问针对刚读完的那一章（r.chapterIndex），不是刚翻到的新章 */
-      void triggerCompanion(r.chapterIndex);
+      /* 阶段 1：提问针对刚读完的那一章（r.chapterIndex），不是刚翻到的新章；
+         现在打开的是「引导」Tab 的一个动态理解问题（可跳过），不再自动开始三题陪读。 */
+      resetCompanionPane();
+      resetGuidePane();
+      void triggerChapterGuide(r.chapterIndex);
     } else {
-      /* 没有触发章节结束（往回翻 / 跳章 / 已问过）时，上一章的陪读会话已经失效，
+      /* 没有触发章节结束（往回翻 / 跳章 / 已问过）时，上一章的陪读 / 引导会话已经失效，
          必须清掉，否则新章节的面板里还挂着旧章节的问题（契约 2.2） */
       resetCompanionPane();
+      resetGuidePane();
     }
   }
   const p = $('#tbProgress'); if (p) p.textContent = Math.round(state.fraction * 100) + '%';

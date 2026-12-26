@@ -121,6 +121,16 @@ const COMPANION_BAD_TEXT = '这一章讲的是怎么管钱。我觉得作者的�
    companion-assess-mock 只是给探针「单独钉死评估分支」用的快捷方式。 */
 const isAssessRequest = msgs => (Array.isArray(msgs) ? msgs : [])
   .some(m => typeof m?.content === 'string' && m.content.includes('【用户的解释】'));
+/* 阶段 1：章节理解引导的 mock 返回（一个动态问题 / 没有值得问的点时只给 summary）。
+   用专用模型名 guide-mock / guide-summary-mock 钉死分支（不靠猜 Prompt 措辞）。 */
+const GUIDE_DATA = {
+  question: '这一章说「先尝试回忆，再看答案」，为什么这样比直接重读更有效？',
+  focus: '主动回忆的作用',
+  excerpt: '',
+  keyPoints: ['先尝试回忆', '再对照答案', '回忆越费力记得越牢'],
+  summary: ''
+};
+const GUIDE_SUMMARY = { question: '', focus: '', excerpt: '', keyPoints: [], summary: '这一章主要讲了主动回忆与间隔复习为什么能减少遗忘。' };
 /* 回退路径用：模型不调工具时，正文里带一段 ```json 代码块 */
 const companionBlock = data => '好的，结果如下：\n\n```json\n' + JSON.stringify(data, null, 2) + '\n```\n';
 
@@ -244,6 +254,11 @@ const server = http.createServer((req, res) => {
         const assess = payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages);
         return sendToolCall('submit_json', assess ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)));
       }
+      if ((payload.model === 'guide-mock' || payload.model === 'guide-summary-mock') && payload.tools) {
+        /* 同一个模型名既出题又评估：靠【用户的解释】标记区分（与 companion 同法） */
+        return sendToolCall('submit_json', isAssessRequest(payload.messages) ? COMPANION_ASSESS
+          : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA));
+      }
       /* card-gen-bad / companion-bad 故意无视 tools：既不调工具，正文也不是 JSON。
          这样工具路径与回退路径都会走到「提取失败 → 重试 → 抛错」，正是要验的场景。 */
       const answer = payload.model === 'slow-model' ? SLOW_ANSWER
@@ -254,6 +269,9 @@ const server = http.createServer((req, res) => {
         : isCompanionModel
           ? companionBlock(payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages)
             ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)))
+        : payload.model === 'guide-mock' || payload.model === 'guide-summary-mock'
+          ? companionBlock(isAssessRequest(payload.messages) ? COMPANION_ASSESS
+            : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA))
         : ANSWER;
       if (payload.stream === false) {
         return json(200, { id: 'mock', choices: [{ index: 0, message: { role: 'assistant', content: answer } }] });

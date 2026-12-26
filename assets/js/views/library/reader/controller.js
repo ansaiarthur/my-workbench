@@ -10,6 +10,7 @@ import { getChunks } from '../search.js';
 import { refreshSessions } from '../ai.js';
 import { startTimer, stopTimer } from '../stats.js';
 import { resetCompanionPane } from '../companionUI.js';
+import { resetGuidePane } from '../guideUI.js';
 import { renderShell, toolbarHTML } from './shell.js';
 import { applyUI, effectiveInlineSize } from './layout.js';
 import { renderPanes } from './panes.js';
@@ -108,6 +109,7 @@ export function leaveReader() {
   /* 离开阅读器时陪读会话与临时高亮都作废，否则下次进书会看到上一次的残留。
      resetCompanionPane 会先把这一轮陪读写入 studySessions，再清空面板状态。 */
   resetCompanionPane();
+  resetGuidePane();
   state.companionMarks = [];
   if (state.view) { try { state.view.close(); } catch {} state.view.remove(); state.view = null; }
   $('#selBar').hidden = true;

@@ -53,10 +53,11 @@ try {
   await enterReader(document.getElementById('app'), rec.id);
   await wait(2800);
 
-  /* ① 第三个 Tab */
+  /* ① 右栏 Tab（阶段 1 起多一个「引导」Tab） */
   const tabs = Array.from(document.querySelectorAll('#rightPane .pane-tab')).map(e => e.textContent.trim());
-  check('右侧有 3 个 Tab', tabs.length === 3, tabs.join(','));
+  check('右侧有 4 个 Tab（AI 对话/引导/陪读/笔记）', tabs.length === 4, tabs.join(','));
   check('含「陪读」Tab', tabs.includes('陪读'), tabs.join(','));
+  check('含「引导」Tab', tabs.includes('引导'), tabs.join(','));
 
   /* 切到陪读 Tab */
   const compTab = Array.from(document.querySelectorAll('#rightPane .pane-tab')).find(e => e.textContent.trim() === '陪读');

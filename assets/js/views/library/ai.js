@@ -452,9 +452,11 @@ export function renderChat() {
       : mdToHtml(m.content || '');
     return `<div class="msg ${m.role === 'user' ? 'user' : 'ai'}">${html}
       ${m.role === 'user' && m.context ? contextBadgesHTML(m.context, 'ai-msg-ctx') : ''}
-      ${m.role === 'ai' && m.content ? `<div style="margin-top:8px;display:flex;gap:6px">
+      ${m.role === 'ai' && m.content ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm" data-act="answer-note" data-i="${m.__i ?? ''}">存为笔记</button>
-        <button class="btn sm" data-act="answer-excerpt">存为摘录</button></div>` : ''}
+        <button class="btn sm" data-act="answer-excerpt">存为摘录</button>
+        <button class="btn sm" data-act="answer-practice">转为理解练习</button>
+        <button class="btn sm" data-act="answer-material">保存为学习素材</button></div>` : ''}
       ${m.role === 'ai' && (m.mode || m.citations?.length) ? `<div class="ai-note">${m.citations?.length ? `依据 ${m.citations.length} 段 · ` : ''}来源：${esc(m.mode || '内部知识')}</div>` : ''}
     </div>`;
   }).join('');
@@ -571,6 +573,25 @@ export async function saveAnswer(kind, text) {
   });
   toast(kind === 'excerpt' ? '已存入摘录' : '已存为笔记', 'ok');
   bus.emit('annotations-changed');
+}
+
+/* 阶段 1：把 AI 回答保存为「学习素材」——仅收藏，不创建待复习卡片。
+   存 annotations（kind='material'，复用已有存储 / 备份 / 删除链路）；
+   sourceKind 明确标「AI 延伸讨论」，不冒充书籍原文（需求 3.3）。 */
+export async function saveLearningMaterial(msg) {
+  const text = String(msg?.content || '').trim();
+  if (!text) return null;
+  const rec = {
+    id: uid(), bookId: state.bookId, kind: 'material', color: 'b',
+    cfi: state.lastCfi || '', chapter: state.chapter || 'AI 回答',
+    text: text.slice(0, 2000), note: '', createdAt: Date.now(),
+    sourceKind: 'ai', sourceLabel: 'AI 延伸讨论',
+    source: { bookId: state.bookId, bookTitle: currentBookTitle(), chapter: state.chapter || '' }
+  };
+  await data.saveAnnotation(rec);
+  toast('已保存为学习素材（AI 延伸讨论）', 'ok');
+  bus.emit('annotations-changed');
+  return rec;
 }
 
 /* ---------- 技能管理视图 ---------- */
@@ -726,17 +747,11 @@ export function mountSettings(root) {
               </div>
             </details>
             <details class="set-adv">
-              <summary>高级：AI 陪读（章节结束时自动出题）</summary>
+              <summary>高级：章节理解引导（章节结束时一个问题）</summary>
               <div class="set-adv-body">
-                <p class="hint">读完一章后，AI 会在右侧「陪读」面板问你几个问题，检查有没有读懂。每次提问都会调用一次模型。</p>
-                <label class="set-check"><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''}><span>章节结束时自动开始陪读</span></label>
-                <div class="set-fields set-fields--companion">
-                  <label class="field"><span>每次提问数量</span>
-                    <select id="compCount" class="inp">
-                      ${[2, 3].map(n => `<option value="${n}" ${(s.study?.trigger?.chapterEnd?.count || 3) === n ? 'selected' : ''}>${n} 个问题</option>`).join('')}
-                    </select></label>
-                </div>
-                <p class="hint set-under-hint">关掉后不会自动弹出；随时可以在「陪读」面板点「现在问我」手动开始。</p>
+                <p class="hint">读完一章后，右侧「引导」面板会出现<b>一个</b>与本章内容相关的理解问题（一次只问一个，可跳过，不强制作答）。每次生成会调用一次模型。</p>
+                <label class="set-check"><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''}><span>章节结束时显示理解引导</span></label>
+                <p class="hint set-under-hint">关掉后不会自动出现；随时可以在「陪读」面板点「现在问我」手动开始多题陪读（保留）。</p>
               </div>
             </details>
           </div>
@@ -871,8 +886,7 @@ function collectSettings() {
           ...(cur.study?.trigger || {}),
           chapterEnd: {
             ...(cur.study?.trigger?.chapterEnd || {}),
-            enabled: g('compEnabled').checked,
-            count: +g('compCount')?.value || 3
+            enabled: g('compEnabled').checked
           }
         }
       }

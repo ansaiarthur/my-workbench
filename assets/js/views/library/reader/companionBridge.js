@@ -1,13 +1,14 @@
 /* 陪读原文定位与章节结束触发（阶段 5.2a 从 reader.js 抽出）
    - clearCompanionMarks / gotoCompanionExcerpt：陪读临时高亮（只在内存 state.companionMarks，不写 annotations）
-   - triggerCompanion：章节结束判据命中后打开右栏「陪读」并 runCompanion
+   - triggerChapterGuide：章节结束判据命中后打开右栏「引导」并 runChapterGuide
+     （阶段 1：默认三个固定问题已取消 → 一个动态、可跳过的理解引导；多题陪读仍可在「陪读」Tab 手动开始）
    - wb:companion-goto 事件监听（模块加载时注册一次，同拆分前）
    章节结束的「判据」仍在 study/chapterEnd.js；这里只做接线。 */
 import { state } from '../state.js';
 import { librarySettings as settings } from '../settings.js';
 import { llmClient } from '../../../lib/llmClient.js';
-import { toast } from '../../../lib/ui.js';
-import { runCompanion } from '../companionUI.js';
+import { $, toast } from '../../../lib/ui.js';
+import { runChapterGuide } from '../guideUI.js';
 import { renderPanes } from './panes.js';
 import { toolbarHTML } from './shell.js';
 import { saveUI } from './layout.js';
@@ -42,27 +43,27 @@ export async function gotoCompanionExcerpt(cfi) {
 }
 window.addEventListener('wb:companion-goto', e => { void gotoCompanionExcerpt(e.detail?.cfi); });
 
-/* ---------- 陪读触发 ---------- */
+/* ---------- 章节理解引导触发（阶段 1） ---------- */
 /* 章节结束触发：默认只在章节结束时介入，其余触发点由设置里的开关决定（契约 1.3）。
-   这里不做去重，去重已在 chapterEnd.js 内部按章记录。 */
-export async function triggerCompanion(chapterIndex) {
+   这里不做去重，去重已在 chapterEnd.js 内部按章记录。
+   阶段 1 起：不再自动开始「三个固定问题」的多题陪读 —— 只给一个动态理解引导（可跳过）。
+   旧的陪读流程保留在「陪读」Tab（用户点「现在问我」手动开始）。 */
+export async function triggerChapterGuide(chapterIndex) {
   const trig = settings.get().study?.trigger;
   if (trig?.chapterEnd?.enabled === false) return;
   if (!llmClient.isConfigured('chat')) return;   // 没配模型就静默跳过，不打扰阅读
-  /* 陪读要占用右侧面板，先把它打开到「陪读」Tab，否则用户看不到问题 */
+  /* 引导要占用右侧面板，先把它打开到「引导」Tab，否则用户看不到问题 */
   if (!state.rightOpen) state.rightOpen = true;
-  state.rightTab = 'companion';
+  state.rightTab = 'guide';
   if (state.ui.reading === 'focus') { state.ui.reading = 'compare'; state.focus = false; document.body.classList.remove('focus-mode'); }
   await renderPanes();
   $('#readerToolbar').innerHTML = toolbarHTML();
   saveUI();
-  await runCompanion({
-    bookId: state.bookId,
+  await runChapterGuide({
     chapterIndex,
     /* 传空串会让 prompt 里的章节标题变成「当前章节」，模型不知道问的是哪一章。
        state.chapter 此刻已是被翻过去的新章，所以按 chapterIndex 从目录里取旧章标题。 */
     chapterTitle: chapterTitleOf(chapterIndex),
-    bookTitle: state.book?.title || '',
-    count: trig?.chapterEnd?.count || 3
+    bookTitle: state.book?.title || ''
   });
 }

@@ -41,24 +41,20 @@ try {
   idxMod.mount(document.getElementById('app'));
   await wait(900);
   const bodyText = $('#libBody')?.textContent || '';
-  check('设置页有「AI 陪读」卡片', /AI 陪读/.test(bodyText), bodyText.slice(0, 60));
+  check('设置页有「章节理解引导」', /章节理解引导/.test(bodyText), bodyText.slice(0, 60));
   const cb = $('#compEnabled');
-  const sel = $('#compCount');
-  check('有「章节结束时自动开始陪读」复选框', !!cb);
-  check('有提问数量下拉', !!sel, sel ? sel.options.length : 0);
-  check('下拉是 2/3 两个选项', sel?.options.length === 2, sel?.options.length);
+  check('有「章节结束时显示理解引导」复选框', !!cb);
+  check('旧的「每次提问数量」下拉已取消（不再默认 3 题）', !$('#compCount'));
   check('默认开启', cb?.checked === true, cb?.checked);
-  check('默认 3 个问题', sel?.value === '3', sel?.value);
 
   /* ② 关闭开关 → 配置落盘 */
   if (cb) {
     cb.checked = false;
-    sel.value = '2';
     $('#libBody').dispatchEvent(new Event('change', { bubbles: true }));
     await wait(300);
     const s = settings.get();
     check('关闭后落盘 enabled=false', s.study?.trigger?.chapterEnd?.enabled === false, JSON.stringify(s.study?.trigger?.chapterEnd));
-    check('数量落盘为 2', s.study?.trigger?.chapterEnd?.count === 2, s.study?.trigger?.chapterEnd?.count);
+    check('旧 count 字段仍保留（未破坏旧配置）', s.study?.trigger?.chapterEnd?.count === 3, s.study?.trigger?.chapterEnd?.count);
   }
 
   /* ③ 关闭状态下，章节结束判定仍然返回 ended（判定与触发是两回事），
@@ -71,12 +67,10 @@ try {
   /* ④ 重新开启 */
   if (cb) {
     cb.checked = true;
-    sel.value = '3';
     $('#libBody').dispatchEvent(new Event('change', { bubbles: true }));
     await wait(300);
     const s = settings.get();
     check('重新开启后 enabled=true', s.study?.trigger?.chapterEnd?.enabled === true);
-    check('数量回到 3', s.study?.trigger?.chapterEnd?.count === 3);
   }
 
   /* ⑤ 设置项不破坏其它配置 */
