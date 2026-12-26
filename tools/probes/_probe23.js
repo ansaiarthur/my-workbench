@@ -1,4 +1,4 @@
-﻿/* 探针 23：技能（步 9）—— 默认两个技能/旧版迁移/启用开关/变量替换/自定义 CRUD
+/* 探针 23：技能（步 9）—— 默认两个技能/旧版迁移/启用开关/变量替换/自定义 CRUD
    用 tools/cdp-run.js 在真实时间下运行 */
 import { mount } from '../../assets/js/views/library/index.js';
 import { state, data } from '../../assets/js/views/library/state.js';
@@ -115,17 +115,18 @@ try {
   })();
   log('chips=' + document.querySelectorAll('#skillQuick .chip').length);
 
-  /* 6. 空输入点技能应提示 */
-  document.querySelector('#skillQuick .chip[data-id="guide"]')?.click();
+  /* 6. 空输入点技能应提示
+     （阶段 1 起 guide 预设技能已移除 → 用仍存在的旧自定义技能 mine-old：user 模板只有 {{question}}，无 {{context}}） */
+  document.querySelector('#skillQuick .chip[data-id="mine-old"]')?.click();
   await wait(600);
   log('emptyWarn=' + toasts.some(t => t.includes('先在输入框')));
 
-  /* 7. 跑阅读向导（带问题） */
+  /* 7. 跑一个技能（带问题） */
   document.getElementById('chatText').value = '这一章讲了什么？';
-  document.querySelector('#skillQuick .chip[data-id="guide"]')?.click();
+  document.querySelector('#skillQuick .chip[data-id="mine-old"]')?.click();
   await waitStream();
   const g = await lastLog();
-  log('guide sys0=' + (g.messages[0]?.content || '').slice(0, 10) + ' sysCount=' + g.messages.filter(m => m.role === 'system').length +
+  log('skill sys0=' + (g.messages[0]?.content || '').slice(0, 10) + ' sysCount=' + g.messages.filter(m => m.role === 'system').length +
     ' userHasQ=' + (g.messages[g.messages.length - 1]?.content || '').includes('这一章讲了什么'));
 
   /* 8. 跑思维导图 */
