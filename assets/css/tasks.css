@@ -15,6 +15,8 @@
 /* ── 筛选行 ── */
 .tasks-filter { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .tasks-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.tasks-filter-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; justify-content: space-between; }
+.tasks-search { width: 220px; max-width: 100%; font-size: 12px; padding: 5px 8px; }
 .task-chip {
   border: 1px solid var(--border-2); background: var(--surface); color: var(--text-2);
   font-size: 12px; font-family: inherit; padding: 4px 10px; border-radius: 999px;

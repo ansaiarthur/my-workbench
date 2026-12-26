@@ -1,5 +1,5 @@
 /* 随手记截图场景
-   用法：node tools/cdp-notes-shot.js [outPrefix] [theme] */
+   用法：node tools/shots/cdp-notes-shot.js [outPrefix] [theme] */
 import { noteStore } from '../../assets/js/lib/noteStore.js';
 import { mount } from '../../assets/js/views/notes/index.js';
 import { settings } from '../../assets/js/lib/settings.js';

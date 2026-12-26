@@ -15,5 +15,7 @@ export default {
   /* 页面内容区已有大标题，顶栏不再重复 */
   hideTopbarTitle: true,
   /* 任务模块没有全局搜索，Ctrl K 仍只服务图书馆 */
-  globalSearch: false
+  globalSearch: false,
+  /* 阶段 9：模块专属 CSS，进入模块时由 shell/styles.js 按需加载（不再写在 index.html） */
+  styles: ['tasks.css']
 };

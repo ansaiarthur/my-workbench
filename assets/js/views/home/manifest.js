@@ -16,5 +16,7 @@ export default {
   /* 内容区没有独立大标题，所以顶栏保留标题 */
   hideTopbarTitle: false,
   /* 全局搜索（Ctrl K）属于图书馆，首页不提供 */
-  globalSearch: false
+  globalSearch: false,
+  /* 阶段 9：首页的样式全在公共 shell.css 里，没有模块专属 CSS */
+  styles: []
 };

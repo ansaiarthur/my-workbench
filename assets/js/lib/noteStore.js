@@ -19,6 +19,7 @@
    可随时回退，别再照着 normalizeNote 里那段旧注释以为它是主排序键。 */
 
 import { isIdbMode, isProbePage, setDataMode } from './runtimeMode.js';
+import { runMarkedMigration } from './migrationMarker.js';
 
 const DB_NAME = 'my-workbench-notes';
 /* 独立 DB 从 1 开始，不受图书馆 v2 迁移历史影响 */
@@ -82,6 +83,15 @@ async function readAll() {
   return Array.from(merged.values());
 }
 
+/* 旧库便签条数（阶段 5.4 迁移指纹）：只 count() 不读记录体 */
+async function countLegacy() {
+  const run = () => tx('readonly', os => ({ __rq: os.count() }));
+  let n = null;
+  try { n = await withTimeout(run(), 1200, null); } catch { n = null; }
+  if (n === null) { try { n = await withTimeout(run(), 2500, null); } catch { n = null; } }
+  return typeof n === 'number' ? n : 0;
+}
+
 /* ── 排序：置顶在前 → 更新时间倒序 ──
    2026-12-06 第四轮用户明确改为「置顶便签固定排在最前；非置顶按更新时间倒序」，
    取代了之前「手动 order 为主」的规则。
@@ -129,6 +139,8 @@ function normalizeNote(raw) {
     color: COLORS.includes(n.color) ? n.color : COLORS[0],
     tags,
     pinned: n.pinned === true,
+    /* 阶段 8：是否手动拖动排序过（仅用于卡片角标区分「置顶」与「手动排序」，不参与排序键） */
+    manualSort: n.manualSort === true,
     /* order：手动拖拽排序的位置。用户要求「排列仅以手动拖拽为主，不按时间线分布」，
        所以它是主排序键。用数字而不是数组下标快照，重排时只需改受影响的两条。
        缺失时给 Number.MAX_SAFE_INTEGER，让老数据（没有 order）排在手动排过的后面，
@@ -154,6 +166,19 @@ const IndexedDBAdapter = {
   async init() { await openDB(); return true; },
 
   async listNotes() { return sortNotes(await readAll()); },
+
+  /* 分页版：给浏览列表用（limit/offset），不把整表交给页面。 */
+  async listNotesPage({ limit = 100, offset = 0 } = {}) {
+    const all = await this.listNotes();
+    return { items: all.slice(offset, offset + limit), total: all.length, offset, limit };
+  },
+
+  async summaryCounts() {
+    const all = await readAll();
+    const live = filterRecycled(all);
+    const pinned = live.filter(n => n.pinned).length;
+    return { total: live.length, pinned, trash: all.length - live.length, updatedAt: sortNotes(live)[0]?.updatedAt || null };
+  },
 
   async getNote(id) {
     if (cache.has(id)) return cache.get(id);
@@ -233,26 +258,71 @@ const ServerAdapter = {
   name: 'server',
   label: '本地服务数据目录',
 
-  /* 首次接管：服务端为空而浏览器里有旧便签时整批搬上去。
-     只做一次（服务端非空就跳过），读旧库失败按「没有旧数据」处理。 */
+  /* 首次接管（阶段 5.4 起带迁移完成标记，走 runMarkedMigration）：
+     · 已完成且旧库 count() 指纹未变 → 直接跳过（不读记录/不上传/不拍快照）；
+     · 首次 / 旧库有变化 / 上次中断 → begin（拍快照 + in_progress）→ 按 id 合并旧便签
+       （只补服务端没有的，不覆盖服务端已有数据，也不再用「服务端非空就跳过」）→ 校验 → complete；
+     · 读旧库失败按「没有旧数据」处理（countLegacy 返回 0）。 */
   async init() {
-    const r = await request('GET', notesUrl('?countOnly=1'));
-    if (r.total === 0) {
-      let legacy = [];
-      try { legacy = await readAll(); } catch { legacy = []; }
-      const rows = legacy.map(normalizeNote).filter(n => n.id);
-      if (rows.length) {
-        await request('POST', '/api/data/migration/import', {
-          module: 'notes', collection: 'notes', records: rows, batchIndex: 0, totalBatches: 1
-        });
+    return runMarkedMigration({
+      module: 'notes',
+      request,
+      legacyCounts: async () => ({ notes: await countLegacy() }),
+      migrate: async () => {
+        let legacy = [];
+        try { legacy = await readAll(); } catch { legacy = []; }
+        const rows = legacy.map(normalizeNote).filter(n => n.id);
+        if (!rows.length) return { eligibleCounts: { notes: 0 } };
+        /* 服务端已有便签的 id 集合（分页读全量）：只补旧库里多出来的，不能整集合替换 */
+        const known = new Set();
+        for (let offset = 0; ; offset += 1000) {
+          const r = await request('GET', notesUrl(`?limit=1000&offset=${offset}`));
+          const items = r.items || [];
+          for (const it of items) known.add(String(it.id));
+          if (!items.length || offset + items.length >= (r.total || 0) || offset > 200000) break;
+        }
+        const missing = rows.filter(n => !known.has(String(n.id)));
+        for (let i = 0; i < missing.length; i += 1000) {
+          await request('POST', notesUrl('/batch'), {
+            ops: missing.slice(i, i + 1000).map(record => ({ op: 'put', record }))
+          });
+        }
+        return { eligibleCounts: { notes: rows.length } };
+      },
+      verify: async ({ eligibleCounts, manifest }) => {
+        const have = (manifest && manifest.counts && manifest.counts.notes && manifest.counts.notes.notes) || 0;
+        const need = (eligibleCounts && eligibleCounts.notes) || 0;
+        return have >= need ? { ok: true } : { ok: false, reason: `便签服务端 ${have} < 旧库 ${need}` };
       }
-    }
-    return true;
+    });
   },
 
   async listNotes() {
     const r = await request('GET', notesUrl('?limit=1000'));
     return sortNotes(r.items || []);
+  },
+
+  async listNotesPage({ limit = 100, offset = 0, filter = '' } = {}) {
+    const u = notesUrl(`?limit=${Number(limit)}&offset=${Number(offset)}&sort=${encodeURIComponent('-pinned,-updatedAt,id')}`
+      + (filter ? '&filter=' + encodeURIComponent(filter) : ''));
+    const r = await request('GET', u);
+    return { items: r.items || [], total: r.total || 0, offset, limit };
+  },
+
+  /* 首页汇总专用：全走 count 查询，不把整张便签表拉下来。 */
+  async summaryCounts() {
+    const [all, live, pinned, top] = await Promise.all([
+      request('GET', notesUrl('?countOnly=1')),
+      request('GET', notesUrl('?countOnly=1&filter=' + encodeURIComponent('recycledAt:'))),
+      request('GET', notesUrl('?countOnly=1&filter=' + encodeURIComponent('recycledAt:,pinned:true'))),
+      this.listNotesPage({ limit: 1, offset: 0, filter: 'recycledAt:' })
+    ]);
+    return {
+      total: live.total,
+      pinned: pinned.total,
+      trash: all.total - live.total,
+      updatedAt: top.items?.[0]?.updatedAt || null
+    };
   },
 
   async getNote(id) {
@@ -270,6 +340,15 @@ const ServerAdapter = {
   async deleteNote(id) {
     await request('DELETE', notesUrl('/' + encodeURIComponent(id)));
     return true;
+  },
+
+  /* 批量写（阶段 4.3）：POST /api/data/notes/notes/batch，整批一次读 → 一次原子写。
+     ops 形如 [{op:'put',record}|{op:'patch',id,patch}|{op:'delete',id}]。
+     由门面层在「当前适配器是 server」时调用；IDB 适配器没有此方法（继续逐条写）。 */
+  async batchOps(ops) {
+    const list = Array.isArray(ops) ? ops : [];
+    if (!list.length) return { ok: true, applied: 0 };
+    return request('POST', notesUrl('/batch'), { ops: list });
   },
 
   async info() {
@@ -321,6 +400,8 @@ let activePromise = null;function pickAdapter() {
 const active = {
   async init() { return (await pickAdapter()).init(); },
   async listNotes() { return (await pickAdapter()).listNotes(); },
+  async listNotesPage(options) { return (await pickAdapter()).listNotesPage(options); },
+  async summaryCounts() { return (await pickAdapter()).summaryCounts(); },
   async getNote(id) { return (await pickAdapter()).getNote(id); },
   async saveNote(n) { return (await pickAdapter()).saveNote(n); },
   async deleteNote(id) { return (await pickAdapter()).deleteNote(id); },
@@ -346,6 +427,8 @@ export const noteStore = {
   async activeAdapter() { return (await pickAdapter()).name; },
 
   async listNotes() { return active.listNotes(); },
+  async listNotesPage(options) { return active.listNotesPage(options); },
+  async summaryCounts() { return active.summaryCounts(); },
 
   async getNote(id) { return active.getNote(id); },
 
@@ -361,7 +444,8 @@ export const noteStore = {
      reorder(orderedIds) 接收「拖完之后的完整 id 顺序」，按数组下标重写 order。
      为什么传全量顺序而不是「把 A 移到 B 前面」：拖拽落点可能跨列跨行，
      调用方已经知道最终顺序，再让存储层去推断插入位置只会多一层易错逻辑。
-     逐条写但只写 order 变了的那些（常见情况只动 1–2 条）。 */
+     只写 order 变了的那些（常见情况只动 1–2 条）。
+     阶段 4.3：服务端模式下一次 POST /batch 只 patch {order}（1 次请求代替 N 次 PUT）。 */
   async reorder(orderedIds) {
     const all = await active.listNotes();
     const byId = new Map(all.map(n => [n.id, n]));
@@ -370,7 +454,13 @@ export const noteStore = {
       const n = byId.get(id);
       if (n && n.order !== i) writes.push({ ...n, order: i });
     });
-    for (const n of writes) await active.saveNote(n);
+    if (!writes.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      await a.batchOps(writes.map(n => ({ op: 'patch', id: n.id, patch: { order: n.order } })));
+    } else {
+      for (const n of writes) await active.saveNote(n);
+    }
     return writes.length;
   },
 
@@ -378,17 +468,23 @@ export const noteStore = {
      否则它们全是 MAX_SAFE_INTEGER，新拖的位置永远排在它们前面，看起来像没生效。 */
   async ensureOrder() {
     const all = filterRecycled(await active.listNotes());
-    const missing = all.filter(n => !Number.isFinite(n.order) || n.order === Number.MAX_SAFE_INTEGER);
-    if (!missing.length) return 0;
     /* 按当前显示顺序编号，保证补齐后视觉顺序不变 */
+    const writes = [];
     let i = 0;
     for (const n of all) {
       if (!Number.isFinite(n.order) || n.order === Number.MAX_SAFE_INTEGER) {
-        await active.saveNote({ ...n, order: i });
+        writes.push({ ...n, order: i });
       }
       i++;
     }
-    return missing.length;
+    if (!writes.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      await a.batchOps(writes.map(n => ({ op: 'patch', id: n.id, patch: { order: n.order } })));
+    } else {
+      for (const n of writes) await active.saveNote(n);
+    }
+    return writes.length;
   },
 
   /* ── 回收站 ──
@@ -417,7 +513,14 @@ export const noteStore = {
   /* 清空回收站 */
   async purgeAll() {
     const rows = filterTrash(await active.listNotes());
-    for (const n of rows) await active.deleteNote(n.id);
+    if (!rows.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      /* 阶段 4.3：1 次批量 delete（服务端一次原子写）代替 N 次 DELETE */
+      await a.batchOps(rows.map(n => ({ op: 'delete', id: n.id })));
+    } else {
+      for (const n of rows) await active.deleteNote(n.id);
+    }
     return rows.length;
   },
 
@@ -451,22 +554,32 @@ export const noteStore = {
   },
 
   /* 导入 JSON 备份：给「换机器」留的入口。
-     逐条 saveNote 而不是批量写，是为了复用 normalizeNote 的字段收口；
-     条数在千级以内，逐条写不会有性能问题。 */
+     先用 normalizeNote 做字段收口，再写库。
+     阶段 4.3：服务端模式按 500 条一批 POST /batch（put op）→ 1000 条从 1000 次 PUT 降到 2 次请求；
+     IDB 模式仍逐条 saveNote。 */
   async importJSON(text) {
     let data;
     try { data = JSON.parse(text); } catch { throw new Error('不是有效的 JSON 文件'); }
     if (!data || data.__app !== 'my-workbench-notes' || !Array.isArray(data.notes)) {
       throw new Error('不是随手记的备份文件');
     }
-    let n = 0;
+    const recs = [];
     for (const raw of data.notes) {
       const rec = normalizeNote(raw);
       /* 没有 id 的脏记录跳过：给它编一个 id 只会制造无法追溯的幽灵便签 */
       if (!rec.id) continue;
-      await active.saveNote(rec);
-      n++;
+      recs.push(rec);
     }
-    return n;
+    if (!recs.length) return 0;
+    const a = await pickAdapter();
+    if (a.name === 'server' && typeof a.batchOps === 'function') {
+      const CHUNK = 500;
+      for (let i = 0; i < recs.length; i += CHUNK) {
+        await a.batchOps(recs.slice(i, i + CHUNK).map(rec => ({ op: 'put', record: rec })));
+      }
+    } else {
+      for (const rec of recs) await active.saveNote(rec);
+    }
+    return recs.length;
   }
 };

@@ -29,8 +29,12 @@ export function toast(msg, kind) {
    opts.onClose：任何方式关闭都会回调（✕ / 点遮罩 / 调 closeModal）。
    为什么需要：全局处理器会直接关掉弹窗，调用方「点完成才刷新」的假设不成立——
    用户点 ✕ 关闭时表单数据已自动保存，但列表不会刷新（真实 bug）。 */
+let modalFocusStack = [];
 export function modal(title, bodyHTML, footHTML = '<button class="btn sm" data-act="close-modal">关闭</button>', opts = {}) {
-  $('#modalWrap').innerHTML = `<div class="modal-mask" data-act="close-modal"><div class="modal" style="width:640px">
+  /* 阶段 8：焦点管理——记住打开前焦点，关闭后还回去；打开时先聚焦第一个可输入项（或弹窗本身） */
+  const active = document.activeElement;
+  if (active && active !== document.body && active.isConnected) modalFocusStack.push(active);
+  $('#modalWrap').innerHTML = `<div class="modal-mask" data-act="close-modal"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}" tabindex="-1" style="width:640px">
     <div class="modal-head"><div class="modal-title">${esc(title)}</div><button class="icon-btn" data-act="close-modal">✕</button></div>
     <div class="modal-body" id="modalBody">${bodyHTML}</div>
     <div class="modal-foot" id="modalFoot">${footHTML}</div>
@@ -39,12 +43,24 @@ export function modal(title, bodyHTML, footHTML = '<button class="btn sm" data-a
      旧回调随旧元素一起消失，不会误触发到下一个弹窗。 */
   const mask = $('#modalWrap .modal-mask');
   if (mask && typeof opts.onClose === 'function') mask.__onClose = opts.onClose;
+  setTimeout(() => {
+    const body = $('#modalBody');
+    if (!body) return;
+    const first = body.querySelector('input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled])');
+    const target = first || document.querySelector('#modalWrap .modal');
+    try { target?.focus?.(); } catch {}
+  }, 0);
   return $('#modalBody');
 }
 export function closeModal() {
   const mask = $('#modalWrap .modal-mask');
   const cb = mask && mask.__onClose;
   $('#modalWrap').innerHTML = '';
+  /* 阶段 8：关闭后把焦点还给打开弹窗前的那一个元素（跳过已被销毁的） */
+  while (modalFocusStack.length) {
+    const el = modalFocusStack.pop();
+    if (el && el.isConnected) { try { el.focus(); } catch {} break; }
+  }
   /* 先清 DOM 再回调：回调里可能会再开一个弹窗，顺序反了会把新弹窗内容一起清掉。 */
   if (typeof cb === 'function') { try { cb(); } catch (e) { console.error(e); } }
 }
@@ -54,6 +70,25 @@ document.addEventListener('click', e => {
      只认「点在自身带 close-modal 的元素（✕ / 取消按钮）」或「点遮罩空白」。 */
   const el = e.target.closest('[data-act="close-modal"]');
   if (e.target.classList?.contains('modal-mask') || (el && el === e.target)) closeModal();
+});
+/* 阶段 8：弹窗打开时 Esc 关闭 + Tab 焦点圈在弹窗内（不再从弹窗后面逃出去） */
+document.addEventListener('keydown', e => {
+  const mask = document.querySelector('#modalWrap .modal-mask');
+  if (!mask) return;
+  if (e.key === 'Escape') {
+    if (e.defaultPrevented) return;
+    e.preventDefault();
+    closeModal();
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const list = Array.from(mask.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'))
+    .filter(el => !el.disabled && el.offsetParent !== null);
+  if (!list.length) return;
+  const first = list[0], last = list[list.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first || !mask.contains(document.activeElement)) { e.preventDefault(); last.focus(); }
+  } else if (document.activeElement === last) { e.preventDefault(); first.focus(); }
 });
 
 export function download(filename, content, mime = 'text/plain;charset=utf-8') {

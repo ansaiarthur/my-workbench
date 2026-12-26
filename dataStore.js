@@ -23,6 +23,24 @@ const crypto = require('crypto');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
+/* Windows 上并发 rename 偶发 EPERM/EBUSY（索引器 / 杀毒短暂占用目标文件）：
+   有限次退避重试，其它错误（ENOSPC 等）立刻抛，不掩盖真问题。 */
+const RENAME_RETRY_DELAYS = [20, 50, 100, 200];
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function renameWithRetry(from, to) {
+  let lastErr;
+  for (let attempt = 0; attempt <= RENAME_RETRY_DELAYS.length; attempt++) {
+    try { await fsp.rename(from, to); return; }
+    catch (err) {
+      lastErr = err;
+      if (!RETRYABLE_RENAME_CODES.has(err && err.code) || attempt === RENAME_RETRY_DELAYS.length) throw err;
+      await sleep(RENAME_RETRY_DELAYS[attempt]);
+    }
+  }
+  throw lastErr;
+}
+
 /* 初始数据版本。将来结构变化时递增，迁移代码按版本号分支，不靠猜。 */
 const DATA_VERSION = 1;
 const MANIFEST_NAME = 'manifest.json';
@@ -311,7 +329,7 @@ async function atomicWriteStream(root, relPath, readable, { maxBytes = MAX_STREA
     await pipeline(readable, counter, fs.createWriteStream(tmpFile, { flags: 'wx' }));
     const fh = await fsp.open(tmpFile, 'r+');
     try { await fh.sync(); } finally { await fh.close(); }
-    await fsp.rename(tmpFile, targetAbs);
+    await renameWithRetry(tmpFile, targetAbs);
     return { path: targetAbs, size: written };
   } catch (err) {
     try { await fsp.rm(tmpFile, { force: true }); } catch { /* 清理失败不掩盖原始错误 */ }
@@ -360,7 +378,7 @@ async function writeAtomicRaw(rootAbs, targetAbs, data) {
     await handle.sync();
     await handle.close();
     handle = null;
-    await fsp.rename(tmpFile, targetAbs);
+    await renameWithRetry(tmpFile, targetAbs);
     /* rename 之后目标已经是新内容；tmp 目录不需要 fsync（目标文件本身已 fsync）。
        POSIX 上严格说还要 fsync 父目录才能保证 rename 本身持久化，
        Windows（本项目目标平台）不支持目录 fsync（实测 open 成功、sync 报 EPERM），这里只做平台兜底。 */

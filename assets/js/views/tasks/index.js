@@ -12,6 +12,7 @@ import { $, esc, toast, modal, closeModal, confirmBox, uid } from '../../lib/ui.
 import { taskStore, todayStr } from './taskStore.js';
 import { tasksSettings } from './settings.js';
 import { taskBackup } from './backup.js';
+import { takeCrossSearch } from '../../lib/crossSearch.js';
 
 const PRIORITY_LABEL = { low: '低优先', normal: '普通', high: '高优先' };
 const FILTER_LABEL = { all: '全部', today: '今天', done: '已完成' };
@@ -20,6 +21,7 @@ let root = null;
 const view = {
   tasks: [],
   filter: 'all',    // all | today | done
+  keyword: '',      // 阶段 8：Ctrl+K 快捷跳转 / 任务搜索框的关键词（标题+备注）
   loading: false,
   ready: false
 };
@@ -55,9 +57,13 @@ function dueBadge(t) {
 
 function visibleTasks() {
   const hideDone = !!tasksSettings.get().hideDone;
-  if (view.filter === 'done') return view.tasks.filter(t => t.done);
-  if (view.filter === 'today') return view.tasks.filter(t => t.due === todayStr());
-  return hideDone ? view.tasks.filter(t => !t.done) : view.tasks.slice();
+  let list;
+  if (view.filter === 'done') list = view.tasks.filter(t => t.done);
+  else if (view.filter === 'today') list = view.tasks.filter(t => t.due === todayStr());
+  else list = hideDone ? view.tasks.filter(t => !t.done) : view.tasks.slice();
+  const kw = String(view.keyword || '').trim().toLowerCase();
+  if (kw) list = list.filter(t => (String(t.title || '') + '\n' + String(t.note || '')).toLowerCase().includes(kw));
+  return list;
 }
 
 /* ── 渲染 ── */
@@ -91,7 +97,10 @@ function renderFilter() {
   const today = view.tasks.filter(t => t.due === todayStr()).length;
   const done = view.tasks.filter(t => t.done).length;
   const chip = (key, n) => `<button class="task-chip ${view.filter === key ? 'on' : ''}" data-act="task-filter" data-v="${key}">${FILTER_LABEL[key]} <b>${n}</b></button>`;
-  el.innerHTML = `<div class="tasks-chips">${chip('all', total)}${chip('today', today)}${chip('done', done)}</div>
+  el.innerHTML = `<div class="tasks-filter-row">
+    <div class="tasks-chips">${chip('all', total)}${chip('today', today)}${chip('done', done)}</div>
+    <input id="tasksSearch" class="inp tasks-search" type="search" placeholder="搜索任务…" value="${esc(view.keyword || '')}">
+  </div>
     <div class="tasks-filter-note">${view.filter === 'today' ? '按到期日筛选，包含今天已完成的项' : '未完成在前 · 到期日升序'}</div>`;
 }
 
@@ -113,7 +122,8 @@ function renderBody() {
     return;
   }
   if (!list.length) {
-    const msg = view.filter === 'today' ? '今天没有到期任务'
+    const msg = String(view.keyword || '').trim() ? `没有匹配「${view.keyword.trim()}」的任务`
+      : view.filter === 'today' ? '今天没有到期任务'
       : view.filter === 'done' ? '还没有已完成的任务'
       : '所有任务都已完成';
     el.innerHTML = `<div class="tasks-empty">${msg}</div>`;
@@ -381,16 +391,27 @@ export function mount(el) {
   root.className = 'view';
   view.filter = 'all';
   view.ready = false;
+  /* 阶段 8：从 Ctrl+K 面板「在任务中搜索 xxx」跳来 → 本模块搜索框消费关键词 */
+  view.keyword = takeCrossSearch('tasks') || '';
   render();
+  root.addEventListener('input', onInput);
   void loadTasks();
+}
+
+function onInput(e) {
+  if (e.target.id !== 'tasksSearch') return;
+  view.keyword = e.target.value;
+  renderBody();
 }
 
 export function unmount() {
   /* root 是壳复用同一个 #view 节点：必须显式解绑，否则切走后监听仍挂在节点上。
      本模块没有 window/document 级监听，其余事件都在 modal/临时 DOM 上，随节点销毁。 */
   if (root) root.removeEventListener('click', onClick);
+  if (root) root.removeEventListener('input', onInput);
   root = null;
   view.tasks = [];
+  view.keyword = '';
   view.loading = false;
   view.ready = false;
 }

@@ -6,8 +6,8 @@
    ③ cards 的到期队列 / 批量状态 / 批量取 / 按书聚合（保留 SM-2 字段）
    ④ meta 的 key-value 形状
    ⑤ summaryStats 不读整表（books 走 IDB count，其余走服务端 countOnly）
-   ⑥ books 与 chunks **仍在 IndexedDB**（Stage 5 的边界）
-   ⑦ exportAll 带 __partial 标记（本阶段备份不含服务端集合）
+    ⑥ books 与 chunks 走服务端（Stage 5 时还在 IndexedDB；数据迁移 Stage 6 起已迁到服务端 → 本探针按现状断言）
+    ⑦ exportAll 是完整导出（不再有 Stage 5 的 __partial 标记；tables 含 books/chunks）
    ⑧ IndexedDB 存量标注在首次接管时整批迁移
 
    注意：会改服务端数据，开头快照、结尾恢复。 */
@@ -128,18 +128,20 @@ try {
   check('summary-bookmarks', sum.bookmarks === 0, j(sum));
   check('summary-cards', sum.cards === 4, j(sum));
 
-  /* ⑥ books / chunks 仍在 IndexedDB */
+  /* ⑥ books / chunks 走服务端（Stage 6 起；旧断言「仍在 IDB」已过时） */
   await storage.putBook({ id: 'idbBook', title: '本地书', hash: 'h1', chapters: 1, words: 10 });
   check('books-stay-idb', (await storage.listBooks()).some(b => b.id === 'idbBook'));
-  check('server-books-untouched', (await colCount('books')) === 0, await colCount('books'));
+  check('server-books-received', (await colCount('books')) === 1, await colCount('books'));
   await storage.putChunks('idbBook', [{ index: 0, text: 'x', tokens: ['x'] }]);
   check('chunks-stay-idb', (await storage.listChunks('idbBook')).length === 1);
-  check('server-index-untouched', (await api('GET', '/library/index/idbBook')).status === 404);
+  check('server-index-written', (await api('GET', '/library/index/idbBook')).status === 200);
 
-  /* ⑦ 备份在本阶段是「部分备份」 */
+  /* ⑦ 完整导出（Stage 6 起没有 __partial；tables 含 books/chunks） */
   const exp = await storage.exportAll();
-  check('exportAll-partial-flag', exp.__partial === true, j(exp.__partial));
+  check('exportAll-full-no-partial', exp.__partial === undefined, j(exp.__partial));
   check('exportAll-has-tables', !!exp.tables && Array.isArray(exp.tables.books), Object.keys(exp.tables || {}).length);
+  check('exportAll-books-included', exp.tables.books.some(b => b.id === 'idbBook'), j(exp.tables.books.map(b => b.id)));
+  check('exportAll-chunks-included', Array.isArray(exp.tables.chunks) && exp.tables.chunks.length >= 1, exp.tables.chunks?.length);
 
   /* ⑧ IndexedDB 存量迁移：先以 idb 模式写一条旧标注，再以 server 模式新实例触发接管 */
   await clearAll();

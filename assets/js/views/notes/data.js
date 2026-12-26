@@ -5,16 +5,12 @@ import { noteStore } from '../../lib/noteStore.js';
 
 export const data = {
   async summary() {
-    const all = await noteStore.listNotes();
-    const live = noteStore.filterRecycled(all);
-    const trash = noteStore.filterTrash(all);
-    const pinned = live.filter(n => n.pinned).length;
-    /* 便签本身很小，listNotes 已经在内存缓存里，成本可忽略 */
-    const latest = live.length ? live[0].updatedAt : null;
+    /* 首页汇总走 count 查询，不把整张便签表 listNotes() 拉进内存（2026-12-17 优化）。 */
+    const s = await noteStore.summaryCounts();
     return {
-      primary: { label: '便签', value: `${live.length} 条` },
-      secondary: `置顶 ${pinned} 条 · 回收站 ${trash.length} 条`,
-      updatedAt: latest
+      primary: { label: '便签', value: `${s.total} 条` },
+      secondary: `置顶 ${s.pinned} 条 · 回收站 ${s.trash} 条`,
+      updatedAt: s.updatedAt
     };
   }
 };

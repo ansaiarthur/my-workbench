@@ -1,6 +1,6 @@
 {
   "name": "my-workbench",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "我的工作台：可联网的个人图书馆",
   "license": "MIT",
@@ -9,6 +9,21 @@
     "dev": "node server.js",
     "start": "node server.js",
     "server": "node server.js",
+    "test": "node tools/run-tests.mjs",
+    "test:storage": "node tools/run-tests.mjs storage",
+    "test:zip": "node tools/run-tests.mjs zip",
+    "test:library": "node tools/run-tests.mjs library",
+    "test:backup": "node tools/run-tests.mjs backup",
+    "test:security": "node tools/run-tests.mjs security",
+    "test:client": "node tools/run-tests.mjs client",
+    "test:cache": "node tools/run-tests.mjs cache",
+    "test:settings": "node tools/run-tests.mjs settings",
+    "perf:storage": "node --expose-gc tools/perf-storage.js",
+    "perf:zip": "node --expose-gc tools/zipStreamEval.js",
+    "test:contracts": "node tools/check-module-contracts.mjs",
+    "lint": "node tools/check-syntax.mjs",
+    "build:check": "node tools/check-build.mjs",
+    "check": "npm run lint && npm run test:contracts && npm run build:check && npm test",
     "desktop": "node electron/launch.js",
     "desktop:dist": "electron-builder --win nsis",
     "release": "electron-builder --win nsis --publish always"
@@ -37,8 +52,17 @@
       "assets/**/*",
       "server.js",
       "dataApi.js",
+      "dataApi/**/*",
       "dataStore.js",
       "zipStore.js",
+      "dataWriteQueue.js",
+      "dataDirLock.js",
+      "dataGate.js",
+      "dataSecrets.js",
+      "restoreEngine.js",
+      "collectionRepository.js",
+      "collectionQuery.js",
+      "webFetchGuard.js",
       "demo-book.epub",
       "electron/**/*",
       "package.json"
@@ -56,5 +80,8 @@
       "createStartMenuShortcut": true,
       "shortcutName": "我的工作台"
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

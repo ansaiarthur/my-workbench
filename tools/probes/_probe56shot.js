@@ -1,5 +1,5 @@
 /* 截图场景：折叠标记 + 页宽占满
-   用法：node tools/cdp-width-shot.js [outPrefix] */
+   用法：node tools/shots/cdp-width-shot.js [outPrefix] */
 import { mount } from '../../assets/js/views/library/index.js';
 import { state, applyAppearance } from '../../assets/js/views/library/state.js';
 import { storage } from '../../assets/js/lib/storage.js';

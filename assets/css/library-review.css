@@ -262,3 +262,50 @@
   .review-cover-zero { font-size: 26px; }
   .review-cover-pct { display: none; }
 }
+
+/* ---------- 阶段 4 · 主动回忆（答案默认隐藏 → 逐级提示 → AI 评估 → 自评 → 调度） ---------- */
+.review-focus-note { font-size: 11.5px; line-height: 1.6; color: var(--text-3); margin: -4px 0 12px; }
+.review-overdue { color: var(--amber); }
+
+.recall-box { margin-top: 14px; }
+.recall-tip { font-size: 12.5px; line-height: 1.7; color: var(--text-2); margin-bottom: 10px; }
+.recall-input { width: 100%; box-sizing: border-box; min-height: 92px; resize: vertical; font-size: 13.5px; line-height: 1.7; }
+.recall-hints { margin: 10px 0 0; padding-left: 20px; font-size: 12.5px; line-height: 1.8; color: var(--text-2); }
+.recall-hints li { margin-bottom: 3px; }
+.recall-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.recall-no-hint { margin: 0 4px; }
+.recall-boundary { margin-top: 10px; }
+.recall-your-answer { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 12px; background: var(--surface-2); }
+.recall-k { display: block; font-size: 11px; color: var(--text-3); margin-bottom: 4px; letter-spacing: .04em; }
+.recall-a-text { font-size: 13.5px; line-height: 1.75; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.recall-loading { font-size: 12.5px; color: var(--text-3); padding: 8px 0; }
+
+.recall-ai { border: 1px solid var(--accent-line); border-radius: var(--r-md); padding: 10px 12px; margin-bottom: 12px; background: var(--accent-soft); }
+.recall-ai.is-uncertain { border-color: var(--line-amber); background: var(--amber-soft); }
+.recall-ai-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.recall-ai-k { font-size: 11px; color: var(--text-3); }
+.recall-ai-q { font-size: 13.5px; font-weight: 500; color: var(--text); }
+.recall-uncertain { font-size: 11px; color: var(--amber); border: 1px solid var(--line-amber); border-radius: 20px; padding: 1px 8px; }
+.recall-ai-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 12px; line-height: 1.7; margin-top: 4px; }
+.recall-ai-l { color: var(--text-3); margin-right: 2px; }
+.recall-ai-note { font-size: 12.5px; line-height: 1.7; color: var(--text-2); margin-top: 6px; }
+.recall-ai-error { border-color: var(--line-amber); background: var(--amber-soft); }
+
+.recall-selfrate { margin-top: 16px; }
+.recall-rate-title { font-size: 13px; color: var(--text); margin-bottom: 8px; }
+.recall-grades { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 760px) { .recall-grades { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.recall-peek-note { font-size: 12.5px; line-height: 1.7; color: var(--text-2); background: var(--amber-soft); border: 1px solid var(--line-amber); border-radius: var(--r-sm); padding: 8px 10px; margin-bottom: 12px; }
+
+.recall-done-box { border-top: 1px dashed var(--border); padding-top: 14px; }
+.recall-done-title { font-size: 13px; color: var(--text-3); margin-bottom: 6px; }
+.recall-next-due { font-size: 15px; color: var(--text); }
+.recall-next-due b { color: var(--accent); font-weight: 500; }
+.recall-decision-line { font-size: 12px; line-height: 1.7; color: var(--text-2); margin-top: 4px; }
+
+.recall-elab { margin-top: 14px; border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; background: var(--surface-2); }
+.recall-elab-head { font-size: 11.5px; color: var(--text-3); margin-bottom: 4px; }
+.recall-elab-q { font-size: 13.5px; line-height: 1.7; color: var(--text); margin-bottom: 8px; }
+.recall-elab-input { width: 100%; box-sizing: border-box; resize: vertical; font-size: 12.5px; }
+.recall-elab-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }

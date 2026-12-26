@@ -21,6 +21,7 @@
    */
 
 import { isIdbMode, isProbePage, setDataMode } from '../../lib/runtimeMode.js';
+import { runMarkedMigration } from '../../lib/migrationMarker.js';
 
 const DB_NAME = 'my-workbench-tasks';
 /* 独立 DB 从 1 开始；将来加字段在 onupgradeneeded 里按版本迁移 */
@@ -78,6 +79,15 @@ async function readAll() {
   try { rows = await withTimeout(run(), 1200, null); } catch { rows = null; }
   if (rows === null) { try { rows = await withTimeout(run(), 2500, null); } catch { rows = null; } }
   return Array.isArray(rows) ? rows : [];
+}
+
+/* 旧库任务条数（阶段 5.4 迁移指纹）：只 count() 不读记录体 */
+async function countLegacy() {
+  const run = () => tx('readonly', os => ({ __rq: os.count() }));
+  let n = null;
+  try { n = await withTimeout(run(), 1200, null); } catch { n = null; }
+  if (n === null) { try { n = await withTimeout(run(), 2500, null); } catch { n = null; } }
+  return typeof n === 'number' ? n : 0;
 }
 
 /* 本地日期，不能用 toISOString：东八区晚上 8 点后 UTC 还是前一天。 */
@@ -240,22 +250,43 @@ const tasksUrl = q => '/api/data/tasks/tasks' + (q || '');
 const ServerAdapter = {
   name: 'server',
 
-  /* 首次接管：服务端集合为空而浏览器里有旧任务时，把它们整批搬上去。
-     这一步只做一次（服务端非空就跳过），重复打开不会覆盖。读旧库失败按「没有旧数据」处理，
-     不能让一个坏掉的 IndexedDB 挡住整个任务模块。 */
+  /* 首次接管（阶段 5.4 起带迁移完成标记，走 runMarkedMigration）：
+     · 已完成且旧库 count() 指纹未变 → 直接跳过（不读记录/不上传/不拍快照）；
+     · 首次 / 旧库有变化 / 上次中断 → begin（拍快照 + in_progress）→ 按 id 合并旧任务
+       （只补服务端没有的，不覆盖服务端已有数据）→ 校验 → complete；
+     · 读旧库失败按「没有旧数据」处理（countLegacy 返回 0），不能让坏掉的 IndexedDB 挡住任务模块。 */
   async init() {
-    const r = await request('GET', tasksUrl('?countOnly=1'));
-    if (r.total === 0) {
-      let legacy = [];
-      try { legacy = await readAll(); } catch { legacy = []; }
-      const rows = legacy.map(normalizeTask).filter(t => t.id && t.title);
-      if (rows.length) {
-        await request('POST', '/api/data/migration/import', {
-          module: 'tasks', collection: 'tasks', records: rows, batchIndex: 0, totalBatches: 1
-        });
+    return runMarkedMigration({
+      module: 'tasks',
+      request,
+      legacyCounts: async () => ({ tasks: await countLegacy() }),
+      migrate: async () => {
+        let legacy = [];
+        try { legacy = await readAll(); } catch { legacy = []; }
+        const rows = legacy.map(normalizeTask).filter(t => t.id && t.title);
+        if (!rows.length) return { eligibleCounts: { tasks: 0 } };
+        /* 服务端已有任务的 id 集合（分页读全量）：只补旧库里多出来的 */
+        const known = new Set();
+        for (let offset = 0; ; offset += 1000) {
+          const r = await request('GET', tasksUrl(`?limit=1000&offset=${offset}`));
+          const items = r.items || [];
+          for (const it of items) known.add(String(it.id));
+          if (!items.length || offset + items.length >= (r.total || 0) || offset > 200000) break;
+        }
+        const missing = rows.filter(t => !known.has(String(t.id)));
+        for (let i = 0; i < missing.length; i += 1000) {
+          await request('POST', tasksUrl('/batch'), {
+            ops: missing.slice(i, i + 1000).map(record => ({ op: 'put', record }))
+          });
+        }
+        return { eligibleCounts: { tasks: rows.length } };
+      },
+      verify: async ({ eligibleCounts, manifest }) => {
+        const have = (manifest && manifest.counts && manifest.counts.tasks && manifest.counts.tasks.tasks) || 0;
+        const need = (eligibleCounts && eligibleCounts.tasks) || 0;
+        return have >= need ? { ok: true } : { ok: false, reason: `任务服务端 ${have} < 旧库 ${need}` };
       }
-    }
-    return true;
+    });
   },
 
   async listTasks() {

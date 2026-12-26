@@ -2,16 +2,21 @@
 import { storage } from '../../lib/storage.js';
 import { librarySettings as settings } from './settings.js';
 import { llmClient, LLMError, friendlyError } from '../../lib/llmClient.js';
-import { $, esc, toast, modal, closeModal, setModalFoot, fmtTime, uid } from '../../lib/ui.js';
+import { $, esc, toast, modal, closeModal, setModalFoot, fmtTime, uid, confirmBox } from '../../lib/ui.js';
 import { backupProvider } from '../../lib/backupProvider.js';
 import { state, bus, data, currentBookTitle } from './state.js';
+import {
+  AI_PRIVACY_NOTE, AI_MODE_LABELS, AI_MODE_NOTES, AI_CHAPTER_LIMIT,
+  buildChatContext, contextPromptSection, modelInfo
+} from '../../lib/aiContext.js';
+import { normalizeLadder, clampDailyGoal } from './study/recallSchedule.js';
 
 /* 默认只有两个技能：阅读向导（系统提示词）+ 生成思维导图（可启用/关闭）。
    旧版内置的 6 个预设会在 ensureSkills 里清理，用户自建技能保留。 */
 const MINDMAP_SYSTEM = `# 生成思维导图标准流程
 将内容转换为可视化思维导图的完整指南。
 ## 执行步骤
-1. **获取内容** - 获取相关内容（当前章节 / 选段 / 检索片段）
+1. **获取内容** - 获取相关内容（当前章节 / 选段 / 用户问题）
 2. **整理结构** - 将内容整理成 Markdown 层级结构
 3. **输出结构** - 按下方 Markdown 格式规范输出
 ## Markdown 格式规范
@@ -75,7 +80,7 @@ export function renderTemplate(tpl, vars) {
 /* ---------- Agent 工具（页面侧执行） ---------- */
 /* 工具必须在浏览器里执行：章节正文在 IndexedDB 的 EPUB 里，服务端读不到。 */
 
-const CHAPTER_LIMIT = 6000;   // 单次读章上限，避免把整本大书塞进上下文
+const CHAPTER_LIMIT = AI_CHAPTER_LIMIT;   // 单次读章上限，避免把整本大书塞进上下文（与 aiContext 同源）
 const MAX_ROUNDS = 4;
 
 /* 目录 href → 章节 index，用于 read_chapter 的编号和结果标题 */
@@ -268,25 +273,29 @@ export async function sendQuestion({ question, selection, skill, onDelta, onStep
       '- web_search(query)：搜索互联网',
       '- web_fetch(url)：抓取搜索结果里某个链接的正文'
     ] : []);
+  /* 阶段 7：本轮上下文（与 UI 徽标、system 提示同一份 ctx）——先取章节正文再拼 sys */
+  const needCtx = !!(skill && String(skill.user || '').includes('{{context}}'));
+  const context = needCtx ? await chapterText() : '';
+  const ctx = buildChatContext({ selection: selection || '', chapterChars: context.length, webEnabled });
   const sys = `【当前阅读图书元信息】
 书名：《${currentBookTitle()}》
 作者：${state.book?.author || '未知'}
 当前章节：${state.chapter || '未知'}（index ${state.sectionIndex ?? 0}）
 ${toc ? `\n【目录】\n${toc}\n` : ''}
+${contextPromptSection(ctx)}
+
 你是用户的 AI 助手，正在陪读这本书。可用工具：
 ${toolLines.join('\n')}
 
 【回答依据：三层来源，按这个顺序】
 1. 你自己的知识（训练时学到的）：常识、概念、推理，能答就直接答，不要为了显得严谨每次都检索。
-2. 用户给的上下文（选中的文字、当前章节、粘贴的文本）：问「这段/这章/这本书」时以它为准；需要更多原文用 read_chapter。与外部信息冲突时说明差异，不要用外部知识覆盖原文。
+2. 本轮用户消息里实际附带的上下文（见上方【本轮上下文】）：问「这段/这章/这本书」时以它为准；需要更多原文用 read_chapter。与外部信息冲突时说明差异，不要用外部知识覆盖原文。
 3. 工具检索：只在你的记忆可能过期或不足时才用——涉及时效性信息（新闻、价格、版本、政策、人物近况）、具体数据、或你确实拿不准的事实时，先 web_search；需要细读某条结果再 web_fetch 它的链接${webEnabled ? '' : '（联网已关闭，本轮只能靠你自己的知识和书中原文）'}。
 
 检索后仍不确定、结果不相关或抓取失败，就明确说「没查到可靠信息」或「可能已过期」，不要编造。引用外部信息时附上来源链接。
 
 回答用中文，条理清晰、直接有用。`;
 
-  const needCtx = !!(skill && String(skill.user || '').includes('{{context}}'));
-  const context = needCtx ? await chapterText() : '';
   const vars = {
     selection: selection || '', chapter: state.chapter || '当前章节',
     book_title: currentBookTitle(), context, question: question || ''
@@ -302,18 +311,18 @@ ${toolLines.join('\n')}
   ];
   const tools = [TOOL_READ_CHAPTER, ...(webEnabled ? [TOOL_WEB_SEARCH, TOOL_WEB_FETCH] : [])];
   state.abort = new AbortController();
-  onMeta?.({ citations: [], mode: webEnabled ? 'Agent（可读章节 + 联网）' : 'Agent（可读章节）', count: 0, agent: true });
+  onMeta?.({ citations: [], mode: webEnabled ? 'Agent（可读章节 + 联网）' : 'Agent（可读章节）', count: 0, agent: true, context: ctx });
   try {
     const r = await runAgent({ messages, tools, onDelta, onStep, signal: state.abort.signal });
-    return { text: r.text, citations: [], mode: sourceLabel(r.used) };
+    return { text: r.text, citations: [], mode: sourceLabel(r.used), context: ctx };
   } catch (e) {
     if (e?.kind !== 'tools_unsupported') throw e;
-    onMeta?.({ citations: [], mode: '直接回答（模型不支持工具）', count: 0, agent: false, toolsUnsupported: true });
+    onMeta?.({ citations: [], mode: '直接回答（模型不支持工具）', count: 0, agent: false, toolsUnsupported: true, context: ctx });
     const text = await llmClient.chat({
       messages, onDelta, signal: state.abort.signal,
       temperature: s.chat.temperature, maxTokens: s.chat.maxTokens
     });
-    return { text, citations: [], mode: '内部知识' };
+    return { text, citations: [], mode: '内部知识', context: ctx };
   }
 }
 
@@ -352,6 +361,53 @@ export async function loadSession(id) {
 export async function newSession() { await saveCurrentSession(); state.sessionId = null; state.chat = []; }
 
 /* ---------- AI 面板渲染 ---------- */
+
+/* 阶段 7：本轮上下文徽标 / 隐私提示。
+   `pendingChatContext` 用与 sendQuestion 同一个 buildChatContext（选段 / 联网状态实时读），
+   所以面板上的「本轮上下文」就是下一次请求真正会带上的内容。 */
+function pendingChatContext() {
+  const s = settings.get();
+  return buildChatContext({
+    selection: state.__pendingSelection || '',
+    chapterChars: 0,
+    webEnabled: !!s.webSearch?.enabled
+  });
+}
+
+function contextBadgesHTML(ctx, extraClass = '') {
+  if (!ctx || !Array.isArray(ctx.badges)) return '';
+  return `<div class="ai-ctx-badges ${extraClass}">${ctx.badges.map(b =>
+    `<span class="ai-ctx-badge${b.key === 'web' && ctx.webEnabled ? ' on' : ''}" title="${esc(b.detail || '')}">${esc(b.text || '')}</span>`
+  ).join('')}<span class="ai-ctx-mode">${esc(ctx.modeLabel || '')}</span></div>`;
+}
+
+function aiContextInnerHTML() {
+  const s = settings.get();
+  const mi = modelInfo(s.chat);
+  return `
+    <div class="ai-ctx-top">
+      <span class="ai-ctx-model" title="Base URL：${esc(s.chat.baseUrl || '未填写')}">模型：<b>${esc(mi.label)}</b></span>
+    </div>
+    ${contextBadgesHTML(pendingChatContext(), 'ai-ctx-current')}
+    <div class="ai-ctx-privacy">${esc(AI_PRIVACY_NOTE)}</div>
+    <details class="ai-ctx-modes">
+      <summary>三种模式：${esc(AI_MODE_LABELS.chat)} · ${esc(AI_MODE_LABELS.content)} · ${esc(AI_MODE_LABELS.book)}（未实现）</summary>
+      <p>${esc(AI_MODE_NOTES.chat)}</p>
+      <p>${esc(AI_MODE_NOTES.content)}</p>
+      <p>${esc(AI_MODE_NOTES.book)}</p>
+      <p>另外：最近 8 条历史消息（每条截断至 1200 字）也会随请求发送。</p>
+    </details>`;
+}
+
+export function aiContextPanelHTML() {
+  return `<div class="ai-ctx-panel" id="aiCtxPanel">${aiContextInnerHTML()}</div>`;
+}
+
+export function refreshAiContextPanel() {
+  const el = $('#aiCtxPanel');
+  if (el) el.innerHTML = aiContextInnerHTML();
+}
+
 export function aiPaneHTML() {
   const ready = llmClient.isConfigured('chat');
   const link = llmClient.linkLabel();
@@ -374,6 +430,7 @@ export function aiPaneHTML() {
       <button class="btn sm" data-act="session-rename" title="重命名会话">名</button>
     </div>
     <div class="linkline" style="margin:0 0 8px">当前链路：<b>${esc(link)}</b></div>
+    ${aiContextPanelHTML()}
     <div class="chat-list" id="chatList" style="flex:1;min-height:0;overflow-y:auto;padding-right:2px"></div>
     <div class="chat-quick" id="skillQuick"></div>
     <div class="chat-input" style="padding:8px 0 0;border-top:none">
@@ -395,9 +452,12 @@ export function renderChat() {
       ? esc(m.content || '').replace(/\n/g, '<br>')
       : mdToHtml(m.content || '');
     return `<div class="msg ${m.role === 'user' ? 'user' : 'ai'}">${html}
-      ${m.role === 'ai' && m.content ? `<div style="margin-top:8px;display:flex;gap:6px">
+      ${m.role === 'user' && m.context ? contextBadgesHTML(m.context, 'ai-msg-ctx') : ''}
+      ${m.role === 'ai' && m.content ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm" data-act="answer-note" data-i="${m.__i ?? ''}">存为笔记</button>
-        <button class="btn sm" data-act="answer-excerpt">存为摘录</button></div>` : ''}
+        <button class="btn sm" data-act="answer-excerpt">存为摘录</button>
+        <button class="btn sm" data-act="answer-practice">转为理解练习</button>
+        <button class="btn sm" data-act="answer-material">保存为学习素材</button></div>` : ''}
       ${m.role === 'ai' && (m.mode || m.citations?.length) ? `<div class="ai-note">${m.citations?.length ? `依据 ${m.citations.length} 段 · ` : ''}来源：${esc(m.mode || '内部知识')}</div>` : ''}
     </div>`;
   }).join('');
@@ -516,6 +576,25 @@ export async function saveAnswer(kind, text) {
   bus.emit('annotations-changed');
 }
 
+/* 阶段 1：把 AI 回答保存为「学习素材」——仅收藏，不创建待复习卡片。
+   存 annotations（kind='material'，复用已有存储 / 备份 / 删除链路）；
+   sourceKind 明确标「AI 延伸讨论」，不冒充书籍原文（需求 3.3）。 */
+export async function saveLearningMaterial(msg) {
+  const text = String(msg?.content || '').trim();
+  if (!text) return null;
+  const rec = {
+    id: uid(), bookId: state.bookId, kind: 'material', color: 'b',
+    cfi: state.lastCfi || '', chapter: state.chapter || 'AI 回答',
+    text: text.slice(0, 2000), note: '', createdAt: Date.now(),
+    sourceKind: 'ai', sourceLabel: 'AI 延伸讨论',
+    source: { bookId: state.bookId, bookTitle: currentBookTitle(), chapter: state.chapter || '' }
+  };
+  await data.saveAnnotation(rec);
+  toast('已保存为学习素材（AI 延伸讨论）', 'ok');
+  bus.emit('annotations-changed');
+  return rec;
+}
+
 /* ---------- 技能管理视图 ---------- */
 /* 变量参考面板：技能数 ≥3 时作为右侧栏，<3 时作为列表下方说明区。
    五个变量与 renderTemplate / 阅读器注入的键一一对应，不要只改这里。 */
@@ -523,7 +602,7 @@ const SKILL_VARS = [
   ['selection', '当前选中的文本'],
   ['chapter', '当前章节标题'],
   ['book_title', '当前书名'],
-  ['context', '检索到的书籍片段'],
+  ['context', '当前章节正文（最多 6000 字，不是检索结果）'],
   ['question', '用户的补充提问']
 ];
 function skillVarsHTML() {
@@ -621,40 +700,25 @@ const PRESETS = {
 };
 export function mountSettings(root) {
   const s = settings.get();
+  /* 阶段 4：每日重点复习量 / 间隔阶梯（可配置的初始策略） */
+  const memRaw = (s.study && s.study.memory) || {};
+  const memLadder = normalizeLadder(memRaw.ladder);
+  const memGoal = clampDailyGoal(memRaw.dailyGoal);
   /* 每组设置统一「左标题/说明 + 右控件」两列；组间只用细分隔线，避免层层卡片。 */
   root.innerHTML = `
     <div class="set-page">
       <div class="set-head">
         <div class="set-head-main">
           <h2 class="set-title">设置</h2>
-          <p class="set-sub">AI 连接、联网搜索、陪读与数据备份；修改后自动保存。</p>
+          <p class="set-sub">AI 模型 · 联网与工具权限 · 本地数据与隐私 · 数据备份与恢复 · 索引与性能；修改后自动保存。</p>
         </div>
       </div>
       <div class="set-sheet card">
-        <section class="set-group">
+        <!-- 阶段 8：设置按用途组织（任务书 8.5）。高频项在前，不常用的高级项折叠；配置项的实际作用不变。 -->
+        <section class="set-group" id="setGroupAi">
           <div class="set-group-info">
-            <h3 class="set-group-title">连接链路</h3>
-            <p class="set-group-desc">默认经本地服务转发，不受 CORS 与混合内容影响；直连需模型服务端放行来源。</p>
-          </div>
-          <div class="set-group-body">
-            <div class="set-link-row">
-              <div class="seg set-seg">
-                <button data-act="link" data-v="proxy" class="${s.linkMode === 'proxy' ? 'on' : ''}">本地代理（推荐）</button>
-                <button data-act="link" data-v="direct" class="${s.linkMode === 'direct' ? 'on' : ''}">直连</button>
-              </div>
-              <span class="pill on">当前：${esc(llmClient.linkLabel())}</span>
-            </div>
-            <div class="set-presets">
-              <span class="set-presets-label">一键预填端点</span>
-              <div class="set-presets-list">${Object.keys(PRESETS).map(k => `<button class="btn sm" data-act="preset" data-k="${k}">${({ ollama: 'Ollama', lmstudio: 'LM Studio', vllm: 'vLLM', deepseek: 'DeepSeek', openrouter: 'OpenRouter' })[k]}</button>`).join('')}</div>
-            </div>
-          </div>
-        </section>
-
-        <section class="set-group">
-          <div class="set-group-info">
-            <h3 class="set-group-title">对话模型</h3>
-            <p class="set-group-desc">OpenAI 格式 /chat/completions 接口，兼容 Ollama、LM Studio、vLLM 与在线服务。</p>
+            <h3 class="set-group-title">AI 模型</h3>
+            <p class="set-group-desc">最常用：填 Base URL 与模型名即可开始。OpenAI 格式 /chat/completions 接口，兼容 Ollama、LM Studio、vLLM 与在线服务。</p>
           </div>
           <div class="set-group-body">
             <div class="set-group-tools"><button class="btn sm" data-act="test-chat">测试连接</button></div>
@@ -664,19 +728,62 @@ export function mountSettings(root) {
             </div>
             <div class="set-fields set-fields--key">
               <label class="field"><span>API Key（只存本机）</span><input id="chatKey" type="password" value="${esc(s.chat.apiKey)}" placeholder="本地模型可留空"></label>
-              <label class="field"><span>温度</span><input id="chatTemp" type="number" step="0.1" min="0" max="2" value="${s.chat.temperature}"></label>
-            </div>
-            <div class="set-fields set-fields--token">
-              <label class="field"><span>最大输出 token</span><input id="chatMax" type="number" min="128" max="32768" value="${s.chat.maxTokens}"></label>
             </div>
             <div id="chatTestMsg" class="hint set-test-msg"></div>
+            <details class="set-adv">
+              <summary>高级：连接链路 / 一键预填端点 / 采样参数</summary>
+              <div class="set-adv-body">
+                <div class="set-link-row">
+                  <div class="seg set-seg">
+                    <button data-act="link" data-v="proxy" class="${s.linkMode === 'proxy' ? 'on' : ''}">本地代理（推荐）</button>
+                    <button data-act="link" data-v="direct" class="${s.linkMode === 'direct' ? 'on' : ''}">直连</button>
+                  </div>
+                  <span class="pill on">当前：${esc(llmClient.linkLabel())}</span>
+                </div>
+                <p class="hint">默认经本地服务转发，不受 CORS 与混合内容影响；直连需模型服务端放行来源。</p>
+                <div class="set-presets">
+                  <span class="set-presets-label">一键预填端点</span>
+                  <div class="set-presets-list">${Object.keys(PRESETS).map(k => `<button class="btn sm" data-act="preset" data-k="${k}">${({ ollama: 'Ollama', lmstudio: 'LM Studio', vllm: 'vLLM', deepseek: 'DeepSeek', openrouter: 'OpenRouter' })[k]}</button>`).join('')}</div>
+                </div>
+                <div class="set-fields set-fields--key">
+                  <label class="field"><span>温度</span><input id="chatTemp" type="number" step="0.1" min="0" max="2" value="${s.chat.temperature}"></label>
+                  <label class="field"><span>最大输出 token</span><input id="chatMax" type="number" min="128" max="32768" value="${s.chat.maxTokens}"></label>
+                </div>
+              </div>
+            </details>
+            <details class="set-adv">
+              <summary>高级：章节理解引导（章节结束时一个问题）</summary>
+              <div class="set-adv-body">
+                <p class="hint">读完一章后，右侧「引导」面板会出现<b>一个</b>与本章内容相关的理解问题（一次只问一个，可跳过，不强制作答）。每次生成会调用一次模型。</p>
+                <label class="set-check"><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''}><span>章节结束时显示理解引导</span></label>
+                <p class="hint set-under-hint">关掉后不会自动出现；随时可以在「陪读」面板点「现在问我」手动开始多题陪读（保留）。</p>
+              </div>
+            </details>
           </div>
         </section>
 
-        <section class="set-group">
+        <section class="set-group" id="setGroupMemory">
           <div class="set-group-info">
-            <h3 class="set-group-title">联网搜索</h3>
-            <p class="set-group-desc">开启后模型可以在回答过程中自行联网搜索，由模型决定搜什么、搜几次，最多 4 轮。</p>
+            <h3 class="set-group-title">复习与记忆</h3>
+            <p class="set-group-desc">主动回忆的每日重点量与间隔阶梯。间隔会按每次回忆表现动态调整，不是写死的日期。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-fields set-fields--memory">
+              <label class="field"><span>每日重点复习量（1–20）</span><input id="memDailyGoal" type="number" min="1" max="20" step="1" value="${esc(String(memGoal))}"></label>
+              <label class="field"><span>间隔阶梯（天，逗号分隔）</span><input id="memLadder" value="${esc(memLadder.join(', '))}"></label>
+            </div>
+            <p class="hint">默认 1 → 3 → 7 → 16 → 35 天。想不起回到第 1 天；想起一部分退一档；基本想起进一档；清楚解释 / 能举例迁移进两档（封顶）。超出每日重点的到期卡片留在后续队列，不会丢。</p>
+            <p class="hint">你的回忆回答与 AI 评估只保存在本机。点「提交我的回忆」时，问题、参考答案和你的回答会发送到当前配置的模型服务；不点就不会发送。</p>
+            <div class="set-btn-row">
+              <button class="btn sm" data-act="clear-review-logs">删除全部复习记录…</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="set-group" id="setGroupNet">
+          <div class="set-group-info">
+            <h3 class="set-group-title">联网与工具权限</h3>
+            <p class="set-group-desc">联网搜索 / 网页抓取是否可用。开启后模型可自行决定搜什么、搜几次（最多 4 轮）。</p>
           </div>
           <div class="set-group-body">
             <label class="set-check"><input type="checkbox" id="webEnabled" ${s.webSearch?.enabled ? 'checked' : ''}><span>允许模型在回答时联网搜索</span></label>
@@ -684,44 +791,28 @@ export function mountSettings(root) {
               <label class="field"><span>Tavily API Key（可选，留空用 Bing）</span><input id="webTavily" type="password" value="${esc(s.webSearch?.tavilyKey || '')}" placeholder="tvly-..."></label>
             </div>
             <p class="hint set-under-hint">默认 Bing 无需 Key；填写 Tavily Key 检索质量更好。搜索由本机服务转发，只发送搜索词。</p>
+            <p class="hint set-under-hint">「可读章节」工具（read_chapter）始终可用：模型可按需读取某一章正文（每次 ≤6000 字），不是整本书检索。关闭联网只移除 web_search / web_fetch。</p>
           </div>
         </section>
 
-        <section class="set-group">
+        <section class="set-group" id="setGroupPrivacy">
           <div class="set-group-info">
-            <h3 class="set-group-title">AI 陪读</h3>
-            <p class="set-group-desc">读完一章后，AI 会在右侧「陪读」面板问你几个问题，检查有没有读懂。每次提问都会调用一次模型。</p>
-          </div>
-          <div class="set-group-body">
-            <label class="set-check"><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''}><span>章节结束时自动开始陪读</span></label>
-            <div class="set-fields set-fields--companion">
-              <label class="field"><span>每次提问数量</span>
-                <select id="compCount" class="inp">
-                  ${[2, 3].map(n => `<option value="${n}" ${(s.study?.trigger?.chapterEnd?.count || 3) === n ? 'selected' : ''}>${n} 个问题</option>`).join('')}
-                </select></label>
-            </div>
-            <p class="hint set-under-hint">关掉后不会自动弹出；随时可以在「陪读」面板点「现在问我」手动开始。</p>
-          </div>
-        </section>
-
-        <section class="set-group">
-          <div class="set-group-info">
-            <h3 class="set-group-title">索引与隐私</h3>
-            <p class="set-group-desc">索引只用于本书库内的全文搜索，不参与 AI 提问。</p>
+            <h3 class="set-group-title">本地数据与隐私</h3>
+            <p class="set-group-desc">本地优先存储；只有你发送 AI 请求时，本轮上下文才离开本机。</p>
           </div>
           <div class="set-group-body">
             <div class="set-note">
-              <p>导入时建立关键词索引，仅用于本书库内的全文搜索；AI 提问不再检索书籍，问题会直接发送给你配置的模型。</p>
-              <p>首次提问前，AI 面板会明确提示「本次将把书籍片段 N 段 + 你的问题发送到你所配置的模型端点」。API Key 只存在本机浏览器，不写入服务端日志。</p>
+              <p>本地数据不会自动上传。发送 AI 请求时，本轮输入及主动选择的上下文将发送到你配置的模型服务。请根据实际使用的模型服务了解其数据处理政策。</p>
+              <p>每次提问的「本轮上下文」徽标会写明实际附带的内容：仅书名/元信息、选中段落、当前章节；是否联网也以徽标为准。API Key 只保存在本机设置里（浏览器本地存储与本地 data/settings），不写入服务端日志。</p>
             </div>
           </div>
         </section>
 
         <!-- P0-3：备份从全局侧栏下沉到图书馆自己的设置里。
              只备份图书馆的数据，不包含随手记等其它模块。 -->
-        <section class="set-group">
+        <section class="set-group" id="setGroupBackup">
           <div class="set-group-info">
-            <h3 class="set-group-title">备份与恢复</h3>
+            <h3 class="set-group-title">数据备份与恢复</h3>
             <p class="set-group-desc">只备份<b>图书馆模块</b>自己的数据：书籍文件、标注、书签、会话、技能模板、阅读统计与图书馆设置。不包含随手记等其它模块。</p>
           </div>
           <div class="set-group-body">
@@ -729,7 +820,23 @@ export function mountSettings(root) {
               <button class="btn primary sm" data-act="bk-export">导出图书馆备份</button>
               <button class="btn sm" data-act="bk-import">从备份恢复</button>
             </div>
-            <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip</div>
+            <label class="hint mt12" style="display:flex;gap:6px;align-items:center;cursor:pointer">
+              <input type="checkbox" id="bkIncludeSecrets"> 备份中包含 API Key（默认不包含）
+            </label>
+            <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip。默认导出会清空对话模型 API Key 与 Tavily Key；勾选后才写入备份文件（请勿把含密钥的备份分享给他人）。用不含密钥的备份恢复后，需要重新填写 API Key。</div>
+          </div>
+        </section>
+
+        <section class="set-group" id="setGroupIndex">
+          <div class="set-group-info">
+            <h3 class="set-group-title">索引与性能</h3>
+            <p class="set-group-desc">全文索引只用于本书库内的搜索，不参与 AI 提问。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-note">
+              <p>导入时建立关键词索引（按书存于 data/library/index/），仅用于本书库内的全文搜索，不参与 AI 提问。</p>
+              <p>索引在导入时建立、可重建；搜索只加载最近用到的 3 本书，避免一次把整个书库的索引读进内存。</p>
+            </div>
           </div>
         </section>
       </div>
@@ -759,8 +866,9 @@ export function mountSettings(root) {
       const msg = $('#bkMsg');
       msg.innerHTML = '<span class="spin"></span> 正在打包…';
       try {
-        const r = await backupProvider.export();
-        msg.textContent = `已导出 ${r.books} 本书 · ${r.fileName}`;
+        const includeSecrets = !!document.getElementById('bkIncludeSecrets')?.checked;
+        const r = await backupProvider.export({ includeSecrets });
+        msg.textContent = `已导出 ${r.books} 本书 · ${r.fileName}${includeSecrets ? '（含 API Key）' : '（不含 API Key）'}`;
         toast('图书馆备份已下载', 'ok');
       } catch (err) { msg.textContent = '导出失败：' + (err && err.message ? err.message : err); }
     }
@@ -770,6 +878,10 @@ export function mountSettings(root) {
       inp.onchange = async () => {
         if (!inp.files[0]) return;
         const msg = $('#bkMsg');
+        /* 阶段 8：恢复是覆盖式替换（storage.importAll），重要操作先确认并说明影响 */
+        const yes = await confirmBox('从备份恢复图书馆？',
+          '将用备份里的数据替换当前图书馆数据（书籍、标注、书签、会话、技能、卡片、统计与设置）。此操作不可撤销，建议先导出当前备份。');
+        if (!yes) { msg.textContent = '已取消恢复'; return; }
         msg.textContent = '正在恢复…';
         try {
           const r = await backupProvider.import(inp.files[0]);
@@ -779,28 +891,56 @@ export function mountSettings(root) {
       };
       inp.click();
     }
+    if (act === 'clear-review-logs') {
+      try {
+        const logs = await storage.listReviewLogs();
+        if (!logs.length) { toast('还没有复习记录', 'warn'); return; }
+        const yes = await confirmBox('删除全部复习记录？',
+          `将删除 ${logs.length} 条复习记录（包括你写下的回忆回答、自评和 AI 评估）。卡片与间隔进度不受影响；此操作不可撤销。`);
+        if (!yes) return;
+        for (const l of logs) await storage.deleteReviewLog(l.id);
+        toast(`已删除 ${logs.length} 条复习记录`, 'ok');
+      } catch (e) { toast('删除失败：' + (e && e.message ? e.message : e), 'warn'); }
+    }
   };
-  root.onchange = () => collectSettings();
+  root.onchange = () => {
+    collectSettings();
+    /* 把清洗后的配置回填到输入框（非法阶梯会回退默认值，用户能立刻看到） */
+    const m = settings.get().study?.memory || {};
+    const lg = document.getElementById('memLadder');
+    if (lg) lg.value = normalizeLadder(m.ladder).join(', ');
+    const dg = document.getElementById('memDailyGoal');
+    if (dg) dg.value = String(clampDailyGoal(m.dailyGoal));
+  };
 }
 function collectSettings() {
   const g = id => document.getElementById(id);
   if (!g('chatUrl')) return;
   const cur = settings.get();
+  const hasMem = !!(g('memDailyGoal') || g('memLadder'));
   settings.save({
     chat: { baseUrl: g('chatUrl').value.trim(), model: g('chatModel').value.trim(), apiKey: g('chatKey').value, temperature: +g('chatTemp').value || 0.3, maxTokens: +g('chatMax').value || 2048 },
     webSearch: { enabled: g('webEnabled').checked, tavilyKey: g('webTavily').value.trim() },
     /* 陪读开关：只在控件存在时覆盖，避免没渲染这段的页面把已有配置冲成 undefined */
-    ...(g('compEnabled') ? {
+    ...((g('compEnabled') || hasMem) ? {
       study: {
         ...(cur.study || {}),
-        trigger: {
-          ...(cur.study?.trigger || {}),
-          chapterEnd: {
-            ...(cur.study?.trigger?.chapterEnd || {}),
-            enabled: g('compEnabled').checked,
-            count: +g('compCount')?.value || 3
+        ...(g('compEnabled') ? {
+          trigger: {
+            ...(cur.study?.trigger || {}),
+            chapterEnd: {
+              ...(cur.study?.trigger?.chapterEnd || {}),
+              enabled: g('compEnabled').checked
+            }
           }
-        }
+        } : {}),
+        ...(hasMem ? {
+          memory: {
+            ...(cur.study?.memory || {}),
+            ...(g('memDailyGoal') ? { dailyGoal: clampDailyGoal(g('memDailyGoal').value) } : {}),
+            ...(g('memLadder') ? { ladder: normalizeLadder(g('memLadder').value) } : {})
+          }
+        } : {})
       }
     } : {})
   });

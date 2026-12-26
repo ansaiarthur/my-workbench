@@ -12,22 +12,32 @@
 import { $, esc, toast, uid, modal, closeModal } from '../../lib/ui.js';
 import { state, bus } from './state.js';
 import { storage } from '../../lib/storage.js';
-import { schedule, GRADE, dueLabel } from './study/scheduler.js';
+import { dueLabel } from './study/scheduler.js';
 /* 编辑/暂停/恢复/新建的规则全部收在 cardManage 里：那边的白名单保证编辑碰不到
    due/interval/ease/reps，这里只负责把界面数据递过去，不自己拼调度字段 */
 import { applyEdit, newCard, pauseCard, resumeCard, resumeTargetState, isMastered } from './study/cardManage.js';
+import {
+  CARD_TYPES, CARD_TYPE_LABELS, CARD_TYPE_NOTES,
+  SOURCE_KINDS, SOURCE_KIND_LABELS, cardMetaOf
+} from './study/cardSchema.js';
+import { registerCache, CACHE_EVENTS } from '../../lib/cacheRegistry.js';
+/* 阶段 4 · 记忆强化引擎：阶梯调度 / 每日重点队列 / AI 评估 / 逐级提示 / elaboration */
+import { librarySettings } from './settings.js';
+import {
+  OUTCOMES, OUTCOME_LABELS, OUTCOME_NOTES,
+  normalizeLadder, clampDailyGoal, buildDailyQueue,
+  scheduleDecision, scheduleRecall, combineRecallOutcome,
+  buildReviewLog, overdueDaysOf, explainDecision, snoozeCard
+} from './study/recallSchedule.js';
+import { assessRecallAnswer } from './study/recallAssess.js';
+import { buildRecallHints, shownHintCount, hintButtonLabel } from './study/recallHints.js';
+import {
+  pickElaboration, nextElaborationKind, elaborationQuestion, ELABORATION_LABELS
+} from './study/elaboration.js';
 
 const SOFT_CAP = 30;      // 仅用于出提示文案，不参与任何拦截判断
-const QUEUE_LIMIT = 30;   // 一次最多取这么多张，避免一次拉全量
+const QUEUE_FETCH_LIMIT = 300; // 取到期卡片的上限（用于按优先级挑「今日重点」；超过的仍计入 total）
 const DAY_MS = 86400000;
-
-/* 四档自评的评分值必须来自 GRADE，这里的文案只负责显示 */
-const GRADES = [
-  { g: GRADE.AGAIN, name: '重来', note: '没想起来' },
-  { g: GRADE.HARD, name: '困难', note: '很吃力' },
-  { g: GRADE.GOOD, name: '良好', note: '基本答对' },
-  { g: GRADE.EASY, name: '容易', note: '毫不费力' }
-];
 
 /* 状态中文名只在这里出现一次：卡片列表与将来任何视图都从这里取，避免两处文案漂移 */
 const STATE_LABEL = { new: '新卡', learning: '学习中', review: '复习中', suspended: '已暂停' };
@@ -52,7 +62,6 @@ let total = 0;        // 当前范围内的到期总数（含本次已复习）�
 let doneCount = 0;
 let goodCount = 0;
 let shownAt = 0;      // 问题出现的时刻，用于算 latencyMs
-let revealed = false;
 let excerptOpen = false;
 let saving = false;
 let expanded = new Set();  // 卡片列表里已展开答案的卡片 id
@@ -72,6 +81,15 @@ export function mountReview(root) {
   resetListState();
   resetQueueState();
   host.onclick = onClick;
+  host.oninput = onRecallInput;
+  host.onkeydown = onRecallKeydown;
+  /* 阶段 5：从首页「开始今天的回忆」进来 → 跳过文件夹首屏，直接进今日重点队列 */
+  if (autoStartRequest) {
+    const req = autoStartRequest;
+    autoStartRequest = null;
+    void startQueue(req.bookId == null ? null : String(req.bookId));
+    return;
+  }
   void openFolders();
 }
 
@@ -91,9 +109,11 @@ function resetQueueState() {
   total = 0;
   doneCount = 0;
   goodCount = 0;
-  revealed = false;
   excerptOpen = false;
   saving = false;
+  recall = null;
+  attemptId++;
+  snoozedCount = 0;
 }
 
 /* ---------- 文件夹列表（首屏） ---------- */
@@ -562,8 +582,13 @@ function cardRowHTML(card, now) {
   const checked = selected.has(card.id);
   const dueText = paused ? '已暂停，不参与复习' : `下次复习：${dueLabel(card.due, now)}`;
   /* 章节名不再出现在卡片上（契约 3.1）：组标题已经说明了，重复只会让每行都变长 */
+  /* 阶段 3：类型 / 来源标签（旧卡没有字段 → cardMetaOf 给默认值，不改旧记录） */
+  const cm = cardMetaOf(card);
   const meta = [
     `<span class="review-state" data-s="${esc(stateName)}">${esc(STATE_LABEL[stateName] || '新卡')}</span>`,
+    `<span class="card-type-tag" data-type="${esc(cm.type)}">${esc(cm.typeLabel)}</span>`,
+    `<span class="card-source-tag" data-source="${esc(cm.sourceKind)}">${esc(cm.sourceLabel)}</span>`,
+    card.importance === 1 ? '<span class="card-important">★ 重点</span>' : '',
     isMastered(card) ? '<span>已掌握</span>' : '',
     `<span>${esc(dueText)}</span>`,
     card.editedAt ? '<span>已编辑</span>' : ''
@@ -769,6 +794,8 @@ function openCardForm({ mode, card, chapterId }) {
   const src = editing ? card : null;
   const preselect = editing ? chapKeyOf(card) : (chapterId == null ? '' : String(chapterId));
   const points = Array.isArray(src && src.keyPoints) ? src.keyPoints.join('\n') : '';
+  /* 阶段 3：类型 / 来源 / 关联结构（旧卡缺字段时 cardMetaOf 给默认值） */
+  const curMeta = editing ? cardMetaOf(src) : { type: 'concept', sourceKind: 'user', concepts: [], example: '', counterfactual: '' };
   const bodyHTML = `<div class="card-form">
       <label><span>问题<span class="req">*</span></span>
         <textarea id="cfQ" rows="3" placeholder="卡片正面，一句话提问">${esc(src ? src.question : '')}</textarea>
@@ -789,6 +816,24 @@ function openCardForm({ mode, card, chapterId }) {
         <select id="cfChap">${chapterOptionsHTML(preselect, editing ? src.chapterTitle : '')}</select>
         <div class="card-form-hint">不属于任何章节的卡片归到「通用」，一样会进入复习队列。</div>
       </label>
+      <div class="row2">
+        <label><span>卡片类型</span>
+          <select id="cfType">${CARD_TYPES.map(t => `<option value="${t}"${curMeta.type === t ? ' selected' : ''} title="${esc(CARD_TYPE_NOTES[t])}">${esc(CARD_TYPE_LABELS[t])}</option>`).join('')}</select>
+        </label>
+        <label><span>来源类别</span>
+          <select id="cfSrc">${SOURCE_KINDS.map(k => `<option value="${k}"${curMeta.sourceKind === k ? ' selected' : ''}>${esc(SOURCE_KIND_LABELS[k])}</option>`).join('')}</select>
+        </label>
+      </div>
+      <label><span>关联概念</span>
+        <input id="cfConcepts" placeholder="用逗号分隔，如：提取练习，间隔重复" value="${esc(curMeta.concepts.join('，'))}">
+      </label>
+      <label><span>现实例子（可选）</span>
+        <textarea id="cfExample" rows="2" placeholder="这个知识点解释了什么现象？">${esc(curMeta.example)}</textarea>
+      </label>
+      <label><span>反事实 / 应用问题（可选）</span>
+        <textarea id="cfCf" rows="2" placeholder="反过来会怎样？还能用在哪里？">${esc(curMeta.counterfactual)}</textarea>
+      </label>
+      <label class="set-check"><input type="checkbox" id="cfImp"${src && src.importance === 1 ? ' checked' : ''}><span>标为重点（复习队列优先）</span></label>
     </div>`;
   const footHTML = `<button class="btn sm" data-act="close-modal">取消</button>
       <button class="btn sm primary" data-act="card-save">${editing ? '保存' : '创建卡片'}</button>`;
@@ -828,6 +873,14 @@ async function submitCardForm({ editing, card, mask }) {
   const answer = fieldValue(mask, '#cfA');
   const keyRaw = fieldValue(mask, '#cfK');
   const excerpt = fieldValue(mask, '#cfX');
+  /* 阶段 3：类型 / 来源 / 关联结构 / 重要程度 */
+  const type = fieldValue(mask, '#cfType') || 'concept';
+  const sourceKind = fieldValue(mask, '#cfSrc') || 'user';
+  const concepts = fieldValue(mask, '#cfConcepts').split(/[，,、\n]/).map(s => s.trim()).filter(Boolean);
+  const example = fieldValue(mask, '#cfExample');
+  const counterfactual = fieldValue(mask, '#cfCf');
+  const impEl = mask.querySelector('#cfImp');
+  const importance = !!(impEl && impEl.checked);
   const sel = mask.querySelector('#cfChap');
   const chapterId = sel ? String(sel.value == null ? '' : sel.value) : '';
   const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
@@ -850,9 +903,9 @@ async function submitCardForm({ editing, card, mask }) {
       /* 编辑前重读一次库里的卡：applyEdit 是「展开原对象再覆盖白名单字段」，
          拿界面上的旧副本去展开，会把期间别处刚算好的 due/interval 覆盖回旧值 */
       const fresh = await storage.getCards([card.id]).then(list => (Array.isArray(list) && list[0]) || null).catch(() => null);
-      next = applyEdit(fresh || card, { question, answer, keyPoints, excerpt, chapterId, chapterTitle });
+      next = applyEdit(fresh || card, { question, answer, keyPoints, excerpt, chapterId, chapterTitle, type, sourceKind, concepts, example, counterfactual, importance });
     } else {
-      next = newCard({ bookId: activeBookId, question, answer, keyPoints, excerpt, chapterId, chapterTitle });
+      next = newCard({ bookId: activeBookId, question, answer, keyPoints, excerpt, chapterId, chapterTitle, type, sourceKind, concepts, example, counterfactual, importance });
     }
     await storage.putCard(next);
     closeModal();
@@ -871,7 +924,50 @@ async function submitCardForm({ editing, card, mask }) {
   }
 }
 
-/* ---------- 复习队列（全局 / 书内共用同一套 UI 与评分） ---------- */
+/* ---------- 复习队列：主动回忆 → 提示 → 答案反馈 → 自评 → 调度 ----------
+   阶段 4 起不再「看答案 → 四档自评」：先只显示问题（答案默认隐藏）→
+   用户用自己的话回忆 / 我暂时想不起来 → 逐级提示（可选）→ 提交后 AI 对照
+   关键要点评估 → 显示参考答案 → 自评回忆难度 → 按 1/3/7/16/35 阶梯安排。
+   看过答案（未先尝试）→ 明确记为未提取成功（outcome=again），不能算成功主动回忆。 */
+
+let recall = null;      // 当前卡的回忆状态（freshRecall 的形状）
+let attemptId = 0;      // 当前卡的 AI 评估序号：换卡 / 重试后旧响应作废
+let snoozedCount = 0;   // 本轮「稍后再来」的张数（空队列文案用）
+let dailyGoal = 3;      // 本轮每日重点张数（librarySettings.study.memory.dailyGoal）
+let autoStartRequest = null;  // 阶段 5：首页跳来的一次性「直接开今日重点队列」请求
+
+/** 首页「开始今天的回忆」用：下次 mountReview 时直接进队列（bookId=null → 全局）。 */
+export function requestReviewAutoStart({ bookId = null } = {}) {
+  autoStartRequest = { bookId };
+}
+
+function freshRecall() {
+  return {
+    phase: 'recall',      // recall | assessing | feedback | done
+    answer: '',           // 用户写的回忆（AI 失败时也不能丢）
+    hintsUsed: 0,
+    peeked: false,        // 没尝试就看了答案
+    gaveUp: false,        // 点了「我暂时想不起来」
+    ai: null,             // normalizeRecallAssessment 的结果
+    aiError: '',
+    selfRating: null,
+    outcome: null,
+    needsConfirm: false,
+    aiCapped: false,
+    decision: null,
+    log: null,
+    elaboration: null,
+    elaborationAnswer: ''
+  };
+}
+
+function memoryConfig() {
+  let s = {};
+  try { s = librarySettings.get() || {}; } catch { s = {}; }
+  const mem = (s.study && s.study.memory) || {};
+  return { ladder: normalizeLadder(mem.ladder), dailyGoal: clampDailyGoal(mem.dailyGoal) };
+}
+
 /* 从文件夹或书内列表点进来：开一轮新统计（fresh=true 会清空本轮完成数与正确率） */
 async function startQueue(bookId) {
   expanded = new Set();
@@ -892,22 +988,25 @@ async function fetchQueue(bookId, fresh) {
     activeBook = null;
   }
   const token = ++seq;
-  renderLoading('正在取今天的复习卡片…');
+  renderLoading('正在排今天的重点复习…');
   try {
     const now = Date.now();
-    /* 三个入口只差「向 storage 要哪个队列」，取数之后的渲染与评分完全共用 */
+    dailyGoal = memoryConfig().dailyGoal;
     const [book, count, rows] = await Promise.all([
       activeBookId ? storage.getBook(activeBookId).catch(() => null) : Promise.resolve(null),
       activeBookId ? storage.countDueCardsByBook(activeBookId, now) : storage.countDueCards(now),
       activeBookId
-        ? storage.listDueCardsByBook(activeBookId, now, QUEUE_LIMIT)
-        : storage.listDueCards(now, QUEUE_LIMIT)
+        ? storage.listDueCardsByBook(activeBookId, now, QUEUE_FETCH_LIMIT)
+        : storage.listDueCards(now, QUEUE_FETCH_LIMIT)
     ]);
     if (token !== seq) return;
     activeBook = book;
     /* 继续复习时已复习数要加回来，否则「今日待复习」会凭空变少 */
     total = count + doneCount;
-    queue = Array.isArray(rows) ? rows : [];
+    /* 阶段 4：只把「今日重点」前 dailyGoal 张放进本轮队列；其余留在后续队列。
+       到期总数 total 仍来自 count（不是 queue.length）——不隐藏到期卡片。 */
+    const dq = buildDailyQueue(Array.isArray(rows) ? rows : [], { now, dailyGoal });
+    queue = dq.focus;
     pos = 0;
     announceDue();
     renderQueue();
@@ -925,33 +1024,346 @@ function announceDue() {
   }));
 }
 
-/* 评分落库的唯一实现：全局队列、书内队列、完成后「继续复习」三个入口都走这里，
-   差别只在 fetchQueue 取哪个队列。复制一份迟早会让两边的重试与事件语义分叉 */
-async function applyGrade(grade) {
-  if (saving) return;
-  const card = queue[pos];
+/* ---------- 渲染：按 recall.phase 分状态 ---------- */
+
+function recallHTML(card) {
+  if (!recall) return '';
+  if (recall.phase === 'assessing') return assessingHTML();
+  if (recall.phase === 'feedback') return feedbackHTML(card);
+  if (recall.phase === 'done') return doneHTML(card);
+  return recallPromptHTML(card);
+}
+
+function recallPromptHTML(card) {
+  const hints = buildRecallHints(card);
+  const shown = shownHintCount(recall.hintsUsed, hints.length);
+  const hintList = shown > 0
+    ? `<ol class="recall-hints">${hints.slice(0, shown).map(h => `<li>${esc(h)}</li>`).join('')}</ol>`
+    : '';
+  const hintBtn = shown < hints.length
+    ? `<button class="btn" data-act="recall-hint">${esc(hintButtonLabel(recall.hintsUsed, hints.length))}</button>`
+    : `<span class="hint recall-no-hint">没有更多提示了</span>`;
+  return `<div class="recall-box recall-prompt">
+      <div class="recall-tip">先合上书，用自己的话回忆一遍（大约 30 秒，不强制计时）。先作答，再看答案。</div>
+      <textarea id="recallAnswer" class="inp recall-input" rows="4" placeholder="用自己的话写下你的回忆…">${esc(recall.answer)}</textarea>
+      ${hintList}
+      <div class="review-actions recall-actions">
+        <button class="btn primary" data-act="recall-submit">提交我的回忆</button>
+        <button class="btn" data-act="recall-cant">我暂时想不起来</button>
+        ${hintBtn}
+        <button class="btn" data-act="reveal">显示答案</button>
+        <button class="btn" data-act="recall-snooze">稍后再来</button>
+      </div>
+      <div class="hint recall-boundary">你的回答只保存在本机；点「提交我的回忆」时，问题、参考答案和你的回答会发送到当前配置的模型服务做评估。</div>
+    </div>`;
+}
+
+function assessingHTML() {
+  return `<div class="recall-box">
+      <div class="recall-your-answer"><span class="recall-k">你的回忆</span><div class="recall-a-text">${esc(recall.answer)}</div></div>
+      <div class="recall-loading"><span class="spin"></span> 正在对照参考答案，看你的回忆覆盖了什么…</div>
+    </div>`;
+}
+
+function aiAssessmentHTML() {
+  const ai = recall.ai;
+  if (ai) {
+    const covered = Array.isArray(ai.covered) ? ai.covered : [];
+    const missed = Array.isArray(ai.missed) ? ai.missed : [];
+    return `<div class="recall-ai${ai.uncertain ? ' is-uncertain' : ''}">
+        <div class="recall-ai-head">
+          <span class="recall-ai-k">AI 参考评估</span>
+          <span class="recall-ai-q" data-q="${esc(ai.quality)}">${esc(OUTCOME_LABELS[ai.quality] || ai.quality)}</span>
+          ${ai.uncertain ? '<span class="recall-uncertain">AI 不确定，请以你的判断为准</span>' : ''}
+        </div>
+        ${covered.length ? `<div class="recall-ai-row"><span class="recall-ai-l">覆盖到的</span>${covered.map(x => `<span class="pill">${esc(x)}</span>`).join(' ')}</div>` : ''}
+        ${missed.length ? `<div class="recall-ai-row"><span class="recall-ai-l">可能遗漏</span>${missed.map(x => `<span class="pill">${esc(x)}</span>`).join(' ')}</div>` : ''}
+        ${ai.note ? `<div class="recall-ai-note">${esc(ai.note)}</div>` : ''}
+        <div class="hint">AI 的评估只是参考，不是绝对的能力测量。</div>
+      </div>`;
+  }
+  if (recall.aiError) {
+    return `<div class="recall-ai recall-ai-error">
+        <div class="recall-ai-k">AI 评估暂时不可用</div>
+        <div class="recall-ai-note">${esc(recall.aiError)}</div>
+        <div class="hint">你的回答没有丢。可以对照参考答案自评，也可以重试 AI 评估。</div>
+        <button class="btn sm" data-act="recall-ai-retry">重试 AI 评估</button>
+      </div>`;
+  }
+  return '';
+}
+
+function selfRateHTML() {
+  const ai = recall.ai;
+  const tip = ai && !ai.uncertain
+    ? '最终结果会同时参考 AI 评估与你的自评，取更保守的一档。'
+    : '以你的判断为准。';
+  return `<div class="recall-selfrate">
+      <div class="recall-rate-title">这次回忆有多难？选最接近的一项</div>
+      <div class="review-grades recall-grades">${OUTCOMES.map(o =>
+        `<button class="review-grade recall-rate" data-act="recall-rate" data-r="${o}"><span>${esc(OUTCOME_LABELS[o])}</span><small>${esc(OUTCOME_NOTES[o])}</small></button>`).join('')}</div>
+      <div class="hint">${esc(tip)}</div>
+    </div>`;
+}
+
+function feedbackHTML(card) {
+  /* 看过答案 / 点了「想不起来」：没有成功回忆可言 → 只给「按未记住安排」一个出口。 */
+  if (recall.peeked || recall.gaveUp) {
+    const note = recall.peeked
+      ? '你还没有尝试回忆就看了答案——这次不会记为成功回忆。下次先试着自己想一想。'
+      : '没关系，想不起来很正常。先看看答案，明天会再安排一次。';
+    return `<div class="recall-box">
+        <div class="recall-peek-note">${esc(note)}</div>
+        ${answerHTML(card)}${excerptHTML(card)}
+        <div class="review-actions">
+          <button class="btn primary" data-act="recall-peek-continue">按未记住安排（1 天后再来）</button>
+        </div>
+      </div>`;
+  }
+  return `<div class="recall-box">
+      ${recall.answer
+        ? `<div class="recall-your-answer"><span class="recall-k">你的回忆</span><div class="recall-a-text">${esc(recall.answer)}</div></div>`
+        : ''}
+      ${aiAssessmentHTML()}
+      ${answerHTML(card)}${excerptHTML(card)}
+      ${selfRateHTML()}
+    </div>`;
+}
+
+function doneHTML(card) {
+  const d = recall.decision || {};
+  const elab = recall.elaboration;
+  const rating = recall.peeked ? '看过答案（未记成功）' : (OUTCOME_LABELS[recall.outcome] || '');
+  return `<div class="recall-box recall-done-box">
+      <div class="recall-done-title">已记录这次回忆</div>
+      <div class="recall-next-due">下次复习：<b>${esc(dueLabel(d.dueAfter))}</b> · ${esc(fmtDueDate(d.dueAfter))}</div>
+      <div class="recall-decision-line">本次评价：<b>${esc(rating)}</b> · ${esc(explainDecision(d))}</div>
+      ${recall.needsConfirm ? '<div class="hint">AI 不确定，已按你的自评记录。</div>' : ''}
+      ${recall.aiCapped ? '<div class="hint">AI 评估比你自己的判断更保守，本次按更保守的一档安排。</div>' : ''}
+      ${elab ? `<div class="recall-elab">
+          <div class="recall-elab-head">再想一步（可选）· ${esc(elab.label)}</div>
+          <div class="recall-elab-q">${esc(elab.question)}</div>
+          <textarea id="recallElab" class="inp recall-elab-input" rows="2" placeholder="可写可不写；写下你的联想会随本次复习记录保存在本机">${esc(recall.elaborationAnswer)}</textarea>
+          <div class="recall-elab-actions">
+            <button class="btn sm" data-act="elab-switch">换一个角度</button>
+            <span class="hint">只问一个，不想答可以直接「下一张」。</span>
+          </div>
+        </div>` : ''}
+      <div class="review-actions"><button class="btn primary" data-act="recall-next">下一张</button></div>
+    </div>`;
+}
+
+function fmtDueDate(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n)) return '';
+  const d = new Date(n);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+/* ---------- 主动回忆：交互动作 ---------- */
+
+function recallCard() {
+  return queue[pos] || null;
+}
+
+async function submitRecall() {
+  if (saving || !recall || recall.phase !== 'recall') return;
+  const card = recallCard();
+  if (!card) return;
+  const text = String(recall.answer || '').trim();
+  if (!text) { toast('先写下你的回忆，或者点「我暂时想不起来」', 'warn'); return; }
+  recall.answer = text;
+  await runAssess(card);
+}
+
+async function runAssess(card) {
+  recall.phase = 'assessing';
+  recall.ai = null;
+  recall.aiError = '';
+  const my = ++attemptId;
+  paintCard();
+  try {
+    const ai = await assessRecallAnswer({ card, answer: recall.answer, hintsUsed: recall.hintsUsed });
+    if (my !== attemptId || !recall) return;
+    recall.ai = ai;
+  } catch (e) {
+    if (my !== attemptId || !recall) return;
+    recall.ai = null;
+    recall.aiError = (e && e.message) ? String(e.message) : String(e);
+  }
+  if (my !== attemptId || !recall) return;
+  recall.phase = 'feedback';
+  paintCard();
+}
+
+function retryAssess() {
+  if (saving || !recall || recall.phase !== 'feedback' || recall.peeked || recall.gaveUp) return;
+  const card = recallCard();
+  if (!card) return;
+  void runAssess(card);
+}
+
+function showHint() {
+  if (!recall || recall.phase !== 'recall') return;
+  const hints = buildRecallHints(recallCard() || {});
+  recall.hintsUsed = shownHintCount(recall.hintsUsed, hints.length) + 1;
+  paintCard();
+}
+
+function cantRecall() {
+  if (saving || !recall || recall.phase !== 'recall') return;
+  recall.gaveUp = true;
+  recall.phase = 'feedback';
+  paintCard();
+}
+
+function peekAnswer() {
+  if (saving || !recall || recall.phase !== 'recall') return;
+  recall.peeked = true;
+  recall.phase = 'feedback';
+  paintCard();
+}
+
+async function snoozeCurrent() {
+  if (saving || !recall || recall.phase !== 'recall') return;
+  const card = recallCard();
   if (!card) return;
   saving = true;
-  setGradesDisabled(true);
-  const now = Date.now();
-  const latencyMs = Math.max(0, now - shownAt);
   try {
-    const next = schedule(card, grade, now);
+    const next = snoozeCard(card, Date.now());
     await storage.putCard(next);
-    await storage.putReviewLog({ id: uid(), cardId: card.id, ts: now, grade, mode: 'self', latencyMs });
-    doneCount++;
-    if (grade >= 3) goodCount++;
-    window.dispatchEvent(new CustomEvent('wb:cards-changed'));
-    announceDue();
+    queue[pos] = next;
+    snoozedCount++;
     pos++;
     saving = false;
+    attemptId++;
+    toast('已延期到明天，先看下一张', 'ok');
     renderQueue();
   } catch (e) {
-    /* 落库失败就别前进：让用户还能对同一张卡再评一次，而不是静默丢一张 */
     saving = false;
-    setGradesDisabled(false);
-    toast('评分没有存下来：' + (e && e.message ? e.message : e), 'warn');
+    toast('延期失败：' + (e && e.message ? e.message : e), 'warn');
   }
+}
+
+/* 看过答案 / 点「想不起来」→ 固定按未提取成功（again）安排：1 天后再来。 */
+async function finishUnsuccessful() {
+  if (saving || !recall || recall.phase !== 'feedback' || !(recall.peeked || recall.gaveUp)) return;
+  const card = recallCard();
+  if (!card) return;
+  saving = true;
+  const now = Date.now();
+  const { ladder } = memoryConfig();
+  const outcome = 'again';
+  const decision = scheduleDecision(card, { outcome, now, ladder });
+  const next = scheduleRecall(card, { outcome, now, ladder });
+  const log = buildReviewLog({
+    id: uid(), card, decision, outcome, selfRating: null, aiAssessment: null,
+    userAnswer: recall.answer, hintsUsed: recall.hintsUsed,
+    peeked: recall.peeked, latencyMs: now - shownAt, now
+  });
+  try {
+    await storage.putCard(next);
+    await storage.putReviewLog(log);
+  } catch (e) {
+    saving = false;
+    toast('记录没有存下来：' + (e && e.message ? e.message : e), 'warn');
+    return;
+  }
+  queue[pos] = next;
+  recall.outcome = outcome;
+  recall.decision = decision;
+  recall.log = log;
+  recall.elaboration = null;
+  recall.phase = 'done';
+  recall.needsConfirm = false;
+  recall.aiCapped = false;
+  doneCount++;
+  saving = false;
+  window.dispatchEvent(new CustomEvent('wb:cards-changed'));
+  announceDue();
+  paintCard();
+}
+
+async function rateRecall(rating) {
+  if (saving || !recall || recall.phase !== 'feedback') return;
+  if (recall.peeked || recall.gaveUp) return;
+  if (!OUTCOMES.includes(rating)) return;
+  const card = recallCard();
+  if (!card) return;
+  saving = true;
+  const now = Date.now();
+  const { ladder } = memoryConfig();
+  const comb = combineRecallOutcome(rating, recall.ai);
+  const outcome = comb.outcome;
+  const decision = scheduleDecision(card, { outcome, now, ladder });
+  const next = scheduleRecall(card, { outcome, now, ladder });
+  const log = buildReviewLog({
+    id: uid(), card, decision, outcome, selfRating: rating,
+    aiAssessment: recall.ai || null, userAnswer: recall.answer,
+    hintsUsed: recall.hintsUsed, peeked: false,
+    latencyMs: now - shownAt, now
+  });
+  try {
+    await storage.putCard(next);
+    await storage.putReviewLog(log);
+  } catch (e) {
+    saving = false;
+    toast('记录没有存下来：' + (e && e.message ? e.message : e), 'warn');
+    return;
+  }
+  queue[pos] = next;
+  recall.selfRating = rating;
+  recall.outcome = outcome;
+  recall.needsConfirm = comb.needsUserConfirm;
+  recall.aiCapped = comb.aiCapped;
+  recall.decision = decision;
+  recall.log = log;
+  recall.elaboration = pickElaboration(next, { outcome, seed: Math.max(0, (Number(next.reviewCount) || 1) - 1) });
+  recall.elaborationAnswer = '';
+  recall.phase = 'done';
+  doneCount++;
+  if (outcome === 'good' || outcome === 'strong' || outcome === 'transfer') goodCount++;
+  saving = false;
+  window.dispatchEvent(new CustomEvent('wb:cards-changed'));
+  announceDue();
+  paintCard();
+}
+
+async function nextCard() {
+  if (saving || !recall || recall.phase !== 'done') return;
+  const text = String(recall.elaborationAnswer || '').trim();
+  if (recall.elaboration && recall.log && text) {
+    saving = true;
+    recall.log.elaboration = { ...recall.elaboration, answer: text.slice(0, 1000) };
+    try { await storage.putReviewLog(recall.log); }
+    catch (e) { saving = false; toast('联想没有存下来：' + (e && e.message ? e.message : e), 'warn'); return; }
+    saving = false;
+  }
+  attemptId++;
+  pos++;
+  renderQueue();
+}
+
+function switchElaboration() {
+  if (!recall || !recall.elaboration) return;
+  const card = recallCard();
+  if (!card) return;
+  const kind = nextElaborationKind(card, recall.elaboration.kind);
+  recall.elaboration = { kind, label: ELABORATION_LABELS[kind], question: elaborationQuestion(card, kind) };
+  recall.elaborationAnswer = '';
+  paintCard();
+}
+
+function onRecallInput(e) {
+  if (!recall) return;
+  if (e.target.id === 'recallAnswer') recall.answer = e.target.value;
+  else if (e.target.id === 'recallElab') recall.elaborationAnswer = e.target.value;
+}
+
+function onRecallKeydown(e) {
+  if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+  if (e.target.id === 'recallAnswer') { e.preventDefault(); void submitRecall(); }
+  else if (e.target.id === 'recallElab') { e.preventDefault(); void nextCard(); }
 }
 
 function renderQueue() {
@@ -963,26 +1375,26 @@ function renderQueue() {
 
 function showCard() {
   shownAt = Date.now();
-  revealed = false;
   excerptOpen = false;
+  recall = freshRecall();
+  attemptId++;
   paintCard();
 }
 
 function paintCard() {
   const card = queue[pos];
   if (!card || !host) return;
+  const overdue = overdueDaysOf(card, Date.now());
   host.innerHTML = `<div class="review-wrap">${topBar()}<div class="review-card">
       <div class="review-meta">
         <span>${esc(card.chapterTitle || '未命名章节')}</span>
         <i class="review-dot"></i>
         <span>${esc(dueLabel(card.due))}</span>
+        ${overdue > 0 ? `<span class="review-overdue">已逾期 ${overdue} 天</span>` : ''}
+        ${Number(card.importance) === 1 ? '<span class="card-important">★ 重点</span>' : ''}
       </div>
       <div class="review-q">${esc(card.question || '这张卡片没有写问题')}</div>
-      ${excerptHTML(card)}
-      ${revealed ? answerHTML(card) : ''}
-      <div class="review-actions">
-        ${revealed ? gradeHTML() : '<button class="btn primary wide" data-act="reveal">显示答案</button>'}
-      </div>
+      ${recallHTML(card)}
     </div></div>`;
 }
 
@@ -993,17 +1405,20 @@ function scopeName() {
 
 function topBar() {
   const remaining = Math.max(0, total - doneCount);
+  const inRound = Math.min(pos + 1, queue.length);
   /* 超限只提示、照常复习：按钮和队列都不做任何裁剪 */
   const soft = total > SOFT_CAP
     ? `<div class="review-soft">今日到期 ${total} 张，已超过建议的 ${SOFT_CAP} 张，可以明天继续——想接着复习也没问题，不会拦你。</div>`
     : '';
+  const rest = Math.max(0, remaining - (queue.length - pos));
   return `<div class="review-bar">
       <button class="btn sm" data-act="back-folders">‹ 文件夹</button>
       <div class="review-bar-info">
         <div class="review-count">今日待复习 <b>${remaining}</b> 张</div>
-        <div class="review-pos">${esc(scopeName())} · 第 ${Math.min(pos + 1, queue.length)} / ${queue.length} 张</div>
+        <div class="review-pos">${esc(scopeName())} · 今日重点 ${inRound} / ${queue.length} 张 · 共 ${total} 张到期</div>
       </div>
-    </div>${soft}`;
+    </div>
+    <div class="review-focus-note">每日重点 ${dailyGoal} 张（可在「设置 → 复习与记忆」调整）· 还有 ${rest} 张到期留在后续队列</div>${soft}`;
 }
 
 function excerptHTML(card) {
@@ -1024,22 +1439,25 @@ function keyPointsOf(card) {
 /* 答案 + 要点的公共片段：复习队列与只读卡片列表共用，避免两处各写一份 */
 function answerBodyHTML(card) {
   const points = keyPointsOf(card);
+  const cm = cardMetaOf(card);
+  /* 阶段 3：关联概念 / 现实例子 / 反事实或应用问题（可选；旧卡没有就不显示） */
+  const extras = [
+    cm.concepts.length
+      ? `<div class="review-extra review-extra-concepts"><span class="review-extra-k">关联概念</span>${cm.concepts.map(x => `<span class="pill">${esc(x)}</span>`).join(' ')}</div>`
+      : '',
+    cm.example
+      ? `<div class="review-extra review-extra-example"><span class="review-extra-k">例子</span>${esc(cm.example)}</div>`
+      : '',
+    cm.counterfactual
+      ? `<div class="review-extra review-extra-cf"><span class="review-extra-k">反事实 / 应用</span>${esc(cm.counterfactual)}</div>`
+      : ''
+  ].filter(Boolean).join('');
   return `<div class="review-a">${esc(card.answer || '这张卡片没有写参考答案')}</div>
-      ${points.length ? `<ol class="review-points">${points.map(p => `<li>${esc(p)}</li>`).join('')}</ol>` : ''}`;
+      ${points.length ? `<ol class="review-points">${points.map(p => `<li>${esc(p)}</li>`).join('')}</ol>` : ''}${extras}`;
 }
 
 function answerHTML(card) {
   return `<div class="review-answer">${answerBodyHTML(card)}</div>`;
-}
-
-function gradeHTML() {
-  return `<div class="review-grades">${GRADES.map(g =>
-    `<button class="review-grade" data-act="grade" data-g="${g.g}"><span>${g.name}</span><small>${g.note}</small></button>`).join('')}</div>`;
-}
-
-function setGradesDisabled(disabled) {
-  if (!host) return;
-  host.querySelectorAll('[data-act="grade"]').forEach(b => { b.disabled = disabled; });
 }
 
 function renderLoading(text) {
@@ -1050,12 +1468,15 @@ function renderLoading(text) {
 function renderQueueEmpty() {
   if (!host) return;
   const inBook = !!activeBookId;
+  const title = snoozedCount > 0
+    ? '今天先到这里'
+    : (inBook ? `《${esc(bookTitle(activeBook))}》今天没有到期的卡片` : '今天没有到期的卡片');
   host.innerHTML = `<div class="review-wrap"><div class="review-card review-done">
       <div class="empty-ill">复</div>
-      <div class="review-big">${inBook ? `《${esc(bookTitle(activeBook))}》今天没有到期的卡片` : '今天没有到期的卡片'}</div>
-      <div class="hint mt6">${inBook
-        ? '换一本有到期卡片的书，或者回书库接着读。'
-        : '读完章节后可以生成卡片，明天再来复习。'}</div>
+      <div class="review-big">${title}</div>
+      <div class="hint mt6">${snoozedCount > 0
+        ? '剩下的已经延期到明天。'
+        : (inBook ? '换一本有到期卡片的书，或者回书库接着读。' : '读完章节后可以生成卡片，明天再来复习。')}</div>
       <div class="review-foot">
         <button class="btn sm" data-act="back-folders">‹ 回文件夹</button>
         <button class="btn sm" data-act="shelf">去书库读书</button>
@@ -1083,14 +1504,14 @@ async function renderDone() {
   if (token !== seq || !host || !host.isConnected) return;
   const rate = doneCount ? Math.round((goodCount / doneCount) * 100) : 0;
   host.innerHTML = `<div class="review-wrap"><div class="review-card review-done">
-      <div class="review-big">这一轮复习完成了</div>
-      <div class="hint mt6">${esc(scopeName())} · 间隔重复靠的是每天来一次，今天评过的卡片明天起会按新间隔出现。</div>
+      <div class="review-big">${stillDue > 0 ? '今日重点复习完成' : '这一轮复习完成了'}</div>
+      <div class="hint mt6">${esc(scopeName())} · 间隔重复靠的是每天来一次，今天评过的卡片会按新的间隔出现。</div>
       <div class="review-stats">
         <div class="review-stat"><div class="review-n">${doneCount}</div><div class="review-l">本次完成</div></div>
         <div class="review-stat"><div class="review-n">${rate}%</div><div class="review-l">正确率（良好及以上）</div></div>
         <div class="review-stat"><div class="review-n">${tomorrowDue}</div><div class="review-l">明日预计复习</div></div>
       </div>
-      ${stillDue > 0 ? `<div class="review-soft review-gap">${activeBookId ? '这本书' : '今天'}还有 ${stillDue} 张到期没复习，接着来或留到明天都行。</div>
+      ${stillDue > 0 ? `<div class="review-soft review-gap">今日重点 ${dailyGoal} 张已完成。${activeBookId ? '这本书' : '今天'}还有 ${stillDue} 张到期，留在后续队列里——接着来或留到明天都行，没有隐藏。</div>
         <div class="review-foot"><button class="btn primary sm" data-act="more">继续复习</button></div>` : ''}
       <div class="review-foot">
         <button class="btn sm" data-act="back-folders">‹ 回文件夹</button>
@@ -1124,9 +1545,17 @@ function onClick(e) {
   const el = e.target.closest('[data-act]');
   if (!el || !host || !host.contains(el)) return;
   const act = el.dataset.act;
-  if (act === 'reveal') { revealed = true; paintCard(); }
+  if (act === 'reveal') { peekAnswer(); }
+  else if (act === 'recall-hint') { showHint(); }
+  else if (act === 'recall-submit') { void submitRecall(); }
+  else if (act === 'recall-cant') { cantRecall(); }
+  else if (act === 'recall-rate') { void rateRecall(el.dataset.r); }
+  else if (act === 'recall-peek-continue') { void finishUnsuccessful(); }
+  else if (act === 'recall-next') { void nextCard(); }
+  else if (act === 'recall-snooze') { void snoozeCurrent(); }
+  else if (act === 'recall-ai-retry') { retryAssess(); }
+  else if (act === 'elab-switch') { switchElaboration(); }
   else if (act === 'toggle-excerpt') { excerptOpen = !excerptOpen; paintCard(); }
-  else if (act === 'grade') { void applyGrade(Number(el.dataset.g)); }
   else if (act === 'more') { void loadQueue(); }
   else if (act === 'reload') { void reloadCurrent(); }
   else if (act === 'shelf') bus.emit('goto-shelf');
@@ -1156,13 +1585,21 @@ function reloadCurrent() {
   return openFolders();
 }
 
-window.addEventListener('wb:data-restored', () => {
-  resetQueueState();
-  cardList = [];
-  expanded = new Set();
-  /* 恢复备份会整体换掉卡片集合：选择集里的 id 可能已经不存在，
-     不清空的话「已选 N 张」会指向一批再也勾不上的幽灵卡片 */
-  resetListState();
+/* 阶段 4.4：复习页的内存缓存/瞬时状态失效登记到 CacheRegistry（与其他缓存同一入口）。
+   恢复备份会整体换掉卡片集合：队列里存的是旧对象、选择集里的 id 可能已经不存在
+   （不清空的话「已选 N 张」会指向一批再也勾不上的幽灵卡片），所以统一重置。 */
+registerCache('library.review.state', {
+  events: [CACHE_EVENTS.DATA_RESTORED],
+  invalidate: () => {
+    resetQueueState();
+    cardList = [];
+    expanded = new Set();
+    resetListState();
+  }
+});
+/* 视图刷新不是缓存失效：数据恢复后若正在复习页，重新拉数据重绘。
+   （CacheRegistry 的 window 监听先于本监听注册，上面 reset 已先执行。） */
+window.addEventListener(CACHE_EVENTS.DATA_RESTORED, () => {
   if (!host || !host.isConnected || state.screen !== 'review') return;
   seq++;
   void reloadCurrent();

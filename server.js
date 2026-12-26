@@ -9,6 +9,9 @@ const path = require('path');
 const crypto = require('crypto');
 const dataStore = require('./dataStore.js');
 const dataApi = require('./dataApi.js');
+const { acquireDataDirLock, lockPathFor } = require('./dataDirLock.js');
+const { recoverInterruptedRestore } = require('./restoreEngine.js');
+const { fetchWithGuard } = require('./webFetchGuard.js');
 
 const ROOT = __dirname;
 /* 以下四项由 startServer() 赋值，不再在模块顶层直接定死：
@@ -26,6 +29,17 @@ let server = null;
    不做这个栅栏，紧接着发来的 /api/data/* 请求可能在 manifest.json 还没落盘时到达，
    GET manifest 会返回 404/缺字段——测试里真的踩到过（偶发）。 */
 let dataReady = null;
+/* 数据目录单写者锁（阶段 1）：同一 dataDir 只允许一个 server 实例。
+   进程内队列 dataWriteQueue 只防同进程并发；跨进程（两个 node server.js、或浏览器服务 + 桌面壳
+   开发模式）同时写同一 dataDir 由这把锁拦住——第二个实例启动即失败，不会静默并行写。 */
+let dataDirLock = null;
+let exitHookInstalled = false;
+function releaseDataDirLock() {
+  if (dataDirLock) {
+    try { dataDirLock.release(); } catch { /* 释放失败不抛 */ }
+    dataDirLock = null;
+  }
+}
 const MAX_BODY = 8 * 1024 * 1024;
 
 const MIME = {
@@ -251,77 +265,11 @@ async function doWebSearch(query, count, tavilyKey) {
 }
 
 /* 网页正文抓取：给 AI 的 web_fetch 工具用。
-   安全约束：只允许 http/https，拒绝本机/内网地址（含重定向后的目标），限 2MB、12000 字。 */
-function isPrivateHost(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  if (!h) return true;
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (h === '0.0.0.0' || h === '::1' || h === '::' ) return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-  if (/^(fc|fd|fe80)/.test(h)) return true;
-  return false;
-}
-
-function htmlToText(html) {
-  let s = String(html)
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ');
-  s = s.replace(/<\/(p|div|li|h[1-6]|tr|td|th|blockquote|section|article|pre)>/gi, '\n')
-       .replace(/<br\s*\/?>/gi, '\n')
-       .replace(/<[^>]+>/g, ' ');
-  s = s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-       .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
-       .replace(/&#(\d+);/g, (m, n) => String.fromCharCode(+n));
-  return s.replace(/[ \t\f\v\u00a0]+/g, ' ').replace(/[ \t]*\n[ \t]*/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
+   阶段 3：完整实现移到 webFetchGuard.js —— DNS 解析 → 校验**所有** IPv4/IPv6 是否公网 →
+   用 Node http/https + 固定 lookup 连到已验证 IP（Host/SNI/证书校验仍按原主机名）→
+   每次重定向重新校验 → 20 秒总超时 / 2MB 流式上限 / 12000 字截断。 */
 async function doWebFetch(rawUrl, limit = 12000) {
-  let target;
-  try { target = new URL(String(rawUrl || '').trim()); }
-  catch { return { ok: false, error: 'URL 格式不正确' }; }
-  if (!/^https?:$/.test(target.protocol)) return { ok: false, error: '只支持 http/https 链接' };
-  if (isPrivateHost(target.hostname)) return { ok: false, error: '出于安全考虑，不抓取本机或内网地址' };
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
-  try {
-    const ua = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
-    let r;
-    /* 手动跟重定向，逐跳复查目标，避免 302 到内网 */
-    for (let hop = 0; hop < 3; hop++) {
-      r = await fetch(target, { headers: ua, signal: ctrl.signal, redirect: 'manual' });
-      if (r.status >= 300 && r.status < 400) {
-        const loc = r.headers.get('location');
-        if (!loc) break;
-        const next = new URL(loc, target);
-        if (!/^https?:$/.test(next.protocol) || isPrivateHost(next.hostname))
-          return { ok: false, error: '网页重定向到不安全的地址，已停止' };
-        target = next;
-        continue;
-      }
-      break;
-    }
-    if (!r.ok) return { ok: false, error: '网页返回 ' + r.status };
-    const ct = r.headers.get('content-type') || '';
-    if (ct && !/text\/html|text\/plain|application\/xhtml|application\/xml|text\/xml/i.test(ct))
-      return { ok: false, error: '不是网页正文（' + ct.split(';')[0] + '）' };
-    const buf = await r.arrayBuffer();
-    if (buf.byteLength > 2 * 1024 * 1024) return { ok: false, error: '网页太大（超过 2MB）' };
-    let charset = (ct.match(/charset=([\w-]+)/i) || [])[1] || '';
-    if (!charset) {
-      const head = new TextDecoder('utf-8').decode(buf.slice(0, 2048));
-      charset = (head.match(/charset=["']?([\w-]+)/i) || [])[1] || 'utf-8';
-    }
-    let html;
-    try { html = new TextDecoder(charset).decode(buf); }
-    catch { html = new TextDecoder('utf-8').decode(buf); }
-    const title = htmlToText((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
-    const text = htmlToText(html);
-    return { ok: true, url: r.url || target.href, title, chars: text.length, truncated: text.length > limit, text: text.slice(0, limit) };
-  } catch (e) {
-    return { ok: false, error: '抓取失败：' + (e.name === 'AbortError' ? '超时（20 秒）' : e.message) };
-  } finally { clearTimeout(timer); }
+  return fetchWithGuard(rawUrl, { limit });
 }
 
 async function handleWebFetch(req, res, body) {
@@ -436,10 +384,32 @@ function createRequestHandler() {
       try {
         /* 等数据目录就绪再进数据接口，见 dataReady 的说明 */
         await dataReady;
-        const handled = await dataApi.handle(req, res, u, {
-          dataDir: DATA_DIR, send, readBody, query: url.searchParams
-        });
-        if (handled) return;
+        /* 恢复期间读写闸门（阶段 2）：/api/data/restore 自己不进闸门（它独占执行）；
+           其它数据请求在闸门关闭时直接 503，不排队——排队到恢复后执行的旧请求可能覆盖恢复结果。
+           计数覆盖整个响应周期：流式响应（二进制下载）要等 finish/close 才释放。 */
+        const isRestore = u === '/api/data/restore';
+        let gateRelease = null;
+        if (!isRestore) {
+          gateRelease = dataApi.gate.tryEnter();
+          if (!gateRelease) {
+            return send(res, 503, { error: '数据恢复进行中，读写已暂时锁定，请稍后重试', code: 'RESTORE_IN_PROGRESS' });
+          }
+        }
+        try {
+          const handled = await dataApi.handle(req, res, u, {
+            dataDir: DATA_DIR, send, readBody, query: url.searchParams
+          });
+          if (handled) return;
+        } finally {
+          if (gateRelease) {
+            if (res.writableEnded) gateRelease();
+            else {
+              const done = () => gateRelease();
+              res.once('finish', done);
+              res.once('close', done);
+            }
+          }
+        }
       } catch (e) {
         /* 流式响应可能已经写出头部：这时只能断开，不能再写 JSON 错误体 */
         if (res.headersSent) { try { res.end(); } catch {} return; }
@@ -484,13 +454,44 @@ function startServer({ port, dataDir } = {}) {
   /* dataDir 优先级：显式参数 > 环境变量 > 项目内 data/（开发期默认）。
      桌面打包后代码目录在 asar 内只读，必须由壳传入 userData 下的可写目录。 */
   DATA_DIR = path.resolve(dataDir || process.env.MW_DATA_DIR || path.join(ROOT, 'data'));
+  /* 先拿单写者锁，再建 server / 监听端口：拿不到锁说明另一个实例正在写这个数据目录，
+     直接抛错（Electron 会弹「桌面版启动失败」并退出；CLI 会打印中文错误并退出）。 */
+  releaseDataDirLock();
+  dataDirLock = acquireDataDirLock(DATA_DIR);
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once('exit', releaseDataDirLock);
+  }
   /* 数据目录与 manifest 在启动时建好，不等第一个数据请求。
      失败只记日志、不阻止服务启动：静态页与 AI 转发仍可用，只有数据功能不可用；
      反过来「数据目录建不出来就整个打不开」会让排查变得困难。 */
-  dataReady = dataStore.ensureDataDir(DATA_DIR)
+  /* 崩溃恢复（阶段 2）：上次恢复若在切换中途中断，先在这里回滚/清理，再初始化数据目录。
+     必须在 ensureDataDir 之前：若 dataDir 正缺失（rename 后崩溃），不能让 ensureDataDir 先建空目录。 */
+  dataReady = recoverInterruptedRestore(DATA_DIR)
+    .then(rec => {
+      if (rec && rec.recovered) console.log(`检测到未完成的恢复操作，已处理：${rec.action}`);
+      /* 启动恢复若用旧目录替换了 dataDir（回滚），旧目录里没有当前进程的锁文件（它在崩溃现场的新目录里，
+         刚被删掉）。锁是单写者保证，丢了必须立刻补上；正常情况锁已存在，不重复获取。 */
+      if (!fs.existsSync(lockPathFor(DATA_DIR))) dataDirLock = acquireDataDirLock(DATA_DIR);
+      /* 崩溃恢复可能换过目录（回滚/清理 staging）：若本进程之前为同一 dataDir 建过集合读缓存，全部作废 */
+      dataApi.invalidateAllCollectionCaches();
+      return dataStore.ensureDataDir(DATA_DIR);
+    })
     .then(m => { console.log(`数据目录：${DATA_DIR}（dataVersion ${m.dataVersion}）`); return m; })
     .catch(e => { console.error(`数据目录初始化失败：${DATA_DIR}\n  ${e.message}`); return null; });
   server = http.createServer(createRequestHandler());
+  /* 数据目录初始化完成的 Promise（ensureDataDir 是异步的；测试 / 壳可 await 它）。
+     HTTP 数据接口内部已有 dataReady 栅栏，不依赖调用方 await。 */
+  server.dataReady = dataReady;
+  /* 关闭后释放单写者锁并把实例引用清空：同一进程随后可再次 startServer（测试 / 重启用），
+     再次启动会重新获取锁；close 事件只对应这一次创建的实例。 */
+  const thisServer = server;
+  server.on('close', () => {
+    if (server === thisServer) server = null;
+    /* 释放该 dataDir 的集合仓库（缓存随实例销毁）；下次启动会重新创建，首次读从盘加载 */
+    try { dataApi.releaseRepository(DATA_DIR); } catch { /* 释放失败不阻断关闭 */ }
+    releaseDataDirLock();
+  });
   server.listen(PORT, '127.0.0.1', () => {
     /* 打真实绑定端口而不是入参：传 0 时两者不同，日志必须能告诉用户该开哪个地址 */
     const actual = boundPort();

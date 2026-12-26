@@ -156,20 +156,24 @@ try {
     await wait(700);
   }
 
-  /* 自评流程：点开答案 → 四档按钮存在 */
+  /* 阶段 4 起队列是「主动回忆」流程：这里验「未尝试就看答案 → 不算成功回忆 → 仍写 reviewLog」。
+     （阶段 4 的完整主动回忆 / 提示 / AI 评估 / 自评 / 阶梯见 _probe93。） */
   const showBtn = Array.from(document.querySelectorAll('#libBody button')).find(b => /显示答案|查看答案/.test(b.textContent));
   if (showBtn) {
     showBtn.click();
     await wait(300);
-    const gradeBtns = Array.from(document.querySelectorAll('#libBody button')).filter(b => /重来|困难|良好|容易/.test(b.textContent));
-    check('四档自评按钮存在', gradeBtns.length === 4, gradeBtns.length);
-    if (gradeBtns.length === 4) {
+    check('看答案后提示「不算成功回忆」', /不会记为成功回忆/.test(document.querySelector('#libBody')?.textContent || ''));
+    const contBtn = document.querySelector('#libBody [data-act="recall-peek-continue"]');
+    check('有「按未记住安排」按钮', !!contBtn);
+    if (contBtn) {
       const logsBefore = (await storage.listReviewLogs()).length;
-      /* 点「良好」 */
-      gradeBtns[2].click();
+      contBtn.click();
       await wait(700);
       const logsAfter = (await storage.listReviewLogs()).length;
-      check('自评后写入 reviewLog', logsAfter === logsBefore + 1, logsBefore + '->' + logsAfter);
+      check('看答案后写入 reviewLog', logsAfter === logsBefore + 1, logsBefore + '->' + logsAfter);
+      const allLogs2 = await storage.listReviewLogs();
+      const peekLog = allLogs2.find(l => l.peeked === true);
+      check('看过答案记为未提取成功（outcome=again）', !!peekLog && peekLog.outcome === 'again');
     }
   } else {
     check('存在「显示答案」按钮', false, '未找到');

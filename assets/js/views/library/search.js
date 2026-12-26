@@ -6,6 +6,7 @@ import { makeBook } from '../../foliate/view.js';
 import { storage } from '../../lib/storage.js';
 import { createLruCache } from '../../lib/lruCache.js';
 import { mark, measure } from '../../lib/perf.js';
+import { registerCache, CACHE_EVENTS } from '../../lib/cacheRegistry.js';
 
 function tokens(text) {
   const s = String(text).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -49,10 +50,10 @@ function sliceText(text, size) {
 
 /* 返回每本书的章节切片；同时统计全书字数 */
 /* 大书搜索优化：chunks 与 token 集合都缓存，避免每次搜索都读 IDB、重建 Set。
-   缓存上限 20 本书，直接采用性能契约 C3 的示例口径（「全库索引只保留最近 20 本书的
-   chunks」）。整本书的 chunks 数组是本模块最重的一份内存，超过 20 本后淘汰最久没搜
-   的那本，下次搜到时重读一次 IDB 即可——比「用多久就常驻多少本」划算得多。 */
-const chunkCache = createLruCache(20);  // bookId -> chunks[]
+   2026-12-17 实测：全库 index 12 个文件共 13.4MB（单本最大 4.2MB），原来的上限 20
+   等于「全库永远全在内存」。缩到 3：最多只留最近搜的 3 本（最坏约 8.3MB 原始 JSON），
+   淘汰后下次搜到重读一次即可。 */
+const chunkCache = createLruCache(3);  // bookId -> chunks[]（20 → 3，2026-12-17）
 const tokenSets = new WeakMap();       // chunk -> Set(tokens)
 const lowerText = new WeakMap();       // chunk -> 小写正文
 const setOf = c => { let v = tokenSets.get(c); if (!v) { v = new Set(c.tokens || []); tokenSets.set(c, v); } return v; };
@@ -64,8 +65,16 @@ export async function getChunks(bookId) {
   return rows;
 }
 export function invalidateChunks(bookId) { chunkCache.delete(bookId); }
-window.addEventListener('wb:data-restored', () => chunkCache.clear());
-window.addEventListener('wb:chunks-changed', e => { const id = e.detail?.bookId; if (id) chunkCache.delete(id); });
+/* 阶段 4.4：失效订阅统一登记到 CacheRegistry（不再自己 addEventListener）。
+   语义与原来一致：数据恢复 → 清空全部；某本书索引变化 → 只删那本书。 */
+registerCache('library.search.chunks', {
+  events: [CACHE_EVENTS.DATA_RESTORED, CACHE_EVENTS.CHUNKS_CHANGED],
+  invalidate: ({ event, detail }) => {
+    if (event === CACHE_EVENTS.DATA_RESTORED) { chunkCache.clear(); return; }
+    const id = detail && detail.bookId;
+    if (id) chunkCache.delete(id);
+  }
+});
 
 export async function buildIndex(bookId, file, onProgress, parsedBook) {
   const b = parsedBook || await makeBook(file);

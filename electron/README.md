@@ -7,6 +7,8 @@
 ```
 electron/
 ├─ main.js      # 主进程：startServer({port,dataDir}) + BrowserWindow + Tray
+├─ preload.js   # contextBridge：window.wbDesktop（版本号/检查更新/isDesktop）
+├─ updater.js   # electron-updater：启动检查 / 提醒 / 忽略此版本 / 下载 / quitAndInstall
 ├─ icon.png     # 托盘/窗口图标
 └─ README.md
 ```
@@ -62,6 +64,8 @@ npm run desktop:dist
 - 窗口位置与大小记忆
 - 外链只交给系统浏览器，页面不获得 Node 权限（`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`）
 - 关闭窗口默认收进托盘；托盘菜单「退出」才真正停止本地服务
+- 左下角「检查更新」按钮 + 版本号小字（`window.wbDesktop`）；每次启动 2s 后自动检查一次（electron-updater 6.8.11，GitHub Releases feed）；发现新版弹「立即更新 / 稍后 / 忽略此版本」
+- `userData/update-state.json` 的 `ignoredVersions` 记录「忽略此版本」
 
 ## 说明
 

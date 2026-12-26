@@ -83,6 +83,8 @@
   font-size: 10.5px; line-height: 1.6; flex: 0 0 auto;
   color: var(--accent); font-weight: 600; white-space: nowrap; opacity: 1;
 }
+/* 阶段 8：手动拖动排序过的便签给一个独立的「手动排序」角标（与置顶分开） */
+.note-sort-tag { font-size: 10px; line-height: 1.6; flex: 0 0 auto; color: var(--text-3); white-space: nowrap; border: 1px solid var(--border); border-radius: 20px; padding: 0 5px; }
 /* 正文：支持轻量 Markdown（标题/加粗/列表/引用/行内代码）。
    为什么不再用 -webkit-line-clamp 折叠：line-clamp 只对纯文本行生效，
    一旦正文里有 <ul>/<h2> 这些块级元素就会失效或把元素切一半。

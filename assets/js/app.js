@@ -3,15 +3,18 @@
    模块清单不再写死在这里，改由 shell/registry.js 提供（见该文件注释）。
    本文件只负责：切路由、卸载旧模块、按 manifest 收敛顶栏、提供全局能力。
    备份已下沉到各模块自己的设置里（P0-3），这里不再有全局备份入口。 */
-import { $, esc, closeModal } from './lib/ui.js';
+import { $, esc, closeModal, modal, toast } from './lib/ui.js';
 import { applyTheme } from './lib/theme.js';
 import { shellSettings as settings } from './lib/settings.js';
-import { hydrateSettings, installSettingsSync } from './lib/settingsSync.js';
+import {
+  hydrateSettings, installSettingsSync, getSettingsConflicts, onSettingsConflict, resolveSettingsConflict
+} from './lib/settingsSync.js';
 import { isProbePage } from './lib/runtimeMode.js';
 import { fontProvider } from './lib/fontProvider.js';
 import { find, defaultModule, loadModule } from './shell/registry.js';
 import { renderNav, applyChrome } from './shell/chrome.js';
 import { initAppearance } from './shell/appearance.js';
+import { initUpdateUI } from './shell/update.js';
 import { mark, measure } from './lib/perf.js';
 
 /* 当前已挂载的模块实例；unmount 必须在切换时调用，否则模块的定时器与
@@ -22,6 +25,8 @@ let current = null;
 let navToken = 0;
 /* 顶栏与快捷键需要知道「当前模块是否声明了全局搜索」 */
 let currentManifest = null;
+/* 阶段 8：在非搜索模块里按 Ctrl+K → 跳到图书馆并打开全库搜索面板 */
+let pendingGlobalSearch = false;
 
 async function route() {
   const raw = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
@@ -48,6 +53,10 @@ async function route() {
     if (typeof mod.mount !== 'function') throw new Error('模块缺少 mount() 导出');
     current = { manifest: entry.manifest, mod };
     mod.mount(root);
+    if (pendingGlobalSearch) {
+      pendingGlobalSearch = false;
+      setTimeout(() => window.dispatchEvent(new CustomEvent('wb:global-search')), 60);
+    }
     mark('mw:module-mount-end');
     measure('mw:module-mount', 'mw:route-start', 'mw:module-mount-end');
   } catch (err) {
@@ -73,9 +82,83 @@ function initGlobalKeys() {
   });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      if (!currentManifest?.globalSearch) return;
       e.preventDefault();
-      window.dispatchEvent(new CustomEvent('wb:global-search'));
+      if (currentManifest?.globalSearch) {
+        window.dispatchEvent(new CustomEvent('wb:global-search'));
+        return;
+      }
+      /* 阶段 8：其它模块里 Ctrl+K 也能用——跳到图书馆再打开全库搜索（跨模块只跳转，不共享数据） */
+      pendingGlobalSearch = true;
+      if ((location.hash || '').startsWith('#/library')) {
+        void route();
+      } else {
+        location.hash = '#/library';
+      }
+    }
+  });
+}
+
+/* ---------- 设置同步冲突提示（阶段 4.5 · 多标签页脏写检测） ----------
+   另一个窗口/标签页改过设置，而本窗口的写透还基于旧版本 → 服务端返回 409、不覆盖。
+   这里弹窗让用户选：使用其它窗口的设置（放弃本机未写出的改动）/ 保留本机设置（覆盖服务端）。
+   选「稍后决定」不丢冲突记录（已持久化到 localStorage），下次启动还会提示。 */
+const SETTINGS_SCOPE_LABELS = {
+  shell: '全局外观（主题等）',
+  library: '图书馆设置（AI 模型 / 排版 / 联网）',
+  notes: '随手记设置（列数 / 视图）',
+  tasks: '任务管理设置（默认视图 / 隐藏已完成）'
+};
+function changedSettingKeys(local, server) {
+  const keys = new Set([...Object.keys(local || {}), ...Object.keys(server || {})]);
+  const out = [];
+  for (const k of keys) {
+    if (JSON.stringify(local ? local[k] : undefined) !== JSON.stringify(server ? server[k] : undefined)) out.push(k);
+  }
+  return out;
+}
+let conflictPromptOpen = false;
+function showSettingsConflicts() {
+  if (conflictPromptOpen) return;
+  const list = getSettingsConflicts();
+  if (!list.length) return;
+  const c = list[0];
+  conflictPromptOpen = true;
+  const scopeLabel = SETTINGS_SCOPE_LABELS[c.scope] || c.scope;
+  const diff = changedSettingKeys(c.local, c.server);
+  const keysText = diff.length ? diff.slice(0, 8).map(k => `<code>${esc(k)}</code>`).join('、') : '（无顶层差异）';
+  const body = modal('设置同步冲突', `
+    <div style="font-size:13px;line-height:1.9">
+      <p><b>${esc(scopeLabel)}</b> 在这台电脑的另一个窗口/标签页被修改过，而本窗口还拿着旧缓存。</p>
+      <p>为避免旧缓存覆盖新数据，<b>本次没有自动覆盖服务端</b>。请选择要保留哪一份：</p>
+      <p class="hint">两边不同的设置项：${keysText}</p>
+      <p class="hint">选「使用其它窗口的设置」会放弃本窗口这类设置尚未写出的改动；选「保留本机设置」会用本窗口的值覆盖服务端。</p>
+    </div>`,
+    `<button class="btn sm" data-act="conflict-server">使用其它窗口的设置</button>
+     <button class="btn sm primary" data-act="conflict-local">保留本机设置</button>
+     <button class="btn sm" data-act="close-modal">稍后决定</button>`);
+  const mask = body.closest('.modal-mask');
+  if (!mask) { conflictPromptOpen = false; return; }
+  mask.addEventListener('click', async e => {
+    const t = e.target.closest('[data-act]');
+    if (!t) return;
+    const act = t.dataset.act;
+    if (act === 'conflict-server' || act === 'conflict-local') {
+      const choice = act === 'conflict-local' ? 'local' : 'server';
+      closeModal();
+      let r;
+      try { r = await resolveSettingsConflict(c.scope, choice); }
+      catch (err) { r = { ok: false, error: err && err.message ? err.message : String(err) }; }
+      if (choice === 'server' && c.scope === 'shell') {
+        try { applyTheme(settings.get().theme || 'chenwu', false); } catch { /* 主题应用失败不阻断 */ }
+      }
+      if (r && r.conflict) toast('设置又被其它窗口改动了，请再选择一次', 'warn');
+      else if (r && r.ok) toast(choice === 'local' ? '已保留本机设置' : '已使用其它窗口的设置', 'ok');
+      else if (r && r.error) toast('处理设置冲突失败：' + r.error, 'warn');
+      conflictPromptOpen = false;
+      showSettingsConflicts();
+    } else if (act === 'close-modal') {
+      /* 稍后决定：保留冲突记录（已持久化），下次启动 / 下次冲突事件还会提示 */
+      conflictPromptOpen = false;
     }
   });
 }
@@ -95,14 +178,19 @@ async function boot() {
       console.warn('设置同步失败，继续使用本地设置：', e && e.message || e);
     }
     installSettingsSync();
+    /* 运行中发生写透冲突（409）→ 立刻提示用户选择 */
+    onSettingsConflict(() => { showSettingsConflicts(); });
   }
   initTheme();
   initAppearance();
+  await initUpdateUI();
   initGlobalKeys();
   renderNav();
   fontProvider.restore();
   window.addEventListener('hashchange', route);
   await route();
+  /* 启动时若还有上次遗留的未解决冲突（刷新 / 关闭前 keepalive 写透遇到 409）→ 提示 */
+  if (!isProbe) showSettingsConflicts();
   mark('mw:first-screen');
   measure('mw:first-screen', 'mw:boot-start', 'mw:first-screen');
 }

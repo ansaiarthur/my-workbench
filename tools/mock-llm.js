@@ -20,21 +20,63 @@ const CARD_DATA = {
       answer: '解决月初就把钱花光、后半月没钱用的问题：把当月日常开支均分成四份、每周只用一份，强迫支出节奏跟收入节奏对齐。',
       keyPoints: ['月初花光、后半月没钱', '分成 4 份', '每周用一份'],
       excerpt: '我们可以当工资发到手之后，立即把这个月用来支付日常开支的钱分成4份，每周分配一份。',
-      cfiHint: 'epubcfi(/6/8!/4/2/2)'
+      cfiHint: 'epubcfi(/6/8!/4/2/2)',
+      type: 'mechanism',
+      concepts: ['支出节奏', '收入节奏'],
+      example: '把一个月的时间预算也分成四份',
+      counterfactual: '如果一次性把整月的钱都留在手里，会怎样？'
     },
     {
       question: '为什么说「人性是不耐的」？作者用什么实验来说明？',
       answer: '因为人倾向立刻满足，难以为了更大的延迟回报而等待。作者用给小朋友分糖的实验说明：能忍住不吃糖的孩子最终多得一块，而多数孩子忍不住。',
       keyPoints: ['倾向即时满足', '延迟满足更划算', '分糖实验'],
       excerpt: '把糖放在桌子上，告诉一群小朋友，如果能不吃桌子上的糖，下午会再给一块。',
-      cfiHint: ''
+      cfiHint: '',
+      type: 'concept',
+      concepts: ['延迟满足', '即时满足'],
+      example: '熬夜刷手机 vs 早睡',
+      counterfactual: '如果分糖实验改成当场就能吃，会怎样？'
     },
     {
       question: '「好记性不如烂笔头」在理财上对应哪个习惯？',
       answer: '对应记账：把每一笔支出记下来，靠记录而不是记忆掌握钱的去向，才能发现可以省掉的部分。',
       keyPoints: ['记账', '不依赖记忆', '发现可省项'],
       excerpt: '好记性不如烂笔头，把花掉的每一笔钱记下来，月底才知道钱去哪了。',
-      cfiHint: ''
+      cfiHint: '',
+      type: 'application',
+      concepts: ['记账', '消费追踪'],
+      example: '用记账 App 记录一周开销',
+      counterfactual: '如果只靠记忆不记账，会漏掉什么？'
+    }
+  ]
+};
+/* 阶段 3 的探针专用：三种类型各一张、问题不含数字词（不会被 splitNumericCards 过滤）。
+   card-gen-mock 的 CARD_DATA 保持原样（probe 41 依赖它的 3 张原始返回）。 */
+const CARD_TYPES_DATA = {
+  cards: [
+    {
+      type: 'concept',
+      question: '为什么说「人性是不耐的」？作者用什么实验来说明？',
+      answer: '因为人倾向立刻满足，难以为了更大的延迟回报而等待。作者用给小朋友分糖的实验说明。',
+      keyPoints: ['倾向即时满足', '延迟满足更划算', '分糖实验'],
+      excerpt: '把糖放在桌子上，告诉一群小朋友，如果能不吃桌子上的糖，下午会再给一块。',
+      concepts: ['延迟满足', '即时满足'], example: '熬夜刷手机 vs 早睡', counterfactual: '如果分糖实验改成当场就能吃，会怎样？'
+    },
+    {
+      type: 'mechanism',
+      question: '为什么把每月开支按周分批管理能避免月初就把钱花光？',
+      answer: '因为按周分配强迫支出节奏跟收入节奏对齐，不会一开始就把整月的钱用完。',
+      keyPoints: ['分批管理', '支出节奏对齐收入节奏'],
+      excerpt: '每周分配一份，强迫自己的支出节奏跟收入节奏对齐。',
+      concepts: ['支出节奏', '收入节奏'], example: '把一个月的时间预算也分批安排', counterfactual: '如果一次性把整月的钱都留在手里，会怎样？'
+    },
+    {
+      type: 'application',
+      question: '「好记性不如烂笔头」在理财上对应哪个习惯？',
+      answer: '对应记账：把每一笔支出记下来，靠记录而不是记忆掌握钱的去向。',
+      keyPoints: ['记账', '不依赖记忆', '发现可省项'],
+      excerpt: '好记性不如烂笔头，把花掉的每一笔钱记下来，月底才知道钱去哪了。',
+      concepts: ['记账', '消费追踪'], example: '用记账 App 记录一周开销', counterfactual: '如果只靠记忆不记账，会漏掉什么？'
     }
   ]
 };
@@ -121,6 +163,67 @@ const COMPANION_BAD_TEXT = '这一章讲的是怎么管钱。我觉得作者的�
    companion-assess-mock 只是给探针「单独钉死评估分支」用的快捷方式。 */
 const isAssessRequest = msgs => (Array.isArray(msgs) ? msgs : [])
   .some(m => typeof m?.content === 'string' && m.content.includes('【用户的解释】'));
+/* 阶段 1：章节理解引导的 mock 返回（一个动态问题 / 没有值得问的点时只给 summary）。
+   用专用模型名 guide-mock / guide-summary-mock 钉死分支（不靠猜 Prompt 措辞）。 */
+const GUIDE_DATA = {
+  question: '这一章说「先尝试回忆，再看答案」，为什么这样比直接重读更有效？',
+  focus: '主动回忆的作用',
+  goal: '用自己的话说清：为什么先回忆再看答案更有效。',
+  excerpt: '',
+  keyPoints: ['先尝试回忆', '再对照答案', '回忆越费力记得越牢'],
+  summary: ''
+};
+const GUIDE_SUMMARY = { question: '', focus: '', goal: '', excerpt: '', keyPoints: [], summary: '这一章主要讲了主动回忆与间隔复习为什么能减少遗忘。' };
+/* 阶段 2：费曼式理解验证的诊断返回（第一轮 partial + followUp；重新解释后 basic + goalMet） */
+const isFeynmanRequest = msgs => (Array.isArray(msgs) ? msgs : [])
+  .some(m => typeof m?.content === 'string' && (m.content.includes('【读者解释】') || m.content.includes('【读者的重新解释】')));
+const isFeynmanRound2 = msgs => (Array.isArray(msgs) ? msgs : [])
+  .some(m => typeof m?.content === 'string' && m.content.includes('【读者的重新解释】'));
+const FEYNMAN_DIAGNOSIS = {
+  correct: ['先尝试回忆再看答案', '回忆越费力记得越牢'],
+  gap: '没有说清「为什么回忆能增强记忆」',
+  nextStep: '想想提取练习和重复阅读的区别是什么？',
+  followUp: '为什么「努力回想」比「再看一遍」更能记住？',
+  understanding: 'partial',
+  understandingReason: '方向正确，但机制还差一步',
+  goalMet: false
+};
+const FEYNMAN_DIAGNOSIS_2 = {
+  correct: ['先尝试回忆再看答案', '回忆越费力记得越牢', '能说出提取练习与重复阅读的区别'],
+  gap: '',
+  nextStep: '可以再想一个生活中的例子。',
+  followUp: '',
+  understanding: 'basic',
+  understandingReason: '能正确解释核心机制',
+  goalMet: true
+};
+/* 阶段 4：主动回忆的 AI 回答质量评估（Prompt 里有【用户的回忆】标记）。
+   专用模型名 recall-*-mock 钉死分支，供 _probe93 验「不同评估 → 不同调度」；
+   普通模型名只要带标记也返回默认 partial（和真实使用同一个模型名的场景一致）。 */
+const isRecallAssessRequest = msgs => (Array.isArray(msgs) ? msgs : [])
+  .some(m => typeof m?.content === 'string' && m.content.includes('【用户的回忆】'));
+const RECALL_ASSESS = {
+  'recall-partial-mock': {
+    quality: 'partial', covered: ['先尝试回忆再看答案'], missed: ['回忆越费力记得越牢'],
+    note: '方向对，但还差「为什么更牢」这一层。', uncertain: false, confidence: 'medium'
+  },
+  'recall-good-mock': {
+    quality: 'good', covered: ['先尝试回忆再看答案', '回忆越费力记得越牢'], missed: [],
+    note: '核心意思说对了。', uncertain: false, confidence: 'high'
+  },
+  'recall-strong-mock': {
+    quality: 'strong', covered: ['先尝试回忆再看答案', '回忆越费力记得越牢'], missed: [],
+    note: '准确流畅，能用自己的话解释。', uncertain: false, confidence: 'high'
+  },
+  'recall-transfer-mock': {
+    quality: 'transfer', covered: ['先尝试回忆再看答案', '回忆越费力记得越牢'], missed: [],
+    note: '还能举出新的例子，迁移得很好。', uncertain: false, confidence: 'high'
+  },
+  'recall-uncertain-mock': {
+    quality: 'partial', covered: ['先尝试回忆再看答案'], missed: [],
+    note: '信息不足，不太确定。', uncertain: true, confidence: 'low'
+  }
+};
 /* 回退路径用：模型不调工具时，正文里带一段 ```json 代码块 */
 const companionBlock = data => '好的，结果如下：\n\n```json\n' + JSON.stringify(data, null, 2) + '\n```\n';
 
@@ -162,7 +265,8 @@ const server = http.createServer((req, res) => {
         roles: (payload.messages || []).map(m => m.role).join(','),
         /* 陪读请求的类型判定也记进日志，探针能直接断言「这次打的是提问还是评估」，
            不必去正则翻 messages 全文 */
-        kind: isAssessRequest(payload.messages) ? 'companion-assess' : 'companion-ask',
+        kind: isRecallAssessRequest(payload.messages) ? 'recall-assess'
+          : (isAssessRequest(payload.messages) ? 'companion-assess' : 'companion-ask'),
         messages: payload.messages || []
       });
       /* Agent 测试：第一次带 tools 且还没有 tool 结果时，返回一次 web_search 调用 */
@@ -229,6 +333,9 @@ const server = http.createServer((req, res) => {
       if (payload.model === 'card-gen-mock' && payload.tools) {
         return sendToolCall('submit_json', CARD_DATA);
       }
+      if (payload.model === 'card-gen-types-mock' && payload.tools) {
+        return sendToolCall('submit_json', CARD_TYPES_DATA);
+      }
       /* 陪读回退路径：带 tools 直接 400，去掉 tools 后正文给 JSON 代码块（同 card-gen-fallback 的思路） */
       if (payload.model === 'companion-fallback' && payload.tools) {
         return json(400, { error: { message: 'This model does not support tools' } });
@@ -244,6 +351,22 @@ const server = http.createServer((req, res) => {
         const assess = payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages);
         return sendToolCall('submit_json', assess ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)));
       }
+      if ((payload.model === 'guide-mock' || payload.model === 'guide-summary-mock') && payload.tools) {
+        /* 同一个模型名既出题又评估：费曼诊断看【读者解释】/【读者的重新解释】；旧的陪读评估看【用户的解释】 */
+        if (isFeynmanRequest(payload.messages)) {
+          return sendToolCall('submit_json', isFeynmanRound2(payload.messages) ? FEYNMAN_DIAGNOSIS_2 : FEYNMAN_DIAGNOSIS);
+        }
+        return sendToolCall('submit_json', isAssessRequest(payload.messages) ? COMPANION_ASSESS
+          : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA));
+      }
+      /* 阶段 4：主动回忆评估（按模型名钉死 quality；普通模型带【用户的回忆】标记也走评估） */
+      if (RECALL_ASSESS[payload.model] && payload.tools) {
+        return sendToolCall('submit_json', RECALL_ASSESS[payload.model]);
+      }
+      /* recall-bad-mock：故意既不调工具也不给 JSON（验 AI 失败时回答不丢、仍可自评） */
+      if (isRecallAssessRequest(payload.messages) && payload.tools && payload.model !== 'recall-bad-mock') {
+        return sendToolCall('submit_json', RECALL_ASSESS['recall-partial-mock']);
+      }
       /* card-gen-bad / companion-bad 故意无视 tools：既不调工具，正文也不是 JSON。
          这样工具路径与回退路径都会走到「提取失败 → 重试 → 抛错」，正是要验的场景。 */
       const answer = payload.model === 'slow-model' ? SLOW_ANSWER
@@ -254,6 +377,13 @@ const server = http.createServer((req, res) => {
         : isCompanionModel
           ? companionBlock(payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages)
             ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)))
+        : payload.model === 'guide-mock' || payload.model === 'guide-summary-mock'
+          ? companionBlock(isFeynmanRequest(payload.messages)
+            ? (isFeynmanRound2(payload.messages) ? FEYNMAN_DIAGNOSIS_2 : FEYNMAN_DIAGNOSIS)
+            : (isAssessRequest(payload.messages) ? COMPANION_ASSESS
+              : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA)))
+        : isRecallAssessRequest(payload.messages) && payload.model !== 'recall-bad-mock'
+          ? companionBlock(RECALL_ASSESS[payload.model] || RECALL_ASSESS['recall-partial-mock'])
         : ANSWER;
       if (payload.stream === false) {
         return json(200, { id: 'mock', choices: [{ index: 0, message: { role: 'assistant', content: answer } }] });

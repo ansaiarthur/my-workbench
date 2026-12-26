@@ -129,12 +129,16 @@ try {
   }
   await rejects('inDataRoot: 拒绝 NUL 字符', () => inDataRoot(root, 'a\0b'), /NUL|空字符/);
   await rejects('inDataRoot: 拒绝 NTFS 备用数据流（段内冒号）', () => inDataRoot(root, 'library/books.json:hidden'), /冒号|备用数据流/);
-  for (const bad of ['.', './', '.\\']) {
+  for (const bad of ['.', './']) {
     await rejects(`inDataRoot: 拒绝指向根目录本身 ${JSON.stringify(bad)}`, () => inDataRoot(root, bad), /根目录/);
   }
   await rejects('inDataRoot: 拒绝非字符串根目录', () => inDataRoot(null, 'x.json'), /字符串/);
   await rejects('inDataRoot: 根目录不存在时抛中文错', () => inDataRoot(path.join(base, 'ghost-root'), 'x.json'), /根目录不存在/);
   if (process.platform === 'win32') {
+    /* 反斜杠的「根目录本身」写法只有 Windows 有语义；Linux（CI 是 ubuntu-latest）上 '.\' 只是普通文件名 */
+    for (const bad of ['.\\']) {
+      await rejects(`inDataRoot: 拒绝指向根目录本身 ${JSON.stringify(bad)}`, () => inDataRoot(root, bad), /根目录/);
+    }
     for (const bad of ['CON', 'nul.json', 'COM1', 'LPT9.txt', 'con.']) {
       await rejects(`inDataRoot: 拒绝 Windows 保留设备名 ${JSON.stringify(bad)}`, () => inDataRoot(root, bad), /保留|设备名/);
     }
@@ -209,6 +213,53 @@ try {
   fs.mkdirSync(path.join(root, 'a-directory'));
   await rejects('atomicWrite: rename 失败时抛中文错', () => atomicWrite(root, 'a-directory', {}), /原子写入失败/);
   eq('atomicWrite: rename 失败后 tmp/ 被清理', tmpFiles(root), []);
+
+  /* 阶段 7 补丁：Windows 并发 rename 偶发 EPERM/EBUSY → 有限退避重试（其它错误不重试） */
+  {
+    const realRename = fsp.rename;
+    let calls = 0;
+    fsp.rename = async function (from, to) {
+      calls++;
+      if (calls <= 2) { const e = new Error('EPERM: operation not permitted, rename'); e.code = 'EPERM'; throw e; }
+      return realRename.call(this, from, to);
+    };
+    try {
+      await atomicWrite(root, 'settings/retry-ok.json', { retried: true });
+      eq('atomicWrite: rename EPERM 重试 2 次后成功（共 3 次）', calls, 3);
+      eq('atomicWrite: 重试成功后内容正确',
+        JSON.parse(fs.readFileSync(path.join(root, 'settings', 'retry-ok.json'), 'utf8')), { retried: true });
+      eq('atomicWrite: 重试成功后 tmp/ 无残留', tmpFiles(root), []);
+    } finally { fsp.rename = realRename; }
+  }
+  {
+    const realRename = fsp.rename;
+    let calls = 0;
+    fsp.rename = async function () {
+      calls++;
+      const e = new Error('ENOSPC: no space left on device'); e.code = 'ENOSPC'; throw e;
+    };
+    try {
+      await rejects('atomicWrite: 非 EPERM 错误不重试（ENOSPC）',
+        () => atomicWrite(root, 'settings/no-retry.json', { a: 1 }), /原子写入失败/);
+      eq('atomicWrite: ENOSPC 只尝试 1 次', calls, 1);
+      eq('atomicWrite: 非重试失败后 tmp/ 被清理', tmpFiles(root), []);
+    } finally { fsp.rename = realRename; }
+  }
+  {
+    const realRename = fsp.rename;
+    let calls = 0;
+    fsp.rename = async function () {
+      calls++;
+      const e = new Error('EBUSY: resource busy or locked, rename'); e.code = 'EBUSY'; throw e;
+    };
+    try {
+      await rejects('atomicWrite: EPERM 重试耗尽后抛中文错',
+        () => atomicWrite(root, 'settings/retry-fail.json', { a: 1 }), /原子写入失败/);
+      eq('atomicWrite: 重试耗尽共尝试 5 次（1+4）', calls, 5);
+      eq('atomicWrite: 重试耗尽后 tmp/ 被清理', tmpFiles(root), []);
+      eq('atomicWrite: 重试耗尽后目标不存在', fs.existsSync(path.join(root, 'settings', 'retry-fail.json')), false);
+    } finally { fsp.rename = realRename; }
+  }
 
   /* 非法路径在写之前就被拦住，不会在根外产生任何文件 */
   await rejects('atomicWrite: 拒绝越界路径', () => atomicWrite(root, '../escape.json', { a: 1 }), /\.\.|不允许|绝对/);

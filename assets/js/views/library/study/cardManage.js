@@ -10,6 +10,7 @@
  */
 
 import { uid } from '../../../lib/ui.js';
+import { normalizeCardType, normalizeSourceKind } from './cardSchema.js';
 
 const DEFAULT_EASE = 2.5;
 /* 「已掌握」的间隔门槛：SM-2 本身没有「掌握」概念，间隔长到 3 周实际就是记住了。
@@ -26,7 +27,14 @@ const EDITABLE_FIELDS = [
   'excerpt',
   'chapterId',
   'chapterTitle',
-  'cfi'
+  'cfi',
+  /* 阶段 3：卡片类型 / 来源类别 / 关联结构 / 重要程度（都是内容字段，不影响调度） */
+  'type',
+  'sourceKind',
+  'concepts',
+  'example',
+  'counterfactual',
+  'importance'
 ];
 
 /* 暂停后可恢复的三个状态。'suspended' 不能作为恢复目标，
@@ -104,7 +112,11 @@ export function applyEdit(card, patch) {
 
   for (const key of EDITABLE_FIELDS) {
     if (!Object.prototype.hasOwnProperty.call(p, key)) continue;
-    next[key] = key === 'keyPoints' ? asKeyPoints(p[key]) : asText(p[key]);
+    if (key === 'keyPoints' || key === 'concepts') next[key] = asKeyPoints(p[key]);
+    else if (key === 'type') next.type = normalizeCardType(p.type);
+    else if (key === 'sourceKind') next.sourceKind = normalizeSourceKind(p.sourceKind);
+    else if (key === 'importance') next.importance = (p.importance === true || p.importance === 1 || p.importance === '1') ? 1 : 0;
+    else next[key] = asText(p[key]);
   }
 
   /* 这里故意不校验 question/answer 是否为空：必填校验属于表单（契约 4 节，红字提示不关弹窗），
@@ -168,7 +180,13 @@ export function newCard({
   excerpt,
   cfi,
   chapterId,
-  chapterTitle
+  chapterTitle,
+  type,
+  sourceKind,
+  concepts,
+  example,
+  counterfactual,
+  importance
 } = {}) {
   const q = asText(question);
   const a = asText(answer);
@@ -193,6 +211,13 @@ export function newCard({
     answer: a,
     keyPoints: asKeyPoints(keyPoints),
     excerpt: asText(excerpt),
+    /* 阶段 3：类型 / 来源 / 关联结构 / 重要程度（默认：概念理解卡 · 用户个人理解） */
+    type: normalizeCardType(type),
+    sourceKind: normalizeSourceKind(sourceKind, 'user'),
+    concepts: asKeyPoints(concepts),
+    example: asText(example),
+    counterfactual: asText(counterfactual),
+    importance: (importance === true || importance === 1 || importance === '1') ? 1 : 0,
     createdAt: now,
     /* 新卡立即到期：加完就能在复习页看到，否则用户会以为没保存成功 */
     due: now,
