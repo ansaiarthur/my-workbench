@@ -8,13 +8,13 @@
 
 - 零依赖：原生 JS ESM + Node 静态服务，没有构建步骤，改完刷新即生效
 - EPUB 引擎：[foliate-js](https://github.com/johnfactotum/foliate-js)（MIT，已裁剪 TTS）
-- 当前阶段：书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计 / 复习 / 陪读 / 随手记 / 任务管理已点测；学习埋点与复习统计面板已完成；备份恢复与性能大文件指标见 `SELF-TEST.md`
+- 当前阶段：**工程优化 0–9 + 图书馆 AI 学习体验重构 0–7 全部完成**（2026-12-26）；书库 / 阅读器 / 标注 / 搜索 / 技能 / 统计 / 复习 / 陪读 / 随手记 / 任务管理已点测；学习埋点与复习统计面板已完成；备份恢复与性能大文件指标见 `SELF-TEST.md`
 
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
-| **`开发总文档.md`** | **项目总文档（新会话先读这份）**：功能全集、架构、数据迁移、全部踩坑、测试、Electron/安装包/发布全记录 |
+| **`开发总文档.md`** | **项目总文档（新会话先读这份）**：功能全集、架构、数据迁移、全部踩坑、测试、Electron/安装包/发布全记录；**§18 = 2026-12-26 最新更新（工程优化 0–9 + 图书馆 AI 0–7 + 4 项收尾修复）** |
 | **`docs/DATA-MIGRATION.md`** | **数据迁移方案**：浏览器存储（三个 IndexedDB 库 + localStorage）迁到服务端 `data/`，8 个阶段与验收标准 |
 | **`docs/PERF-CONTRACT.md`** | **性能契约**：C1–C5 五条规矩、性能预算表、新模块准入清单、桌面化路线（Electron） |
 | `docs/ARCHITECTURE-MODULES.md` | 模块化架构评估与决策记录（每模块 data 门面、备份信封、版本策略） |
@@ -31,6 +31,9 @@
 | **`docs/PHASE-5-4-REPORT-20261226.md`** | **迁移完成标记（阶段 5.4）**：`manifest` 新增 `migrationVersion=1` / `completedAt` / `legacySource='indexeddb'` + 逐模块 `status/snapshot/legacyCounts/fingerprint`；`POST /api/data/migration/{begin,complete}`（迁移前快照 `backups/pre-migration-*.zip`、中断恢复复用快照、complete 服务端独立核对 count 后才写标记）；`lib/migrationMarker.js` 的 `runMarkedMigration`；三 store 接入（旧库指纹未变跳过、变了补迁）；新测试 77 条 + `_probe86` 33/0 |
 | **`docs/HANDOFF-20261226.md`** | **交接文档（新会话窗口版，2026-12-26；已更新到阶段 9 全部完成）**：当前状态/提交记录/测试基线/阶段 0–9 完成情况/架构不变量/已知限制（**新会话先读这份**；`HANDOFF-20261225.md` 为历史版本） |
 | `docs/PHASE-0…5-4-REPORT-2026122*.md` | 工程优化阶段 0–5.4 各小任务报告（改动文件、测试命令与实测结果、限制） |
+| **`docs/LIBRARY-AI-PHASE-1…7-REPORT-20261226.md`** | **图书馆 AI 学习体验重构阶段 1–7 报告**：引导 / 费曼 / 卡片来源 / 记忆强化引擎 / 首页·阅读器入口 / 学习档案·周总结 / 完整 UI 回归 |
+| **`docs/LIMITATIONS-FIX-20261226.md`** | **已知限制优先修复 4 项**：dataStore rename 重试、reader 监听去重、过时探针 23/81、薄弱点信号 |
+| **`docs/requirements/`** | **已完成任务书归档**：工程优化任务书 + 图书馆 AI 需求文档（文首「已完成并归档」状态；含 `README.md` 索引） |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
