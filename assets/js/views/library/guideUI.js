@@ -4,12 +4,15 @@
    · 只显示一个问题（或一句章节总结）——不要求每章做练习：可跳过 / 稍后 / 关闭；
    · 「转为理解练习」（AI 回答后的入口）把 guideState 种子设为 awaiting 后同样在这里作答；
    · 状态机 / Prompt 在 study/chapterGuide.js，本文件只管渲染与事件。 */
-import { $, esc, toast } from '../../lib/ui.js';
+import { $, esc, toast, uid } from '../../lib/ui.js';
 import { state, data } from './state.js';
+import { storage } from '../../lib/storage.js';
 import {
   guideState, startChapterGuide, assessGuideAnswer, seedPracticeFromAnswer,
-  skipGuide, finishGuide, retryGuide, resetGuide, guideSignalCounts
+  skipGuide, finishGuide, retryGuide, resetGuide, guideSignalCounts,
+  startFollowUp, correctUnderstanding, decideCard, effectiveUnderstanding
 } from './study/chapterGuide.js';
+import { UNDERSTANDING_LEVELS, UNDERSTANDING_LABELS, UNDERSTANDING_NOTES } from './study/feynman.js';
 import { librarySettings } from './settings.js';
 import { AI_PRIVACY_NOTE, modelInfo } from '../../lib/aiContext.js';
 
@@ -117,11 +120,30 @@ function loadingHTML(text) {
 
 function questionHTML() {
   const g = guideState.guide || {};
+  const round = guideState.round || 0;
+  const d = guideState.diagnosis || {};
+  if (round > 0) {
+    return `<div class="companion-wrap">
+      <div class="companion-top">
+        <span>追问 · 重新解释</span>
+        <button class="companion-link" data-act="guide-skip">跳过</button>
+      </div>
+      ${guideState.goal ? `<div class="guide-goal">练习目标：${esc(guideState.goal)}</div>` : ''}
+      ${d.gap ? `<div class="companion-block companion-miss"><div class="companion-label">刚才的盲区</div><div class="companion-fb">${esc(d.gap)}</div></div>` : ''}
+      <div class="companion-q">${esc(d.followUp || g.question || '')}</div>
+      <textarea id="guideAnswer" class="inp companion-input" rows="4" placeholder="看过反馈后，再用自己的话解释一次">${esc(pendingAnswer)}</textarea>
+      <div class="companion-foot">
+        <button class="btn primary sm" data-act="guide-submit">提交重新解释</button>
+        <button class="btn sm" data-act="guide-later">稍后再想</button>
+      </div>
+    </div>`;
+  }
   return `<div class="companion-wrap">
     <div class="companion-top">
       <span>本章理解引导</span>
       <button class="companion-link" data-act="guide-skip">跳过</button>
     </div>
+    ${guideState.goal ? `<div class="guide-goal">练习目标：${esc(guideState.goal)}</div>` : ''}
     <div class="companion-q">${esc(g.question || '')}</div>
     ${g.focus ? `<div class="companion-focus">考点：${esc(g.focus)}</div>` : ''}
     <div class="companion-hint">可以花 30–60 秒想一想，用自己的话回答，不必照抄原文；不想答可以跳过。</div>
@@ -133,31 +155,60 @@ function questionHTML() {
   </div>`;
 }
 
+/* 理解状态四档（AI 参考判断 + 用户可修正） */
+function levelsHTML() {
+  const cur = effectiveUnderstanding() || 'unknown';
+  return `<div class="guide-levels" role="group" aria-label="修正理解状态">${UNDERSTANDING_LEVELS.map(lv =>
+    `<button class="btn sm guide-level${lv === cur ? ' on' : ''}" data-act="guide-level" data-level="${lv}" title="${esc(UNDERSTANDING_NOTES[lv])}">${esc(UNDERSTANDING_LABELS[lv])}</button>`
+  ).join('')}</div>`;
+}
+
 function feedbackHTML() {
-  const f = guideState.feedback || {};
-  const hits = Array.isArray(f.hitPoints) ? f.hitPoints.filter(x => x != null && String(x).trim()) : [];
-  const miss = Array.isArray(f.missedPoints) ? f.missedPoints.filter(x => x != null && String(x).trim()) : [];
+  const d = guideState.diagnosis || {};
+  const round = guideState.round || 0;
+  const correct = Array.isArray(d.correct) ? d.correct.filter(x => x != null && String(x).trim()) : [];
+  const cur = effectiveUnderstanding() || 'unknown';
+  const corrected = !!guideState.userUnderstanding;
+  const canFollow = round === 0 && !!d.followUp;
   return `<div class="companion-wrap">
     <div class="companion-top">
       <span>理解反馈</span>
       <button class="companion-link" data-act="guide-finish">结束</button>
     </div>
-    ${hits.length ? `<div class="companion-block companion-hit">
-        <div class="companion-label">答到的</div>
-        <ul>${hits.map(h => `<li>${esc(h)}</li>`).join('')}</ul>
-      </div>` : ''}
-    ${miss.length ? `<div class="companion-block companion-miss">
-        <div class="companion-label">漏掉的</div>
-        <ul>${miss.map(m => `<li>${esc(m)}</li>`).join('')}</ul>
-      </div>` : ''}
-    ${f.feedback ? `<div class="companion-block">
-        <div class="companion-label">讲解</div>
-        <div class="companion-fb">${esc(f.feedback)}</div>
-      </div>` : ''}
-    <div class="companion-foot">
-      <button class="btn sm" data-act="guide-retry">再解释一次</button>
-      <button class="btn primary sm" data-act="guide-finish">完成</button>
+    ${guideState.goal ? `<div class="guide-goal">练习目标：${esc(guideState.goal)}</div>` : ''}
+    <div class="companion-block companion-hit">
+      <div class="companion-label">你理解正确的部分</div>
+      ${correct.length ? `<ul>${correct.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : '<div class="companion-fb">（这次没有可以确认的正确部分）</div>'}
     </div>
+    <div class="companion-block companion-miss">
+      <div class="companion-label">最重要的盲区</div>
+      <div class="companion-fb">${d.gap ? esc(d.gap) : '这次没有发现明显盲区。'}</div>
+    </div>
+    ${d.nextStep ? `<div class="companion-block">
+      <div class="companion-label">下一步引导</div>
+      <div class="companion-fb">${esc(d.nextStep)}</div>
+    </div>` : ''}
+    <div class="companion-block guide-understanding-block">
+      <div class="companion-label">理解状态（AI 参考判断）</div>
+      <div class="guide-understanding"><b>${esc(UNDERSTANDING_LABELS[cur] || cur)}</b>${d.understandingReason ? ` · ${esc(d.understandingReason)}` : ''}</div>
+      <div class="hint">AI 的判断只是一次参考，不是绝对的能力测量。你可以修正：</div>
+      ${levelsHTML()}
+      ${corrected ? `<div class="hint">已按你的修正记为：${esc(UNDERSTANDING_LABELS[guideState.userUnderstanding] || '')}</div>` : ''}
+      ${round >= 1 || !canFollow ? `<div class="hint">是否达到本次理解目标：${d.goalMet ? '是' : '还没有'}</div>` : ''}
+    </div>
+    ${canFollow
+      ? `<div class="companion-foot">
+          <button class="btn primary sm" data-act="guide-followup">回答追问</button>
+          <button class="btn sm" data-act="guide-retry">重新解释</button>
+        </div>`
+      : `<div class="guide-card-confirm">
+          <div class="companion-label">要把这个问题沉淀为知识卡片吗？</div>
+          <div class="hint">确认后才会进入复习队列。</div>
+          <div class="companion-foot">
+            <button class="btn primary sm" data-act="guide-card-yes">生成知识卡片</button>
+            <button class="btn sm" data-act="guide-card-no">暂不生成</button>
+          </div>
+        </div>`}
   </div>`;
 }
 
@@ -172,9 +223,10 @@ function summaryHTML() {
 }
 
 function doneHTML() {
+  const decision = guideState.cardDecision;
   return `<div class="companion-wrap">
     <div class="companion-big">这一章的引导结束了</div>
-    <div class="companion-hint">继续读下一章吧。翻到下一章时会再来一个引导。</div>
+    <div class="companion-hint">${decision === 'created' ? '已生成知识卡片，进入复习队列。' : decision === 'declined' ? '这次没有生成卡片。' : ''}继续读下一章吧。翻到下一章时会再来一个引导。</div>
     <div class="companion-foot"><button class="btn sm" data-act="guide-start">再来一次</button></div>
   </div>`;
 }
@@ -210,6 +262,14 @@ function bind() {
       pendingAnswer = ''; finishGuide(); paint();
     } else if (act === 'guide-retry') {
       pendingAnswer = ''; retryGuide(); paint();
+    } else if (act === 'guide-followup') {
+      pendingAnswer = ''; startFollowUp(); paint();
+    } else if (act === 'guide-level') {
+      correctUnderstanding(el.dataset.level); paint();
+    } else if (act === 'guide-card-yes') {
+      await createCardFromGuide();
+    } else if (act === 'guide-card-no') {
+      decideCard('declined'); paint();
     }
   };
   host.oninput = e => {
@@ -227,5 +287,36 @@ async function submitGuideAnswer(text) {
     if (token !== seq) return;
     toast('评估失败：' + (e?.message || e), 'warn');
     paint();
+  }
+}
+
+/* 用户确认后，把这次理解练习的问题沉淀为知识卡片（阶段 2：确认前不建卡）。
+   字段沿用现有 cards 结构；generatedBy='feynman'；understanding 记下当前生效的理解状态。 */
+async function createCardFromGuide() {
+  const g = guideState.guide || {};
+  if (!g.question) { toast('没有问题可生成卡片', 'warn'); return; }
+  const now = Date.now();
+  const card = {
+    id: uid(), bookId: state.bookId,
+    chapterId: String(guideState.chapterIndex ?? state.sectionIndex ?? ''),
+    chapterTitle: state.chapter || '',
+    cfi: '',
+    question: g.question,
+    answer: (g.keyPoints || []).join('\n') || g.summary || '',
+    keyPoints: Array.isArray(g.keyPoints) ? g.keyPoints : [],
+    excerpt: g.excerpt || '',
+    createdAt: now, due: now, interval: 0, ease: 2.5, reps: 0, lapses: 0,
+    state: 'new', lastGrade: null, generatedBy: 'feynman', updatedAt: now,
+    sourceKind: g.reference ? 'ai' : 'book',
+    understanding: effectiveUnderstanding() || ''
+  };
+  try {
+    await storage.putCard(card);
+    window.dispatchEvent(new CustomEvent('wb:cards-changed'));
+    toast('已生成知识卡片', 'ok');
+    decideCard('created');
+    paint();
+  } catch (e) {
+    toast('生成卡片失败：' + (e?.message || e), 'warn');
   }
 }

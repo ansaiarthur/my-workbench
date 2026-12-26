@@ -497,6 +497,18 @@ export const data = {
   - 验证：`npm run check` 全绿（lint 321 / 34 文件 2305 断言，新增 `chapterGuide.test.mjs` 60 条）；新 `_probe90` **50/0**；
     回归 43=29/0、47=12/0、46=14/0、48=8/0、49=19/0、87=39/0；`cdp-ui-matrix8 --quick` 18/18；
     详见 `docs/LIBRARY-AI-PHASE-1-REPORT-20261226.md`。
+- **图书馆 AI 学习体验重构 · 阶段 2：费曼式理解验证**：
+  - 新 `study/feynman.js`：四档理解状态（尚未理解 / 部分理解 / 基本理解 / 能够迁移）+ `normalizeDiagnosis` +
+    `buildDiagnosisMessages`（`【读者解释】` / `【读者的重新解释】`，可选 `【参考解释】`）。
+  - 反馈改为费曼三段：**你理解正确的部分 / 最重要的盲区（只一个）/ 下一步引导**，带 `followUp / understanding /
+    understandingReason / goalMet`；练习目标 `guide.goal`；`guideState` 新 `round / diagnosis / history / userUnderstanding /
+    goalMet / cardDecision`。
+  - 一次针对性追问 → 重新解释（round 1）→ 再诊断（goalMet）；四档状态用户可修正（`correctUnderstanding` +
+    「不是绝对的能力测量」文案）；最终确认「生成知识卡片 / 暂不生成」→ 确认后 `storage.putCard`
+    （`generatedBy:'feynman'`、`understanding`），确认前不建卡。
+  - 验证：`npm run check` 全绿（lint 324 / 35 文件 2359 断言，`feynman.test.mjs` 31 + `chapterGuide.test.mjs` 83）；
+    新 `_probe91` **45/0**；`_probe90` 50/0；回归 43=29/0、47=12/0、87=39/0；
+    详见 `docs/LIBRARY-AI-PHASE-2-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

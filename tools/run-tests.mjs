@@ -56,6 +56,7 @@ const SUITES = {
     'assets/js/views/library/study/companion.test.mjs',
     'assets/js/views/library/study/quality.test.mjs',
     'assets/js/views/library/study/chapterGuide.test.mjs',
+    'assets/js/views/library/study/feynman.test.mjs',
     'tools/aiContext.test.mjs'
   ],
   notes: [

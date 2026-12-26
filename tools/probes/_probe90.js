@@ -149,12 +149,18 @@ try {
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     document.querySelector('#rightBody [data-act="guide-submit"]')?.click();
     check('E3 提交后进入 feedback', await waitUntil(() => guideState.phase === 'feedback', 8000), guideState.phase);
-    check('E4 反馈含 hitPoints / missedPoints / feedback',
-      Array.isArray(guideState.feedback?.hitPoints) && Array.isArray(guideState.feedback?.missedPoints) &&
-      typeof guideState.feedback?.feedback === 'string' && guideState.feedback.feedback.length > 0);
-    check('E5 反馈区渲染「答到的」', /答到的/.test($('#rightBody')?.textContent || ''));
+    check('E4 费曼诊断：correct/gap/nextStep/followUp/understanding',
+      Array.isArray(guideState.diagnosis?.correct) && guideState.diagnosis.correct.length > 0 &&
+      !!guideState.diagnosis?.gap && !!guideState.diagnosis?.nextStep && !!guideState.diagnosis?.followUp &&
+      guideState.diagnosis?.understanding === 'partial' && guideState.diagnosis?.goalMet === false,
+      JSON.stringify(guideState.diagnosis));
+    check('E5 反馈区渲染「你理解正确的部分 / 最重要的盲区 / 下一步引导」+ 理解状态',
+      /你理解正确的部分/.test($('#rightBody')?.textContent || '') &&
+      /最重要的盲区/.test($('#rightBody')?.textContent || '') &&
+      /下一步引导/.test($('#rightBody')?.textContent || '') &&
+      /部分理解/.test($('#rightBody')?.textContent || ''));
     const lgE = await mockLog();
-    check('E6 评估请求带【用户的解释】', lastMsgText(lgE[lgE.length - 1]).includes('【用户的解释】'));
+    check('E6 诊断请求带【读者解释】（费曼诊断）', lastMsgText(lgE[lgE.length - 1]).includes('【读者解释】'));
     document.querySelector('#rightBody [data-act="guide-finish"]')?.click();
     await wait(200);
     check('E7 点完成 → phase done', guideState.phase === 'done', guideState.phase);

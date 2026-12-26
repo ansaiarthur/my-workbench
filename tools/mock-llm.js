@@ -126,11 +126,35 @@ const isAssessRequest = msgs => (Array.isArray(msgs) ? msgs : [])
 const GUIDE_DATA = {
   question: '这一章说「先尝试回忆，再看答案」，为什么这样比直接重读更有效？',
   focus: '主动回忆的作用',
+  goal: '用自己的话说清：为什么先回忆再看答案更有效。',
   excerpt: '',
   keyPoints: ['先尝试回忆', '再对照答案', '回忆越费力记得越牢'],
   summary: ''
 };
-const GUIDE_SUMMARY = { question: '', focus: '', excerpt: '', keyPoints: [], summary: '这一章主要讲了主动回忆与间隔复习为什么能减少遗忘。' };
+const GUIDE_SUMMARY = { question: '', focus: '', goal: '', excerpt: '', keyPoints: [], summary: '这一章主要讲了主动回忆与间隔复习为什么能减少遗忘。' };
+/* 阶段 2：费曼式理解验证的诊断返回（第一轮 partial + followUp；重新解释后 basic + goalMet） */
+const isFeynmanRequest = msgs => (Array.isArray(msgs) ? msgs : [])
+  .some(m => typeof m?.content === 'string' && (m.content.includes('【读者解释】') || m.content.includes('【读者的重新解释】')));
+const isFeynmanRound2 = msgs => (Array.isArray(msgs) ? msgs : [])
+  .some(m => typeof m?.content === 'string' && m.content.includes('【读者的重新解释】'));
+const FEYNMAN_DIAGNOSIS = {
+  correct: ['先尝试回忆再看答案', '回忆越费力记得越牢'],
+  gap: '没有说清「为什么回忆能增强记忆」',
+  nextStep: '想想提取练习和重复阅读的区别是什么？',
+  followUp: '为什么「努力回想」比「再看一遍」更能记住？',
+  understanding: 'partial',
+  understandingReason: '方向正确，但机制还差一步',
+  goalMet: false
+};
+const FEYNMAN_DIAGNOSIS_2 = {
+  correct: ['先尝试回忆再看答案', '回忆越费力记得越牢', '能说出提取练习与重复阅读的区别'],
+  gap: '',
+  nextStep: '可以再想一个生活中的例子。',
+  followUp: '',
+  understanding: 'basic',
+  understandingReason: '能正确解释核心机制',
+  goalMet: true
+};
 /* 回退路径用：模型不调工具时，正文里带一段 ```json 代码块 */
 const companionBlock = data => '好的，结果如下：\n\n```json\n' + JSON.stringify(data, null, 2) + '\n```\n';
 
@@ -255,7 +279,10 @@ const server = http.createServer((req, res) => {
         return sendToolCall('submit_json', assess ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)));
       }
       if ((payload.model === 'guide-mock' || payload.model === 'guide-summary-mock') && payload.tools) {
-        /* 同一个模型名既出题又评估：靠【用户的解释】标记区分（与 companion 同法） */
+        /* 同一个模型名既出题又评估：费曼诊断看【读者解释】/【读者的重新解释】；旧的陪读评估看【用户的解释】 */
+        if (isFeynmanRequest(payload.messages)) {
+          return sendToolCall('submit_json', isFeynmanRound2(payload.messages) ? FEYNMAN_DIAGNOSIS_2 : FEYNMAN_DIAGNOSIS);
+        }
         return sendToolCall('submit_json', isAssessRequest(payload.messages) ? COMPANION_ASSESS
           : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA));
       }
@@ -270,8 +297,10 @@ const server = http.createServer((req, res) => {
           ? companionBlock(payload.model === 'companion-assess-mock' || isAssessRequest(payload.messages)
             ? COMPANION_ASSESS : buildCompanionQuestions(userTextOf(payload.messages)))
         : payload.model === 'guide-mock' || payload.model === 'guide-summary-mock'
-          ? companionBlock(isAssessRequest(payload.messages) ? COMPANION_ASSESS
-            : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA))
+          ? companionBlock(isFeynmanRequest(payload.messages)
+            ? (isFeynmanRound2(payload.messages) ? FEYNMAN_DIAGNOSIS_2 : FEYNMAN_DIAGNOSIS)
+            : (isAssessRequest(payload.messages) ? COMPANION_ASSESS
+              : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA)))
         : ANSWER;
       if (payload.stream === false) {
         return json(200, { id: 'mock', choices: [{ index: 0, message: { role: 'assistant', content: answer } }] });

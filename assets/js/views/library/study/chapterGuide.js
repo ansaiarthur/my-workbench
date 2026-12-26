@@ -12,17 +12,23 @@
    状态机 / Prompt / 归一化都在这里（不碰 DOM，node 可直接跑）；UI 在 ../guideUI.js。
    companion.js 仍是「陪读」的手动多题流程（现在只由用户点「现在问我」触发）。 */
 import { llmClient, LLMError } from '../../../lib/llmClient.js';
+import { readChapterBody, contextWindow, clamp, excerptOf } from './companion.js';
 import {
-  readChapterBody, contextWindow, clamp, excerptOf,
-  buildAssessMessages, normalizeFeedback, ASSESS_SCHEMA
-} from './companion.js';
+  buildDiagnosisMessages, normalizeDiagnosis, DIAGNOSIS_SCHEMA, UNDERSTANDING_LEVELS
+} from './feynman.js';
 
 export const guideState = {
   phase: 'idle',        // idle | asking | awaiting | assessing | feedback | summary | done | skipped
   chapterIndex: null,
-  guide: null,          // { question, focus, excerpt, keyPoints[], summary, reference? }
+  guide: null,          // { question, focus, excerpt, keyPoints[], summary, goal, reference? }
+  goal: '',             // 本次练习目标（AI 用简单语言说明；需求 5.2）
+  round: 0,             // 0 = 首次解释；1 = 针对性追问后的重新解释
   answer: '',
-  feedback: null,
+  diagnosis: null,      // 阶段 2 费曼诊断：{ correct[], gap, nextStep, followUp, understanding, understandingReason, goalMet }
+  history: [],          // [{ round, answer, diagnosis }] —— 两轮都留档
+  userUnderstanding: null,   // 用户修正后的理解状态（null = 未修正，用 AI 的判断）
+  goalMet: null,
+  cardDecision: null,   // null | 'created' | 'declined'
   signals: null,        // 本轮真实带上的「读者关注」：{ highlights[], notes[], materials[], questions[] }
   reason: null
 };
@@ -83,6 +89,7 @@ export function buildGuideMessages({ bookTitle, chapterTitle, headings, text, tr
 - 优先选与【读者关注】相关的内容（读者问过的问题 / 划选 / 笔记 / 学习素材）
 - 没有明显值得验证的知识点时，question 留空字符串，只写一句 summary（简短章节总结），不要硬出题
 - focus 写这个问题想考什么（一句短语）
+- goal 用一句简单的话告诉读者这次练习要理解什么（不要术语堆砌）
 - excerpt 必须从【章节正文】逐字复制一句完整的话（15-60 字），找不到就留空字符串，绝对不要编造
 - keyPoints 列 2-4 条回答应覆盖的要点
 - 只输出 JSON，不要解释，不要 Markdown 代码块`;
@@ -103,7 +110,7 @@ ${text}
 ${lines.length ? lines.join('\n') : '（暂无：读者没有划选、笔记、学习素材或提问记录）'}
 
 请严格按下面的结构输出 JSON：
-{"question":"一个值得理解的问题；没有就留空字符串","focus":"这个问题想考什么","excerpt":"从正文逐字复制的原句，找不到就留空","keyPoints":["回答应覆盖的要点"],"summary":"没有问题时的一句话章节总结"}`;
+{"question":"一个值得理解的问题；没有就留空字符串","focus":"这个问题想考什么","goal":"用一句简单的话说明这次练习要理解什么","excerpt":"从正文逐字复制的原句，找不到就留空","keyPoints":["回答应覆盖的要点"],"summary":"没有问题时的一句话章节总结"}`;
   return [{ role: 'system', content: sys }, { role: 'user', content: user }];
 }
 
@@ -111,6 +118,7 @@ ${lines.length ? lines.join('\n') : '（暂无：读者没有划选、笔记、�
 const GUIDE_SCHEMA = {
   question: '一个值得理解的问题；没有值得提问的点就留空字符串',
   focus: '这个问题想考什么（一句短语）',
+  goal: '用一句简单的话说明这次练习要理解什么',
   excerpt: '从章节正文逐字复制的原句，找不到就留空字符串',
   keyPoints: ['回答应覆盖的要点'],
   summary: '没有问题时的一句话章节总结；有问题时可为空'
@@ -121,6 +129,7 @@ export function normalizeGuide(data) {
   return {
     question: clamp(src.question, 300),
     focus: clamp(src.focus, 120),
+    goal: clamp(src.goal, 160),
     excerpt: excerptOf(src.excerpt),
     keyPoints: Array.isArray(src.keyPoints)
       ? src.keyPoints.map(p => clamp(p, 120)).filter(Boolean).slice(0, 6) : [],
@@ -139,7 +148,8 @@ export async function startChapterGuide({ bookId, chapterIndex, chapterTitle, bo
   const id = ++runId;
   onPhaseCb = typeof onPhase === 'function' ? onPhase : null;
   Object.assign(guideState, {
-    chapterIndex: index, guide: null, answer: '', feedback: null, reason: null, signals: null
+    chapterIndex: index, guide: null, goal: '', round: 0, answer: '', diagnosis: null, history: [],
+    userUnderstanding: null, goalMet: null, cardDecision: null, reason: null, signals: null
   });
   setPhase('asking');
   try {
@@ -157,6 +167,7 @@ export async function startChapterGuide({ bookId, chapterIndex, chapterTitle, bo
     if (id !== runId) return { guide: null };
     const guide = normalizeGuide(data);
     guideState.guide = guide;
+    guideState.goal = guide.goal || guide.focus || '';
     setPhase(guide.question ? 'awaiting' : 'summary');
     return { guide };
   } catch (e) {
@@ -165,7 +176,8 @@ export async function startChapterGuide({ bookId, chapterIndex, chapterTitle, bo
   }
 }
 
-/** 提交理解引导的回答：awaiting → assessing → feedback（失败退回 awaiting）。 */
+/** 提交解释（第 0 轮）或重新解释（第 1 轮）：awaiting → assessing → feedback（失败退回 awaiting）。
+ *  阶段 2：反馈 = 费曼式诊断（correct / gap / nextStep / followUp / understanding / goalMet）。 */
 export async function assessGuideAnswer({ answer, onPhase } = {}) {
   const text = String(answer == null ? '' : answer).trim();
   if (!text) throw new LLMError('先写一句你的理解，再提交', 'config');
@@ -173,25 +185,61 @@ export async function assessGuideAnswer({ answer, onPhase } = {}) {
   if (!g || !g.question) throw new LLMError('当前没有待回答的问题', 'config');
   const id = ++runId;
   onPhaseCb = typeof onPhase === 'function' ? onPhase : null;
+  const round = guideState.round || 0;
+  const prev = round > 0 ? (guideState.history[guideState.history.length - 1]?.diagnosis || null) : null;
   setPhase('assessing');
   try {
     const { data } = await llmClient.chatJSON({
-      messages: buildAssessMessages({
-        question: g.question, answer: text, keyPoints: g.keyPoints || [],
-        focus: g.focus, excerpt: g.excerpt, reference: g.reference || ''
+      messages: buildDiagnosisMessages({
+        question: g.question, goal: guideState.goal || g.focus || '', answer: text,
+        round, previous: prev, followUp: prev?.followUp || '', reference: g.reference || ''
       }),
-      schemaHint: ASSESS_SCHEMA
+      schemaHint: DIAGNOSIS_SCHEMA
     });
-    const fb = normalizeFeedback(data);
-    if (id !== runId) return fb;
-    guideState.feedback = fb;
+    const dx = normalizeDiagnosis(data);
+    if (id !== runId) return dx;
+    guideState.diagnosis = dx;
     guideState.answer = text;
+    guideState.goalMet = dx.goalMet;
+    guideState.userUnderstanding = null;   // 新一轮诊断 → 之前的「用户修正」不再适用
+    guideState.history.push({ round, answer: text, diagnosis: dx });
     setPhase('feedback');
-    return fb;
+    return dx;
   } catch (e) {
     if (id === runId) setPhase('awaiting');
     throw e;
   }
+}
+
+/** feedback → awaiting（第 1 轮）：回答 AI 针对盲区的追问，重新解释一次（只支持一次追问）。 */
+export function startFollowUp() {
+  if (guideState.phase !== 'feedback') return guideState;
+  if ((guideState.round || 0) >= 1) return guideState;
+  if (!guideState.diagnosis?.followUp) return guideState;
+  guideState.round = 1;
+  guideState.answer = '';
+  guideState.userUnderstanding = null;
+  setPhase('awaiting');
+  return guideState;
+}
+
+/** 用户修正 AI 的理解状态判断（需求 5.4：用户可查看并修正 AI 的判断）。 */
+export function correctUnderstanding(level) {
+  if (!UNDERSTANDING_LEVELS.includes(level)) return guideState;
+  guideState.userUnderstanding = level;
+  return guideState;
+}
+
+/** 用户确认是否把这个问题沉淀为知识卡片（UI 负责真正 putCard，再调这里收尾）。 */
+export function decideCard(choice) {
+  guideState.cardDecision = choice === 'created' ? 'created' : 'declined';
+  setPhase('done');
+  return guideState;
+}
+
+/** 当前生效的理解状态：用户修正过就用用户的，否则用 AI 的判断。 */
+export function effectiveUnderstanding() {
+  return guideState.userUnderstanding || guideState.diagnosis?.understanding || null;
 }
 
 /** AI 回答后的「转为理解练习」：用回答文本当参考，请用户用自己的话再解释一遍。 */
@@ -204,20 +252,23 @@ export function seedPracticeFromAnswer({ question = '', answer = '' } = {}) {
     guide: {
       question: q ? `请用自己的话解释：${q}` : '请用自己的话解释刚才讨论的内容',
       focus: '用自己的话说明刚才的讨论',
+      goal: '用自己的话解释刚才讨论的内容',
       excerpt: '',
       keyPoints: [],
       summary: '',
       reference: clamp(String(answer || ''), 1500)
     },
-    answer: '', feedback: null, signals: null, reason: null, phase: 'awaiting'
+    goal: '用自己的话解释刚才讨论的内容',
+    round: 0, answer: '', diagnosis: null, history: [], userUnderstanding: null,
+    goalMet: null, cardDecision: null, signals: null, reason: null, phase: 'awaiting'
   });
   return guideState;
 }
 
 export function retryGuide() {
   if (guideState.phase !== 'feedback') return guideState;
-  guideState.feedback = null;
   guideState.answer = '';
+  guideState.userUnderstanding = null;
   setPhase('awaiting');
   return guideState;
 }
@@ -239,7 +290,8 @@ export function skipGuide(reason = 'skip') {
 export function resetGuide() {
   runId++;
   Object.assign(guideState, {
-    chapterIndex: null, guide: null, answer: '', feedback: null, signals: null, reason: null
+    chapterIndex: null, guide: null, goal: '', round: 0, answer: '', diagnosis: null, history: [],
+    userUnderstanding: null, goalMet: null, cardDecision: null, signals: null, reason: null
   });
   setPhase('idle');
   onPhaseCb = null;
