@@ -549,6 +549,15 @@ export const data = {
   - 验证：`npm run check` 全绿（lint 342 / 41 文件 2457 断言，+`todayLearning.test.mjs` 8）；新 `_probe94` **48/0**；
     回归 71=16/0、43=29/0、47=12/0、46=14/0、48=8/0、49=19/0、87=39/0、90=50/0、91=45/0、92=34/0、93=84/0、
     39=44/0、52d=22/0；`cdp-ui-matrix8 --quick` 18/18；详见 `docs/LIBRARY-AI-PHASE-5-REPORT-20261226.md`。
+- **图书馆 AI 学习体验重构 · 阶段 6：个人学习档案与每周总结**：
+  - 新 `study/learningProfile.js`：四档掌握状态（已阅读 / 已解释 / 延迟回忆成功 / 能够迁移，只由学习证据推导，
+    不看阅读时长或卡片数量）；`buildBookProfiles` 每本书知识点状态；`buildWeeklySummary` 近 7 天（本周阅读 /
+    理解练习 / 延迟回忆成功 / 反复盲区 / 下周复习建议，带 cardId / 次数 / 时间依据）。
+  - 统计页新 `#studyProfile`「学习档案」+ `#weeklySummary`「每周总结」；`guideUI` 把每次解释评估写
+    `studySessions kind:'guide'` 作为解释证据。
+  - 验证：`npm run check` 全绿（lint 345 / 42 文件 2469 断言，`learningProfile.test.mjs` 12）；新 `_probe95` **19/0**；
+    回归 26、76=14/0、77=10/0、88=44/0、90=50/0、91=45/0、92=34/0、93=84/0、94=48/0；`cdp-ui-matrix8 --quick` 18/18；
+    详见 `docs/LIBRARY-AI-PHASE-6-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

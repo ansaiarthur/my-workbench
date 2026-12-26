@@ -19,6 +19,7 @@ import { AI_PRIVACY_NOTE, modelInfo } from '../../lib/aiContext.js';
 let host = null;
 let seq = 0;
 let pendingAnswer = '';
+let guideStartedAt = 0;
 
 export function mountGuide(root) {
   host = root || $('#rightBody');
@@ -47,6 +48,7 @@ export async function runChapterGuide({ chapterIndex, chapterTitle, bookTitle } 
   const token = seq;
   const onPhase = () => { if (token === seq && host?.isConnected) paint(); };
   try {
+    guideStartedAt = Date.now();
     const idx = chapterIndex ?? state.sectionIndex ?? 0;
     let annotations = [];
     try { annotations = await data.annotations(state.bookId); } catch { /* 读不到标注不阻断引导 */ }
@@ -298,12 +300,34 @@ async function submitGuideAnswer(text) {
   const onPhase = () => { if (token === seq && host?.isConnected) paint(); };
   try {
     await assessGuideAnswer({ answer: text, onPhase });
+    await recordGuideEvidence(text);
     if (token === seq) paint();
   } catch (e) {
     if (token !== seq) return;
     toast('评估失败：' + (e?.message || e), 'warn');
     paint();
   }
+}
+
+/* 阶段 6：把每次「用自己的话解释」记成学习证据（studySessions kind:'guide'）。
+   记录问题 / 回答 / 理解状态 / 是否达标 / 耗时 —— 学习档案与每周总结据此回溯。 */
+async function recordGuideEvidence(text) {
+  try {
+    const d = guideState.diagnosis || {};
+    const now = Date.now();
+    const started = guideStartedAt || now - 1000;
+    await storage.putStudySession({
+      id: uid(), bookId: state.bookId || '',
+      chapterIds: [String(guideState.chapterIndex ?? state.sectionIndex ?? '')],
+      startedAt: started, endedAt: now, durationMs: Math.max(0, now - started),
+      cardsGenerated: 0, kind: 'guide',
+      question: guideState.guide?.question || '',
+      answer: String(text || '').slice(0, 1000),
+      understanding: d.understanding || '',
+      goalMet: !!d.goalMet,
+      round: guideState.round || 0
+    });
+  } catch { /* 学习证据是增强，写失败不影响练习本身 */ }
 }
 
 /* 用户确认后，把这次理解练习的问题沉淀为知识卡片（阶段 2：确认前不建卡）。

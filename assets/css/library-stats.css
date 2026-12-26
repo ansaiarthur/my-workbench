@@ -248,3 +248,29 @@
   .lib-page-stats .stats-kpi:last-child:nth-child(odd) { grid-column: auto; }
   .lib-page-stats .stats-kpi-n { font-size: 21px; }
 }
+
+/* ---------- 阶段 6 · 学习档案（每本书知识点状态）+ 每周总结 ---------- */
+.stats-study { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+@media (max-width: 1100px) { .stats-study { grid-template-columns: 1fr; } }
+.lp-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 8px 0 10px; font-size: 11px; color: var(--text-3); }
+.lp-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.lp-level { display: inline-block; font-size: 10.5px; line-height: 1.5; padding: 1px 6px; border-radius: 20px; border: 1px solid var(--border-2); color: var(--text-2); white-space: nowrap; }
+.lp-level-read { color: var(--text-3); }
+.lp-level-explained { border-color: var(--accent-line); color: var(--accent); }
+.lp-level-recalled { border-color: var(--line-green); color: var(--green); }
+.lp-level-transfer { border-color: var(--line-amber); color: var(--amber); }
+.lp-book { border-top: 1px dashed var(--border); padding-top: 8px; margin-top: 8px; }
+.lp-book-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 12px; }
+.lp-book-t { font-weight: 500; color: var(--text); }
+.lp-counts { color: var(--text-3); font-size: 11px; }
+.lp-points { margin-top: 6px; display: flex; flex-direction: column; gap: 5px; }
+.lp-point { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; font-size: 12px; }
+.lp-q { color: var(--text); }
+.lp-meta { color: var(--text-3); font-size: 11px; }
+.weekly-lines { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; margin: 6px 0 8px; }
+.weekly-line b { font-weight: 500; color: var(--text); }
+.weekly-sec { margin-top: 8px; }
+.weekly-sec-t { font-size: 12px; font-weight: 500; color: var(--text); margin-bottom: 4px; }
+.weekly-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.weekly-q { color: var(--text); }
+.weekly-m { display: block; color: var(--text-3); font-size: 11px; }
