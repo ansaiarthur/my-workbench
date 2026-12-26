@@ -43,7 +43,7 @@ const SUITES = {
     'tools/perfStorage.test.mjs',
     'tools/migrationMarker.test.mjs'
   ],
-  zip: ['tools/zipStore.test.mjs'],
+  zip: ['tools/zipStore.test.mjs', 'tools/zipSecurity.test.mjs'],
   library: [
     'assets/js/lib/lruCache.test.mjs',
     'assets/js/views/library/study/scheduler.test.mjs',

@@ -1,0 +1,94 @@
+{
+  "generatedAt": "2026-12-26T01:10:02.423Z",
+  "mb": 48,
+  "results": [
+    {
+      "mode": "inspect",
+      "zipBytes": 1545958,
+      "uncompressedBytes": 50331648,
+      "compressedBytes": 1545806,
+      "baseline": {
+        "rssMB": 42,
+        "heapUsedMB": 5.6,
+        "arrayBuffersMB": 1.6,
+        "maxRssMB": 42
+      },
+      "after": {
+        "rssMB": 42,
+        "heapUsedMB": 5.6,
+        "arrayBuffersMB": 1.6,
+        "maxRssMB": 42
+      },
+      "deltaRssMB": 0,
+      "deltaMaxRssMB": 0,
+      "deltaArrayBuffersMB": 0,
+      "extra": "entryCount=1 totalUncompressed=50331648"
+    },
+    {
+      "mode": "full",
+      "zipBytes": 1545958,
+      "uncompressedBytes": 50331648,
+      "compressedBytes": 1545806,
+      "baseline": {
+        "rssMB": 42,
+        "heapUsedMB": 5.6,
+        "arrayBuffersMB": 1.6,
+        "maxRssMB": 42
+      },
+      "after": {
+        "rssMB": 90.8,
+        "heapUsedMB": 5.7,
+        "arrayBuffersMB": 49.6,
+        "maxRssMB": 90.8
+      },
+      "deltaRssMB": 48.8,
+      "deltaMaxRssMB": 48.8,
+      "deltaArrayBuffersMB": 48,
+      "extra": "entries=1 bytes=50331648"
+    },
+    {
+      "mode": "perentry",
+      "zipBytes": 1545958,
+      "uncompressedBytes": 50331648,
+      "compressedBytes": 1545806,
+      "baseline": {
+        "rssMB": 42.2,
+        "heapUsedMB": 5.6,
+        "arrayBuffersMB": 1.6,
+        "maxRssMB": 42.2
+      },
+      "after": {
+        "rssMB": 90.3,
+        "heapUsedMB": 5.7,
+        "arrayBuffersMB": 49.6,
+        "maxRssMB": 90.3
+      },
+      "deltaRssMB": 48.1,
+      "deltaMaxRssMB": 48.1,
+      "deltaArrayBuffersMB": 48,
+      "extra": "bytes=50331648"
+    },
+    {
+      "mode": "stream",
+      "zipBytes": 1545958,
+      "uncompressedBytes": 50331648,
+      "compressedBytes": 1545806,
+      "baseline": {
+        "rssMB": 42.1,
+        "heapUsedMB": 5.6,
+        "arrayBuffersMB": 1.6,
+        "maxRssMB": 42.1
+      },
+      "after": {
+        "rssMB": 49.5,
+        "heapUsedMB": 5.7,
+        "arrayBuffersMB": 6.4,
+        "maxRssMB": 58.2
+      },
+      "deltaRssMB": 7.4,
+      "deltaMaxRssMB": 16.1,
+      "deltaArrayBuffersMB": 4.8,
+      "extra": "bytes=50331648"
+    }
+  ]
+}

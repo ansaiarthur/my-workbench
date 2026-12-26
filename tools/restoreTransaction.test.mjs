@@ -137,6 +137,27 @@ function patchCentral(buf, entryIndex, fieldOffset, value) {
   return b;
 }
 
+/* 取中央目录第 entryIndex 个条目的起始偏移（用于读本地头偏移 / 改 16 位字段） */
+function centralOffsetOf(buf, entryIndex) {
+  const b = buf;
+  let eocd = -1;
+  for (let i = b.length - 22; i >= Math.max(0, b.length - 22 - 65535); i--) {
+    if (b.readUInt32LE(i) === 0x06054b50 && i + 22 + b.readUInt16LE(i + 20) === b.length) { eocd = i; break; }
+  }
+  let ptr = b.readUInt32LE(eocd + 16);
+  for (let i = 0; i < entryIndex; i++) {
+    const nl = b.readUInt16LE(ptr + 28), el = b.readUInt16LE(ptr + 30), cl = b.readUInt16LE(ptr + 32);
+    ptr += 46 + nl + el + cl;
+  }
+  return ptr;
+}
+function patchLocal(buf, entryIndex, fieldOffset, value) {
+  const b = Buffer.from(buf);
+  const localOffset = b.readUInt32LE(centralOffsetOf(b, entryIndex) + 42);
+  b.writeUInt32LE(value, localOffset + fieldOffset);
+  return b;
+}
+
 const mainZip = () => {
   /* 一个内容合法的最小备份（用于构造各种变体） */
   return makeZip([
@@ -283,6 +304,9 @@ async function main() {
     ['单文件解压后超过 512MB（中央目录声明）', patchCentral(goodZip, 0, 24, 600 * 1024 * 1024), /上限|大小|超过/],
     ['累计解压后超过 1GB（中央目录声明）', (() => { let b = goodZip; b = patchCentral(b, 1, 24, 400 * 1024 * 1024); b = patchCentral(b, 2, 24, 400 * 1024 * 1024); b = patchCentral(b, 3, 24, 400 * 1024 * 1024); return b; })(), /上限|大小|超过/],
     ['压缩比异常（中央目录声明 100MB / 实际很小）', patchCentral(goodZip, 0, 24, 100 * 1024 * 1024), /压缩比|炸弹/],
+    ['本地文件头 CRC 与中央目录不一致', patchLocal(goodZip, 0, 14, 12345), /本地文件头|CRC|ZIP/],
+    ['本地文件头文件名与中央目录不一致', (() => { const b = Buffer.from(goodZip); const lo = b.readUInt32LE(centralOffsetOf(b, 0) + 42); b.writeUInt16LE(0x6c, lo + 30); return b; })(), /本地文件名|ZIP/],
+    ['符号链接条目（Unix mode 0o120777）', (() => { const b = Buffer.from(goodZip); const c = centralOffsetOf(b, 0); b.writeUInt16LE((3 << 8) | 20, c + 4); b.writeUInt32LE((0o120777 << 16) >>> 0, c + 38); return b; })(), /符号链接|ZIP/],
     ['空 ZIP（只有目录条目）', makeZip([{ name: 'library/', data: '' }]), /没有任何|没有可恢复/]
   ];
   for (const [label, buf, re] of badCases) {

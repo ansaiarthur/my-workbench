@@ -143,7 +143,7 @@ my-workbench/
 ### 测试与检查（阶段 0 起）
 
 ```bash
-npm test                 # 全量单测（零依赖 runner，30 个文件 / 1982 断言）
+npm test                 # 全量单测（零依赖 runner，31 个文件 / 2101 断言）
 npm run test:storage     # 服务端数据层：dataStore / dataApi / 并发 / 单写者锁 / 恢复事务 / Repository 缓存 / 查询引擎 / 性能基准工具
 npm run test:zip         # ZIP 读写与安全边界
 npm run test:library     # 图书馆纯函数：study/ 全部 9 个模块（scheduler/locate/anchor/cardGen/cardManage/companion/quality/chapterEnd/reviewStats）+ LRU
@@ -153,6 +153,7 @@ npm run test:client      # 前端批量写入接入：1 次 /batch 代替 N 次 
 npm run test:cache       # CacheRegistry：统一失效入口单测 + 真实模块接线 + 静态扫描无孤立监听
 npm run test:settings    # 设置同步版本号/409 冲突：服务端语义 + 客户端多标签冲突/解决/持久化
 npm run perf:storage     # 存储性能基准（1k/10k/50k × 冷热 × 仓库/HTTP；临时目录，不碰 data/）
+npm run perf:zip         # ZIP 流式解压评估（inspect/full/perentry/stream 四种子进程内存峰值）
 npm run test:contracts   # manifest / data.summary() / backup.export() 信封契约
 npm run lint             # 全量 node --check 语法检查
 npm run build:check      # 入口 / index.html 引用 / ESM import 完整性
@@ -303,8 +304,10 @@ export const data = {
     校验失败当前数据一个字节都不改；切换/校验失败自动回滚；崩溃留下 journal（`<dataDir 父目录>/.mw-restore-journal-<scope>.json`），
     下次启动 `recoverInterruptedRestore` 自动回滚或清理。恢复期间 `dataGate` 关闭：其它 `/api/data/*` 请求一律 503，
     已在处理的请求先完成（等队列清空），恢复结束才放行。
-  - 校验包含：ZIP 结构/ZIP64/加密/压缩方式、条目数（≤10000）、单文件（≤512MB）/累计解压（≤1GB）/压缩比（≤200×）、
-    路径穿越/绝对路径/盘符/ADS/保留名、重复路径、目录文件冲突、路径白名单、CRC32、JSON 语法、manifest `dataVersion`、集合/设置结构。
+  - 校验包含（阶段 6 起阈值统一在 `zipStore.ZIP_LIMITS`，`inspectZip` / `readZip` 默认强制）：ZIP 结构/ZIP64/加密/压缩方式、
+    条目数（≤10000）、单文件（≤512MB）/累计解压（≤1GB）/压缩比（≤200×）、本地头 vs 中央目录一致性（含 bit3 数据描述符）、
+    路径穿越/绝对路径/盘符/UNC/ADS/保留名/`.` 段、重复路径、目录文件冲突、符号链接/特殊文件属性、路径白名单、CRC32、JSON 语法、
+    manifest `dataVersion`、集合/设置结构。
   - 恢复前快照：`data/backups/pre-restore-<时间>-<id>/`（回滚时也尽量保留）。
 - **设置**：`localStorage` 仍是**同步读写缓存**（`mw.shell` / `mw.module.*`），改动防抖 200ms 写透到
   `data/settings/*.json`；本地为空时从服务端回填。首屏主题由服务端注入 `<html data-theme>` 保证不闪。
@@ -429,6 +432,18 @@ export const data = {
   - 验证：`npm run check` 全绿（30 文件 / 1982 断言，新增 `tools/migrationMarker.test.mjs` 77 条）；`_probe86` **33/0**
     （基线 `2e4f8c2` 上 4 通过 / 7 失败 → 能检出特性）；`_probe79` ⑥ 按 5.4 语义更新（21/0）；详见
     `docs/PHASE-5-4-REPORT-20261226.md`。
+- **ZIP 安全 / 可靠性增强（阶段 6）**：
+  - `zipStore.ZIP_LIMITS`（10000 条 / 512MB / 1GB / 200×）是唯一阈值来源；`inspectZip` / `readZip` / `unzipToDirectory`
+    默认强制执行（`options.limits` 可覆盖），`restoreEngine.RESTORE_LIMITS === ZIP_LIMITS`。
+  - 本地文件头 vs 中央目录全字段一致性（文件名逐字节 / flags / method / versionNeeded / CRC / 大小；bit 3 数据描述符）；
+    数据区不得越过中央目录、不得重叠；ZIP64 定位器 / 扩展字段、`versionNeeded>20`、未支持 flags 明确拒绝。
+  - 路径安全下沉：`safeEntryRelPath` 全平台收紧（`.`/空段/控制字符/保留名/尾点空格），规范化后查重、目录文件冲突、
+    Unix 符号链接/FIFO/设备/socket 与 Windows 重解析点拒绝。
+  - 流式评估：`npm run perf:zip`（`tools/zipStreamEval.js` + `docs/perf-zip-stream-20261226.json`）；48MB 单条目
+    full ΔRSS 48.8MB / stream ΔmaxRSS 16.1MB；`readZip` 的 chunkSize 修复 2× 分配（96.1→48.0MB arrayBuffers）。
+    流式恢复流程未重写（评估结论与后续方案见 `docs/PHASE-6-REPORT-20261226.md` §4）。
+  - 验证：`npm run check` 全绿（31 文件 / 2101 断言，新增 `tools/zipSecurity.test.mjs` 113 条）；`restoreTransaction`
+    138→144；`_probe75` 39/0、`_probe86` 33/0。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

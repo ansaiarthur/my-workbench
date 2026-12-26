@@ -9,7 +9,7 @@
 |---|---|---|
 | `npm test` | 全量单测（`tools/run-tests.mjs`：storage / zip / library / notes / tasks / backup / security / client / cache / settings / tools 十一个套件） | 每次提交前 |
 | `npm run test:storage` | 服务端数据层：`dataStore`（路径安全/原子写）+ `dataApi`（接口）+ 并发写队列 + 单写者锁 + 恢复事务 + CollectionRepository（读缓存/写失败不污染）+ 查询引擎（ids/等值索引/排序缓存/500 组随机对拍）+ `perfStorage`（性能基准工具自测） | 改 `dataStore.js`、`dataApi.js`、`server.js`、`dataWriteQueue.js`、`dataDirLock.js`、`restoreEngine.js`、`collectionRepository.js`、`collectionQuery.js`、`tools/perf-storage.js`、备份恢复后 |
-| `npm run test:zip` | `zipStore.js` 读写与安全边界 | 改 `zipStore.js`、备份导入导出后 |
+| `npm run test:zip` | `zipStore.js` 读写与安全边界 + `zipSecurity.test.mjs` 113 条（阶段 6：阈值 / 本地头一致性 / 路径 / 特殊条目 / ZIP64 等） | 改 `zipStore.js`、备份导入导出后 |
 | `npm run test:backup` | 模块备份脱敏（apiKey/tavilyKey）+ 随手记设置随备份导出/导入 | 改 `backupProvider.js`、`views/notes/backup.js`、`secrets.js` 后 |
 | `npm run test:security` | 网页抓取 SSRF 防护：IP 分类 / DNS 全地址校验 / pinned lookup / DNS rebinding / 重定向重校验 / 代理边界 | 改 `webFetchGuard.js`、`server.js` 的 `/api/web/fetch` 后 |
 | `npm run test:client` | 前端批量写入接入：`storage.setCardsState` / `putCards`、`noteStore` reorder/ensureOrder/purgeAll/importJSON、`taskStore.replaceAll`（内存假后端 + 请求计数，断言 1 次 `/batch` 代替 N 次 PUT/DELETE） | 改 `assets/js/lib/storage.js`、`noteStore.js`、`views/tasks/taskStore.js`、`views/library/reader.js` 的写路径后 |
@@ -28,6 +28,7 @@ CI：`.github/workflows/ci.yml`（push / PR 自动跑 lint、contracts、tests�
 | 脚本 | 用途 | 说明 |
 |---|---|---|
 | `perf-storage.js`（`npm run perf:storage`） | 存储性能基准（阶段 4.7） | 在 `os.tmpdir()` 生成 1k/10k/50k 条 cards + tasks；仓库层 + HTTP 层；冷/热查询、单条 PUT、100 条 batch patch、JSON 体积、内存；每规模独立子进程（seed → 全新 measure，`--expose-gc`）。`--json [path]` 写完整结果；默认不写仓库文件。结果见 `docs/perf-storage-20261225.json` + `docs/PHASE-4-7-REPORT-20261225.md`；冒烟：`node tools/perf-storage.js --scales 200 --warmup 1 --reps 2 --cold 1 --writes 1` |
+| `zipStreamEval.js`（`npm run perf:zip`） | ZIP 流式解压评估（阶段 6） | 48MB 合成 deflate 条目，四个独立子进程对比 `inspect` / `full`（readZip）/ `perentry` / `stream`（createInflateRaw）的内存峰值；结果写 `docs/perf-zip-stream-20261226.json` |
 | `cdp-run.js` | 用 CDP 在真实时间跑探针页 | `node tools/cdp-run.js "<url>" [timeoutMs]`；需先启动 `node server.js`（默认 8761）与 Edge |
 | `cdp-ui-matrix.js` | 30 屏 UI 截图矩阵 + 横向溢出/JS 错误检查 | 1280/1440/1920 × 浅/深 × 5 Tab；输出 `screenshots/ui-optimization/` |
 | `perf-baseline.js` | M1 性能基线采集（读 `performance` 埋点） | 结果见 `docs/perf-baseline-20261210.json`、`SELF-TEST.md` |

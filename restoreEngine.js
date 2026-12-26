@@ -58,19 +58,10 @@ const { SERVER_LOCK_NAME } = require('./dataDirLock.js');
 
 const DATA_VERSION = 1;
 
-/* 恢复/导入的资源上限（阶段 2 的「最小校验」，阶段 6 会在 zipStore 层进一步统一）。
-   取值依据（个人本地应用的真实备份）：
-     · 条目数：一本书 = 1 文件 + 1 封面 + 1 索引 + 若干集合；1000 本书约 3000 条目，10000 留余量；
-     · 单文件解压：与流式上传上限一致（512MB）——一本书不可能更大；
-     · 累计解压：1GB —— 个人书库（几十到几百 MB）足够，超过视为异常包；
-     · 压缩比：JSON 文本通常 5–20 倍，EPUB/图片/字体本身已压缩约 1 倍；200 倍留足余量，
-       能挡住「1MB → 1GB」这类典型压缩炸弹。 */
-const RESTORE_LIMITS = {
-  maxEntries: 10000,
-  maxSingleUncompressed: 512 * 1024 * 1024,
-  maxTotalUncompressed: 1024 * 1024 * 1024,
-  maxCompressionRatio: 200
-};
+/* 恢复/导入的资源上限：阶段 6 起唯一定义在 zipStore.ZIP_LIMITS（inspectZip / readZip 默认就强制），
+   这里直接复用同一个冻结对象——不再维护第二套数字，避免「预检一套、解压另一套」漂移。
+   下面 validateBackupZip 里的同阈值检查保留（zipStore 会先拦），作为恢复层的可读报错兜底。 */
+const RESTORE_LIMITS = zipStore.ZIP_LIMITS;
 
 const JOURNAL_PREFIX = '.mw-restore-journal-';
 const SIDE_PREFIX = '.mw-restore-';

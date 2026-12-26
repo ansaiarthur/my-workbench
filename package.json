@@ -19,6 +19,7 @@
     "test:cache": "node tools/run-tests.mjs cache",
     "test:settings": "node tools/run-tests.mjs settings",
     "perf:storage": "node --expose-gc tools/perf-storage.js",
+    "perf:zip": "node --expose-gc tools/zipStreamEval.js",
     "test:contracts": "node tools/check-module-contracts.mjs",
     "lint": "node tools/check-syntax.mjs",
     "build:check": "node tools/check-build.mjs",
