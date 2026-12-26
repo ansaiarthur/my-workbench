@@ -197,6 +197,33 @@ const FEYNMAN_DIAGNOSIS_2 = {
   understandingReason: '能正确解释核心机制',
   goalMet: true
 };
+/* 阶段 4：主动回忆的 AI 回答质量评估（Prompt 里有【用户的回忆】标记）。
+   专用模型名 recall-*-mock 钉死分支，供 _probe93 验「不同评估 → 不同调度」；
+   普通模型名只要带标记也返回默认 partial（和真实使用同一个模型名的场景一致）。 */
+const isRecallAssessRequest = msgs => (Array.isArray(msgs) ? msgs : [])
+  .some(m => typeof m?.content === 'string' && m.content.includes('【用户的回忆】'));
+const RECALL_ASSESS = {
+  'recall-partial-mock': {
+    quality: 'partial', covered: ['先尝试回忆再看答案'], missed: ['回忆越费力记得越牢'],
+    note: '方向对，但还差「为什么更牢」这一层。', uncertain: false, confidence: 'medium'
+  },
+  'recall-good-mock': {
+    quality: 'good', covered: ['先尝试回忆再看答案', '回忆越费力记得越牢'], missed: [],
+    note: '核心意思说对了。', uncertain: false, confidence: 'high'
+  },
+  'recall-strong-mock': {
+    quality: 'strong', covered: ['先尝试回忆再看答案', '回忆越费力记得越牢'], missed: [],
+    note: '准确流畅，能用自己的话解释。', uncertain: false, confidence: 'high'
+  },
+  'recall-transfer-mock': {
+    quality: 'transfer', covered: ['先尝试回忆再看答案', '回忆越费力记得越牢'], missed: [],
+    note: '还能举出新的例子，迁移得很好。', uncertain: false, confidence: 'high'
+  },
+  'recall-uncertain-mock': {
+    quality: 'partial', covered: ['先尝试回忆再看答案'], missed: [],
+    note: '信息不足，不太确定。', uncertain: true, confidence: 'low'
+  }
+};
 /* 回退路径用：模型不调工具时，正文里带一段 ```json 代码块 */
 const companionBlock = data => '好的，结果如下：\n\n```json\n' + JSON.stringify(data, null, 2) + '\n```\n';
 
@@ -238,7 +265,8 @@ const server = http.createServer((req, res) => {
         roles: (payload.messages || []).map(m => m.role).join(','),
         /* 陪读请求的类型判定也记进日志，探针能直接断言「这次打的是提问还是评估」，
            不必去正则翻 messages 全文 */
-        kind: isAssessRequest(payload.messages) ? 'companion-assess' : 'companion-ask',
+        kind: isRecallAssessRequest(payload.messages) ? 'recall-assess'
+          : (isAssessRequest(payload.messages) ? 'companion-assess' : 'companion-ask'),
         messages: payload.messages || []
       });
       /* Agent 测试：第一次带 tools 且还没有 tool 结果时，返回一次 web_search 调用 */
@@ -331,6 +359,14 @@ const server = http.createServer((req, res) => {
         return sendToolCall('submit_json', isAssessRequest(payload.messages) ? COMPANION_ASSESS
           : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA));
       }
+      /* 阶段 4：主动回忆评估（按模型名钉死 quality；普通模型带【用户的回忆】标记也走评估） */
+      if (RECALL_ASSESS[payload.model] && payload.tools) {
+        return sendToolCall('submit_json', RECALL_ASSESS[payload.model]);
+      }
+      /* recall-bad-mock：故意既不调工具也不给 JSON（验 AI 失败时回答不丢、仍可自评） */
+      if (isRecallAssessRequest(payload.messages) && payload.tools && payload.model !== 'recall-bad-mock') {
+        return sendToolCall('submit_json', RECALL_ASSESS['recall-partial-mock']);
+      }
       /* card-gen-bad / companion-bad 故意无视 tools：既不调工具，正文也不是 JSON。
          这样工具路径与回退路径都会走到「提取失败 → 重试 → 抛错」，正是要验的场景。 */
       const answer = payload.model === 'slow-model' ? SLOW_ANSWER
@@ -346,6 +382,8 @@ const server = http.createServer((req, res) => {
             ? (isFeynmanRound2(payload.messages) ? FEYNMAN_DIAGNOSIS_2 : FEYNMAN_DIAGNOSIS)
             : (isAssessRequest(payload.messages) ? COMPANION_ASSESS
               : (payload.model === 'guide-summary-mock' ? GUIDE_SUMMARY : GUIDE_DATA)))
+        : isRecallAssessRequest(payload.messages) && payload.model !== 'recall-bad-mock'
+          ? companionBlock(RECALL_ASSESS[payload.model] || RECALL_ASSESS['recall-partial-mock'])
         : ANSWER;
       if (payload.stream === false) {
         return json(200, { id: 'mock', choices: [{ index: 0, message: { role: 'assistant', content: answer } }] });

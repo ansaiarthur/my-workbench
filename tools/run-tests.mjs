@@ -58,6 +58,10 @@ const SUITES = {
     'assets/js/views/library/study/chapterGuide.test.mjs',
     'assets/js/views/library/study/feynman.test.mjs',
     'assets/js/views/library/study/cardSchema.test.mjs',
+    'assets/js/views/library/study/recallSchedule.test.mjs',
+    'assets/js/views/library/study/recallAssess.test.mjs',
+    'assets/js/views/library/study/recallHints.test.mjs',
+    'assets/js/views/library/study/elaboration.test.mjs',
     'tools/aiContext.test.mjs'
   ],
   notes: [

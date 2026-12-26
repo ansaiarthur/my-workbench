@@ -519,6 +519,22 @@ export const data = {
     #cfExample #cfCf #cfImp`；调度字段不动。
   - 验证：`npm run check` 全绿（lint 327 / 36 文件 2398 断言，`cardSchema.test.mjs` 39）；新 `_probe92` **34/0**；
     回归 41=10/0、51=33/0、52=27/0、52d=22/0、90=50/0、91=45/0；详见 `docs/LIBRARY-AI-PHASE-3-REPORT-20261226.md`。
+- **图书馆 AI 学习体验重构 · 阶段 4：实现记忆强化引擎**：
+  - 新 `study/recallSchedule.js`：可配置阶梯 **1→3→7→16→35 天**（`study.memory.ladder`）、`ladderStep` 档位、
+    `scheduleDecision/scheduleRecall`（again→第 1 天 / partial 退一档 / good 进一档 / strong·transfer 进两档 /
+    长期逾期最多进一档）、`combineRecallOutcome`（自评+AI 取更保守，AI 不确定以自评为主）、`buildDailyQueue`
+    （逾期→重点→失败次数→due；默认每日 **3** 张可调，`rest` 保留不隐藏）、`snoozeCard`、`buildReviewLog`。
+  - 新 `study/recallAssess.js`（语义评估 Prompt + 五档 quality + uncertain）、`study/recallHints.js`（方向→结构→关键词 3 级提示）、
+    `study/elaboration.js`（解释现象 / 已有知识的关系 / 反事实推演；成功回忆才给 1 个，可换角度）。
+  - `review.js` 队列重写：答案默认隐藏 → 文字回忆 → 逐级提示 → AI 评估 → 参考答案 → 5 档自评 → 阶梯调度 → 完成页；
+    「显示答案」未尝试 → 明确不算成功（`mode:'peek'`，again / 1 天）；AI 失败不丢回答、可重试；
+    完成页明示「还有 N 张到期…没有隐藏」；`reviewLogs` 扩为独立复习记录（userAnswer / selfRating / aiAssessment /
+    outcome / intervalBefore·After / dueAfter / step / overdue / hintsUsed / elaboration）。
+  - 设置页新「复习与记忆」组（`#memDailyGoal` / `#memLadder`）+「删除全部复习记录」；`serverAdapter.listReviewLogs()`
+    无参修复（服务端模式原来 0 条）。
+  - 验证：`npm run check` 全绿（lint 336 / 40 文件 2449 断言，+4 文件 51 条）；新 `_probe93` **84/0**（含刷新后记录仍在 →
+    删除）；回归 39=44/0（按阶段 4 语义更新）、41=10/0、51=33/0、52=27/0、52d=22/0、90=50/0、91=45/0、92=34/0；
+    `cdp-ui-matrix8 --quick` 18/18；详见 `docs/LIBRARY-AI-PHASE-4-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

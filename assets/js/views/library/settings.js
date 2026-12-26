@@ -27,6 +27,13 @@ export const LIBRARY_SETTINGS_DEFAULTS = {
       everyNSections: { enabled: false, n: 8 },
       dwellTime: { enabled: false, ms: 90000 },
       strategy: 'nextChapter'
+    },
+    /* 阶段 4 · 记忆强化引擎（可配置、可调整的初始策略，不是写死的日期）：
+       ladder = 初始成功复习节奏（天）；dailyGoal = 每日重点复习量（1–20，建议 1–3）。
+       用户可在「设置 → 复习与记忆」里改；读取处统一走 recallSchedule.normalizeLadder/clampDailyGoal。 */
+    memory: {
+      ladder: [1, 3, 7, 16, 35],
+      dailyGoal: 3
     }
   }
 };

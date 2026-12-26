@@ -9,6 +9,7 @@ import {
   AI_PRIVACY_NOTE, AI_MODE_LABELS, AI_MODE_NOTES, AI_CHAPTER_LIMIT,
   buildChatContext, contextPromptSection, modelInfo
 } from '../../lib/aiContext.js';
+import { normalizeLadder, clampDailyGoal } from './study/recallSchedule.js';
 
 /* 默认只有两个技能：阅读向导（系统提示词）+ 生成思维导图（可启用/关闭）。
    旧版内置的 6 个预设会在 ensureSkills 里清理，用户自建技能保留。 */
@@ -699,6 +700,10 @@ const PRESETS = {
 };
 export function mountSettings(root) {
   const s = settings.get();
+  /* 阶段 4：每日重点复习量 / 间隔阶梯（可配置的初始策略） */
+  const memRaw = (s.study && s.study.memory) || {};
+  const memLadder = normalizeLadder(memRaw.ladder);
+  const memGoal = clampDailyGoal(memRaw.dailyGoal);
   /* 每组设置统一「左标题/说明 + 右控件」两列；组间只用细分隔线，避免层层卡片。 */
   root.innerHTML = `
     <div class="set-page">
@@ -754,6 +759,24 @@ export function mountSettings(root) {
                 <p class="hint set-under-hint">关掉后不会自动出现；随时可以在「陪读」面板点「现在问我」手动开始多题陪读（保留）。</p>
               </div>
             </details>
+          </div>
+        </section>
+
+        <section class="set-group" id="setGroupMemory">
+          <div class="set-group-info">
+            <h3 class="set-group-title">复习与记忆</h3>
+            <p class="set-group-desc">主动回忆的每日重点量与间隔阶梯。间隔会按每次回忆表现动态调整，不是写死的日期。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-fields set-fields--memory">
+              <label class="field"><span>每日重点复习量（1–20）</span><input id="memDailyGoal" type="number" min="1" max="20" step="1" value="${esc(String(memGoal))}"></label>
+              <label class="field"><span>间隔阶梯（天，逗号分隔）</span><input id="memLadder" value="${esc(memLadder.join(', '))}"></label>
+            </div>
+            <p class="hint">默认 1 → 3 → 7 → 16 → 35 天。想不起回到第 1 天；想起一部分退一档；基本想起进一档；清楚解释 / 能举例迁移进两档（封顶）。超出每日重点的到期卡片留在后续队列，不会丢。</p>
+            <p class="hint">你的回忆回答与 AI 评估只保存在本机。点「提交我的回忆」时，问题、参考答案和你的回答会发送到当前配置的模型服务；不点就不会发送。</p>
+            <div class="set-btn-row">
+              <button class="btn sm" data-act="clear-review-logs">删除全部复习记录…</button>
+            </div>
           </div>
         </section>
 
@@ -868,27 +891,56 @@ export function mountSettings(root) {
       };
       inp.click();
     }
+    if (act === 'clear-review-logs') {
+      try {
+        const logs = await storage.listReviewLogs();
+        if (!logs.length) { toast('还没有复习记录', 'warn'); return; }
+        const yes = await confirmBox('删除全部复习记录？',
+          `将删除 ${logs.length} 条复习记录（包括你写下的回忆回答、自评和 AI 评估）。卡片与间隔进度不受影响；此操作不可撤销。`);
+        if (!yes) return;
+        for (const l of logs) await storage.deleteReviewLog(l.id);
+        toast(`已删除 ${logs.length} 条复习记录`, 'ok');
+      } catch (e) { toast('删除失败：' + (e && e.message ? e.message : e), 'warn'); }
+    }
   };
-  root.onchange = () => collectSettings();
+  root.onchange = () => {
+    collectSettings();
+    /* 把清洗后的配置回填到输入框（非法阶梯会回退默认值，用户能立刻看到） */
+    const m = settings.get().study?.memory || {};
+    const lg = document.getElementById('memLadder');
+    if (lg) lg.value = normalizeLadder(m.ladder).join(', ');
+    const dg = document.getElementById('memDailyGoal');
+    if (dg) dg.value = String(clampDailyGoal(m.dailyGoal));
+  };
 }
 function collectSettings() {
   const g = id => document.getElementById(id);
   if (!g('chatUrl')) return;
   const cur = settings.get();
+  const hasMem = !!(g('memDailyGoal') || g('memLadder'));
   settings.save({
     chat: { baseUrl: g('chatUrl').value.trim(), model: g('chatModel').value.trim(), apiKey: g('chatKey').value, temperature: +g('chatTemp').value || 0.3, maxTokens: +g('chatMax').value || 2048 },
     webSearch: { enabled: g('webEnabled').checked, tavilyKey: g('webTavily').value.trim() },
     /* 陪读开关：只在控件存在时覆盖，避免没渲染这段的页面把已有配置冲成 undefined */
-    ...(g('compEnabled') ? {
+    ...((g('compEnabled') || hasMem) ? {
       study: {
         ...(cur.study || {}),
-        trigger: {
-          ...(cur.study?.trigger || {}),
-          chapterEnd: {
-            ...(cur.study?.trigger?.chapterEnd || {}),
-            enabled: g('compEnabled').checked
+        ...(g('compEnabled') ? {
+          trigger: {
+            ...(cur.study?.trigger || {}),
+            chapterEnd: {
+              ...(cur.study?.trigger?.chapterEnd || {}),
+              enabled: g('compEnabled').checked
+            }
           }
-        }
+        } : {}),
+        ...(hasMem ? {
+          memory: {
+            ...(cur.study?.memory || {}),
+            ...(g('memDailyGoal') ? { dailyGoal: clampDailyGoal(g('memDailyGoal').value) } : {}),
+            ...(g('memLadder') ? { ladder: normalizeLadder(g('memLadder').value) } : {})
+          }
+        } : {})
       }
     } : {})
   });

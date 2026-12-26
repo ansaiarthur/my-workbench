@@ -185,7 +185,9 @@ export const ServerAdapter = {
   },
   getCards: ids => byIds('cards', ids),
 
-  listReviewLogs: cardId => listAll('reviewLogs', 'cardId:' + cardId),
+  /* 阶段 4 修复：不传 cardId 时要读「全部复习记录」（统计 / 清空学习记录用）。
+     原实现无参时拼出 filter=cardId:undefined → 永远 0 条（IDB 路径无参是 getAll）。 */
+  listReviewLogs: cardId => listAll('reviewLogs', cardId ? 'cardId:' + cardId : undefined),
   putReviewLog: rec => putCol('reviewLogs', rec),
   deleteReviewLog: id => delCol('reviewLogs', id),
 
