@@ -129,12 +129,16 @@ try {
   }
   await rejects('inDataRoot: 拒绝 NUL 字符', () => inDataRoot(root, 'a\0b'), /NUL|空字符/);
   await rejects('inDataRoot: 拒绝 NTFS 备用数据流（段内冒号）', () => inDataRoot(root, 'library/books.json:hidden'), /冒号|备用数据流/);
-  for (const bad of ['.', './', '.\\']) {
+  for (const bad of ['.', './']) {
     await rejects(`inDataRoot: 拒绝指向根目录本身 ${JSON.stringify(bad)}`, () => inDataRoot(root, bad), /根目录/);
   }
   await rejects('inDataRoot: 拒绝非字符串根目录', () => inDataRoot(null, 'x.json'), /字符串/);
   await rejects('inDataRoot: 根目录不存在时抛中文错', () => inDataRoot(path.join(base, 'ghost-root'), 'x.json'), /根目录不存在/);
   if (process.platform === 'win32') {
+    /* 反斜杠的「根目录本身」写法只有 Windows 有语义；Linux（CI 是 ubuntu-latest）上 '.\' 只是普通文件名 */
+    for (const bad of ['.\\']) {
+      await rejects(`inDataRoot: 拒绝指向根目录本身 ${JSON.stringify(bad)}`, () => inDataRoot(root, bad), /根目录/);
+    }
     for (const bad of ['CON', 'nul.json', 'COM1', 'LPT9.txt', 'con.']) {
       await rejects(`inDataRoot: 拒绝 Windows 保留设备名 ${JSON.stringify(bad)}`, () => inDataRoot(root, bad), /保留|设备名/);
     }
