@@ -74,7 +74,7 @@ globalThis.__guideState = {
 
 const G = await import(pathToFileURL(path.join(HERE, 'chapterGuide.js')).href);
 const {
-  guideState, buildGuideSignals, guideSignalCounts, buildGuideMessages, normalizeGuide,
+  guideState, buildGuideSignals, guideSignalCounts, buildGuideMessages, normalizeGuide, buildWeakPointSignals,
   startChapterGuide, assessGuideAnswer, seedPracticeFromAnswer, retryGuide, finishGuide, skipGuide, resetGuide,
   startFollowUp, correctUnderstanding, decideCard, effectiveUnderstanding
 } = G;
@@ -117,15 +117,31 @@ const DX2 = {
   eq('signals: 笔记优先用 note 字段', s.notes, ['我的笔记', '摘录一句话']);
   eq('signals: 学习素材', s.materials, ['AI 延伸讨论的一段']);
   eq('signals: 只取 user 的提问（不含 AI 回答）', s.questions, ['为什么先回忆更有效？', '那间隔多久复习？']);
-  eq('signals: counts', guideSignalCounts(s), { highlights: 2, notes: 2, materials: 1, questions: 2 });
+  eq('signals: counts', guideSignalCounts(s), { highlights: 2, notes: 2, materials: 1, questions: 2, weakPoints: 0 });
 
   const empty = buildGuideSignals({ annotations: [], chat: [], chapterTitle: '第一章' });
-  eq('signals: 空输入 → 四个空数组', empty, { highlights: [], notes: [], materials: [], questions: [] });
-  eq('signals: 空 counts 全 0', guideSignalCounts(empty), { highlights: 0, notes: 0, materials: 0, questions: 0 });
+  eq('signals: 空输入 → 五个空数组', empty, { highlights: [], notes: [], materials: [], questions: [], weakPoints: [] });
+  eq('signals: 空 counts 全 0', guideSignalCounts(empty), { highlights: 0, notes: 0, materials: 0, questions: 0, weakPoints: 0 });
   eq('signals: 无 chapterTitle 时不过滤', buildGuideSignals({ annotations: [{ kind: 'highlight', text: 'x' }] }).highlights, ['x']);
 
   const many = Array.from({ length: 9 }, (_, i) => ({ kind: 'highlight', chapter: 'C', text: 'h' + i }));
   eq('signals: highlights 最多 6 条（取最近）', buildGuideSignals({ annotations: many, chapterTitle: 'C' }).highlights.length, 6);
+
+  /* 阶段 7 补丁：薄弱点信号（阶段 4 起有数据：lapses/partialCount/lastOutcome） */
+  const weakCards = [
+    { id: 'w1', question: '从没失败过的卡', lapses: 0, partialCount: 0, chapterTitle: '第一章' },
+    { id: 'w2', question: '上次只想起来一部分', lapses: 0, partialCount: 1, lastOutcome: 'partial', chapterTitle: '第二章' },
+    { id: 'w3', question: '反复答错的卡', lapses: 3, partialCount: 2, lastOutcome: 'again', chapterTitle: '第一章' },
+    { id: 'w4', question: '同章薄弱卡', lapses: 1, partialCount: 0, lastOutcome: 'again', chapterTitle: '第一章' }
+  ];
+  const wp = buildWeakPointSignals(weakCards, { chapterTitle: '第一章' });
+  eq('weakPoints: 只取失败/不完整过的卡（同章优先，失败次数多优先）', wp, ['反复答错的卡', '同章薄弱卡', '上次只想起来一部分']);
+  eq('weakPoints: 没失败过的卡不进信号', wp.includes('从没失败过的卡'), false);
+  eq('weakPoints: 空输入 → []', buildWeakPointSignals(null), []);
+  eq('weakPoints: limit 生效', buildWeakPointSignals(weakCards, { limit: 1 }).length, 1);
+  eq('weakPoints: 进入 buildGuideSignals 且最多 5 条',
+    buildGuideSignals({ weakPoints: ['a', 'b', 'c', 'd', 'e', 'f'] }).weakPoints.length, 5);
+  eq('weakPoints: counts 统计', guideSignalCounts(buildGuideSignals({ weakPoints: ['a', 'b'] })).weakPoints, 2);
 }
 
 /* ══════════ 2. normalizeGuide ══════════ */
@@ -151,7 +167,7 @@ const DX2 = {
   const msgs = buildGuideMessages({
     bookTitle: '测试书', chapterTitle: '第一章', headings: ['小节甲'],
     text: '正文内容 ABC', truncated: false,
-    signals: { highlights: ['高亮一'], notes: ['笔记一'], materials: ['素材一'], questions: ['问题一'] }
+    signals: { highlights: ['高亮一'], notes: ['笔记一'], materials: ['素材一'], questions: ['问题一'], weakPoints: ['薄弱一'] }
   });
   eq('prompt: 两条消息（system + user）', msgs.length, 2);
   const sys = msgs[0].content, user = msgs[1].content;
@@ -160,6 +176,7 @@ const DX2 = {
   ok('prompt: 要求 goal（简单的话说明练习目标）', /goal/.test(sys));
   ok('prompt: 正文与书名/章节进入 user', user.includes('正文内容 ABC') && user.includes('测试书') && user.includes('第一章'));
   ok('prompt: 四类读者关注都进入 user', user.includes('高亮一') && user.includes('笔记一') && user.includes('素材一') && user.includes('问题一'));
+  ok('prompt: 薄弱点信号进入 user', user.includes('最近回忆薄弱') && user.includes('薄弱一'));
   ok('prompt: 含「读者关注」小节', user.includes('【读者关注（本轮实际可用的上下文）】'));
   const none = buildGuideMessages({ bookTitle: 'b', chapterTitle: 'c', headings: [], text: 't', truncated: true, signals: {} });
   ok('prompt: 无信号时写「暂无」占位', none[1].content.includes('暂无'));

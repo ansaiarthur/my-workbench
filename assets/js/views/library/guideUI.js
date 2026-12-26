@@ -9,7 +9,7 @@ import { state, data } from './state.js';
 import { storage } from '../../lib/storage.js';
 import {
   guideState, startChapterGuide, assessGuideAnswer, seedPracticeFromAnswer,
-  skipGuide, finishGuide, retryGuide, resetGuide, guideSignalCounts,
+  skipGuide, finishGuide, retryGuide, resetGuide, guideSignalCounts, buildWeakPointSignals,
   startFollowUp, correctUnderstanding, decideCard, effectiveUnderstanding
 } from './study/chapterGuide.js';
 import { UNDERSTANDING_LEVELS, UNDERSTANDING_LABELS, UNDERSTANDING_NOTES } from './study/feynman.js';
@@ -52,6 +52,12 @@ export async function runChapterGuide({ chapterIndex, chapterTitle, bookTitle } 
     const idx = chapterIndex ?? state.sectionIndex ?? 0;
     let annotations = [];
     try { annotations = await data.annotations(state.bookId); } catch { /* 读不到标注不阻断引导 */ }
+    /* 阶段 7 补丁：薄弱点信号（阶段 4 起有数据：卡片 lapses/partialCount/lastOutcome） */
+    let weakPoints = [];
+    try {
+      const cards = await storage.listCards(state.bookId);
+      weakPoints = buildWeakPointSignals(cards, { chapterTitle: chapterTitle ?? state.chapter ?? '' });
+    } catch { /* 读不到卡片不阻断引导 */ }
     await startChapterGuide({
       bookId: state.bookId,
       chapterIndex: idx,
@@ -60,6 +66,7 @@ export async function runChapterGuide({ chapterIndex, chapterTitle, bookTitle } 
       anchor: state.pending?.text,
       annotations,
       chat: state.chat || [],
+      weakPoints,
       onPhase
     });
     /* 阶段 5：把最近的「待理解问题」记到 meta，首页「今天的学习」可以显示（只读投影） */
@@ -113,7 +120,7 @@ function guideInnerHTML() {
 function guideContextHTML() {
   const c = guideSignalCounts(guideState.signals);
   const sig = guideState.signals
-    ? ` + 本章标注 ${c.highlights} · 笔记 ${c.notes} · 素材 ${c.materials} · 你的提问 ${c.questions}`
+    ? ` + 本章标注 ${c.highlights} · 笔记 ${c.notes} · 素材 ${c.materials} · 你的提问 ${c.questions} · 薄弱点 ${c.weakPoints}`
     : '';
   const mi = modelInfo(librarySettings.get().chat);
   return `<div class="companion-ctx guide-ctx" title="${esc(AI_PRIVACY_NOTE)}">本轮上下文：本章正文节选${sig} · ${esc(mi.label)} · 不联网</div>`;

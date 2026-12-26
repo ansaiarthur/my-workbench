@@ -29,7 +29,7 @@ export const guideState = {
   userUnderstanding: null,   // 用户修正后的理解状态（null = 未修正，用 AI 的判断）
   goalMet: null,
   cardDecision: null,   // null | 'created' | 'declined'
-  signals: null,        // 本轮真实带上的「读者关注」：{ highlights[], notes[], materials[], questions[] }
+  signals: null,        // 本轮真实带上的「读者关注」：{ highlights[], notes[], materials[], questions[], weakPoints[] }
   reason: null
 };
 
@@ -52,7 +52,7 @@ const txt = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
 /* annotations：data.annotations(bookId) 的列表（含 kind='material' 的学习素材）
    chat：state.chat（本轮 AI 对话；用户消息即「问过的问题」）
    chapterTitle：尽量限定在本章；没有 chapter 字段的旧标注不排除。 */
-export function buildGuideSignals({ annotations = [], chat = [], chapterTitle = '' } = {}) {
+export function buildGuideSignals({ annotations = [], chat = [], chapterTitle = '', weakPoints = [] } = {}) {
   const arr = Array.isArray(annotations) ? annotations : [];
   const inCh = a => !chapterTitle || !a.chapter || a.chapter === chapterTitle;
   const highlights = arr
@@ -67,7 +67,9 @@ export function buildGuideSignals({ annotations = [], chat = [], chapterTitle = 
   const questions = (Array.isArray(chat) ? chat : [])
     .filter(m => m && m.role === 'user' && txt(m.content))
     .slice(-5).map(m => clamp(txt(m.content), 160));
-  return { highlights, notes, materials, questions };
+  const weak = (Array.isArray(weakPoints) ? weakPoints : [])
+    .map(x => clamp(txt(x), 120)).filter(Boolean).slice(0, 5);
+  return { highlights, notes, materials, questions, weakPoints: weak };
 }
 
 export function guideSignalCounts(signals) {
@@ -76,8 +78,26 @@ export function guideSignalCounts(signals) {
     highlights: (s.highlights || []).length,
     notes: (s.notes || []).length,
     materials: (s.materials || []).length,
-    questions: (s.questions || []).length
+    questions: (s.questions || []).length,
+    weakPoints: (s.weakPoints || []).length
   };
+}
+
+/* 阶段 7 补丁：薄弱点信号 —— 阶段 1 当时写「暂无数据来源」，阶段 4 之后有了：
+   卡片上的 lapses / partialCount / lastOutcome（again|partial）就是「回忆失败或不完整」的证据。
+   取最多 5 条（同章的排前面，失败次数多的排前面）。不传卡片 → 空数组，不影响旧调用。 */
+export function buildWeakPointSignals(cards = [], { chapterTitle = '', limit = 5 } = {}) {
+  const arr = (Array.isArray(cards) ? cards : []).filter(c => {
+    if (!c) return false;
+    const fails = (Number(c.lapses) || 0) + (Number(c.partialCount) || 0);
+    return fails > 0 || c.lastOutcome === 'partial' || c.lastOutcome === 'again';
+  });
+  const score = c => (Number(c.lapses) || 0) + (Number(c.partialCount) || 0)
+    + (c.lastOutcome === 'again' ? 1 : 0) + (c.lastOutcome === 'partial' ? 0.5 : 0);
+  const sameChapter = c => (!chapterTitle || c.chapterTitle === chapterTitle) ? 1 : 0;
+  arr.sort((a, b) => (sameChapter(b) - sameChapter(a)) || (score(b) - score(a))
+    || ((Number(b.lastReviewedAt) || 0) - (Number(a.lastReviewedAt) || 0)));
+  return arr.slice(0, Math.max(1, limit)).map(c => clamp(txt(c.question), 120)).filter(Boolean);
 }
 
 /* ---------- Prompt ---------- */
@@ -86,7 +106,7 @@ export function buildGuideMessages({ bookTitle, chapterTitle, headings, text, tr
 要求：
 - 只提 1 个问题（question），不要一次出多题；问题要能用一两句话、用自己的话回答
 - 不要考需要背精确数字或专有名词的题，要考「为什么」和「怎么用」
-- 优先选与【读者关注】相关的内容（读者问过的问题 / 划选 / 笔记 / 学习素材）
+- 优先选与【读者关注】相关的内容（读者问过的问题 / 划选 / 笔记 / 学习素材 / 最近回忆薄弱的知识点）
 - 没有明显值得验证的知识点时，question 留空字符串，只写一句 summary（简短章节总结），不要硬出题
 - focus 写这个问题想考什么（一句短语）
 - goal 用一句简单的话告诉读者这次练习要理解什么（不要术语堆砌）
@@ -100,6 +120,7 @@ export function buildGuideMessages({ bookTitle, chapterTitle, headings, text, tr
   if (s.notes?.length) lines.push('- 笔记/摘录：' + s.notes.map((x, i) => `${i + 1}) ${x}`).join(' '));
   if (s.materials?.length) lines.push('- 学习素材：' + s.materials.map((x, i) => `${i + 1}) ${x}`).join(' '));
   if (s.questions?.length) lines.push('- 读者问过：' + s.questions.map((x, i) => `${i + 1}) ${x}`).join(' '));
+  if (s.weakPoints?.length) lines.push('- 最近回忆薄弱（复习答错 / 只想起一部分）：' + s.weakPoints.map((x, i) => `${i + 1}) ${x}`).join(' '));
   const user = `书名：《${bookTitle || '未命名'}》
 章节：${chapterTitle || '当前章节'}
 ${secLine}
@@ -107,7 +128,7 @@ ${secLine}
 ${text}
 
 【读者关注（本轮实际可用的上下文）】
-${lines.length ? lines.join('\n') : '（暂无：读者没有划选、笔记、学习素材或提问记录）'}
+${lines.length ? lines.join('\n') : '（暂无：读者没有划选、笔记、学习素材、提问或回忆薄弱记录）'}
 
 请严格按下面的结构输出 JSON：
 {"question":"一个值得理解的问题；没有就留空字符串","focus":"这个问题想考什么","goal":"用一句简单的话说明这次练习要理解什么","excerpt":"从正文逐字复制的原句，找不到就留空","keyPoints":["回答应覆盖的要点"],"summary":"没有问题时的一句话章节总结"}`;
@@ -142,7 +163,7 @@ export function normalizeGuide(data) {
  * 开始一次章节理解引导：读章节正文 → 带上读者关注 → AI 只出 1 个问题（或 summary）。
  * phase：idle → asking → awaiting（问题为空时 summary）；失败退回 idle 并抛错。
  */
-export async function startChapterGuide({ bookId, chapterIndex, chapterTitle, bookTitle, anchor, annotations = [], chat = [], onPhase } = {}) {
+export async function startChapterGuide({ bookId, chapterIndex, chapterTitle, bookTitle, anchor, annotations = [], chat = [], weakPoints = [], onPhase } = {}) {
   if (!bookId) throw new LLMError('缺少书籍信息，无法开始理解引导', 'config');
   const index = Number.isInteger(Number(chapterIndex)) ? Number(chapterIndex) : 0;
   const id = ++runId;
@@ -156,7 +177,7 @@ export async function startChapterGuide({ bookId, chapterIndex, chapterTitle, bo
     const { text, headings } = await readChapterBody(index);
     if (!text) throw new LLMError('这一章没有可读的正文，换一章再试', 'other');
     const win = contextWindow(text, { anchor });
-    const signals = buildGuideSignals({ annotations, chat, chapterTitle });
+    const signals = buildGuideSignals({ annotations, chat, chapterTitle, weakPoints });
     guideState.signals = signals;
     const { data } = await llmClient.chatJSON({
       messages: buildGuideMessages({
