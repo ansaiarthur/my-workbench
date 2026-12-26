@@ -2,7 +2,7 @@
 import { storage } from '../../lib/storage.js';
 import { librarySettings as settings } from './settings.js';
 import { llmClient, LLMError, friendlyError } from '../../lib/llmClient.js';
-import { $, esc, toast, modal, closeModal, setModalFoot, fmtTime, uid } from '../../lib/ui.js';
+import { $, esc, toast, modal, closeModal, setModalFoot, fmtTime, uid, confirmBox } from '../../lib/ui.js';
 import { backupProvider } from '../../lib/backupProvider.js';
 import { state, bus, data, currentBookTitle } from './state.js';
 import {
@@ -684,34 +684,15 @@ export function mountSettings(root) {
       <div class="set-head">
         <div class="set-head-main">
           <h2 class="set-title">设置</h2>
-          <p class="set-sub">AI 连接、联网搜索、陪读与数据备份；修改后自动保存。</p>
+          <p class="set-sub">AI 模型 · 联网与工具权限 · 本地数据与隐私 · 数据备份与恢复 · 索引与性能；修改后自动保存。</p>
         </div>
       </div>
       <div class="set-sheet card">
-        <section class="set-group">
+        <!-- 阶段 8：设置按用途组织（任务书 8.5）。高频项在前，不常用的高级项折叠；配置项的实际作用不变。 -->
+        <section class="set-group" id="setGroupAi">
           <div class="set-group-info">
-            <h3 class="set-group-title">连接链路</h3>
-            <p class="set-group-desc">默认经本地服务转发，不受 CORS 与混合内容影响；直连需模型服务端放行来源。</p>
-          </div>
-          <div class="set-group-body">
-            <div class="set-link-row">
-              <div class="seg set-seg">
-                <button data-act="link" data-v="proxy" class="${s.linkMode === 'proxy' ? 'on' : ''}">本地代理（推荐）</button>
-                <button data-act="link" data-v="direct" class="${s.linkMode === 'direct' ? 'on' : ''}">直连</button>
-              </div>
-              <span class="pill on">当前：${esc(llmClient.linkLabel())}</span>
-            </div>
-            <div class="set-presets">
-              <span class="set-presets-label">一键预填端点</span>
-              <div class="set-presets-list">${Object.keys(PRESETS).map(k => `<button class="btn sm" data-act="preset" data-k="${k}">${({ ollama: 'Ollama', lmstudio: 'LM Studio', vllm: 'vLLM', deepseek: 'DeepSeek', openrouter: 'OpenRouter' })[k]}</button>`).join('')}</div>
-            </div>
-          </div>
-        </section>
-
-        <section class="set-group">
-          <div class="set-group-info">
-            <h3 class="set-group-title">对话模型</h3>
-            <p class="set-group-desc">OpenAI 格式 /chat/completions 接口，兼容 Ollama、LM Studio、vLLM 与在线服务。</p>
+            <h3 class="set-group-title">AI 模型</h3>
+            <p class="set-group-desc">最常用：填 Base URL 与模型名即可开始。OpenAI 格式 /chat/completions 接口，兼容 Ollama、LM Studio、vLLM 与在线服务。</p>
           </div>
           <div class="set-group-body">
             <div class="set-group-tools"><button class="btn sm" data-act="test-chat">测试连接</button></div>
@@ -721,19 +702,50 @@ export function mountSettings(root) {
             </div>
             <div class="set-fields set-fields--key">
               <label class="field"><span>API Key（只存本机）</span><input id="chatKey" type="password" value="${esc(s.chat.apiKey)}" placeholder="本地模型可留空"></label>
-              <label class="field"><span>温度</span><input id="chatTemp" type="number" step="0.1" min="0" max="2" value="${s.chat.temperature}"></label>
-            </div>
-            <div class="set-fields set-fields--token">
-              <label class="field"><span>最大输出 token</span><input id="chatMax" type="number" min="128" max="32768" value="${s.chat.maxTokens}"></label>
             </div>
             <div id="chatTestMsg" class="hint set-test-msg"></div>
+            <details class="set-adv">
+              <summary>高级：连接链路 / 一键预填端点 / 采样参数</summary>
+              <div class="set-adv-body">
+                <div class="set-link-row">
+                  <div class="seg set-seg">
+                    <button data-act="link" data-v="proxy" class="${s.linkMode === 'proxy' ? 'on' : ''}">本地代理（推荐）</button>
+                    <button data-act="link" data-v="direct" class="${s.linkMode === 'direct' ? 'on' : ''}">直连</button>
+                  </div>
+                  <span class="pill on">当前：${esc(llmClient.linkLabel())}</span>
+                </div>
+                <p class="hint">默认经本地服务转发，不受 CORS 与混合内容影响；直连需模型服务端放行来源。</p>
+                <div class="set-presets">
+                  <span class="set-presets-label">一键预填端点</span>
+                  <div class="set-presets-list">${Object.keys(PRESETS).map(k => `<button class="btn sm" data-act="preset" data-k="${k}">${({ ollama: 'Ollama', lmstudio: 'LM Studio', vllm: 'vLLM', deepseek: 'DeepSeek', openrouter: 'OpenRouter' })[k]}</button>`).join('')}</div>
+                </div>
+                <div class="set-fields set-fields--key">
+                  <label class="field"><span>温度</span><input id="chatTemp" type="number" step="0.1" min="0" max="2" value="${s.chat.temperature}"></label>
+                  <label class="field"><span>最大输出 token</span><input id="chatMax" type="number" min="128" max="32768" value="${s.chat.maxTokens}"></label>
+                </div>
+              </div>
+            </details>
+            <details class="set-adv">
+              <summary>高级：AI 陪读（章节结束时自动出题）</summary>
+              <div class="set-adv-body">
+                <p class="hint">读完一章后，AI 会在右侧「陪读」面板问你几个问题，检查有没有读懂。每次提问都会调用一次模型。</p>
+                <label class="set-check"><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''}><span>章节结束时自动开始陪读</span></label>
+                <div class="set-fields set-fields--companion">
+                  <label class="field"><span>每次提问数量</span>
+                    <select id="compCount" class="inp">
+                      ${[2, 3].map(n => `<option value="${n}" ${(s.study?.trigger?.chapterEnd?.count || 3) === n ? 'selected' : ''}>${n} 个问题</option>`).join('')}
+                    </select></label>
+                </div>
+                <p class="hint set-under-hint">关掉后不会自动弹出；随时可以在「陪读」面板点「现在问我」手动开始。</p>
+              </div>
+            </details>
           </div>
         </section>
 
-        <section class="set-group">
+        <section class="set-group" id="setGroupNet">
           <div class="set-group-info">
-            <h3 class="set-group-title">联网搜索</h3>
-            <p class="set-group-desc">开启后模型可以在回答过程中自行联网搜索，由模型决定搜什么、搜几次，最多 4 轮。</p>
+            <h3 class="set-group-title">联网与工具权限</h3>
+            <p class="set-group-desc">联网搜索 / 网页抓取是否可用。开启后模型可自行决定搜什么、搜几次（最多 4 轮）。</p>
           </div>
           <div class="set-group-body">
             <label class="set-check"><input type="checkbox" id="webEnabled" ${s.webSearch?.enabled ? 'checked' : ''}><span>允许模型在回答时联网搜索</span></label>
@@ -741,34 +753,17 @@ export function mountSettings(root) {
               <label class="field"><span>Tavily API Key（可选，留空用 Bing）</span><input id="webTavily" type="password" value="${esc(s.webSearch?.tavilyKey || '')}" placeholder="tvly-..."></label>
             </div>
             <p class="hint set-under-hint">默认 Bing 无需 Key；填写 Tavily Key 检索质量更好。搜索由本机服务转发，只发送搜索词。</p>
+            <p class="hint set-under-hint">「可读章节」工具（read_chapter）始终可用：模型可按需读取某一章正文（每次 ≤6000 字），不是整本书检索。关闭联网只移除 web_search / web_fetch。</p>
           </div>
         </section>
 
-        <section class="set-group">
+        <section class="set-group" id="setGroupPrivacy">
           <div class="set-group-info">
-            <h3 class="set-group-title">AI 陪读</h3>
-            <p class="set-group-desc">读完一章后，AI 会在右侧「陪读」面板问你几个问题，检查有没有读懂。每次提问都会调用一次模型。</p>
-          </div>
-          <div class="set-group-body">
-            <label class="set-check"><input type="checkbox" id="compEnabled" ${s.study?.trigger?.chapterEnd?.enabled !== false ? 'checked' : ''}><span>章节结束时自动开始陪读</span></label>
-            <div class="set-fields set-fields--companion">
-              <label class="field"><span>每次提问数量</span>
-                <select id="compCount" class="inp">
-                  ${[2, 3].map(n => `<option value="${n}" ${(s.study?.trigger?.chapterEnd?.count || 3) === n ? 'selected' : ''}>${n} 个问题</option>`).join('')}
-                </select></label>
-            </div>
-            <p class="hint set-under-hint">关掉后不会自动弹出；随时可以在「陪读」面板点「现在问我」手动开始。</p>
-          </div>
-        </section>
-
-        <section class="set-group">
-          <div class="set-group-info">
-            <h3 class="set-group-title">索引与隐私</h3>
-            <p class="set-group-desc">索引只用于本书库内的全文搜索，不参与 AI 提问。</p>
+            <h3 class="set-group-title">本地数据与隐私</h3>
+            <p class="set-group-desc">本地优先存储；只有你发送 AI 请求时，本轮上下文才离开本机。</p>
           </div>
           <div class="set-group-body">
             <div class="set-note">
-              <p>导入时建立关键词索引，仅用于本书库内的全文搜索，不参与 AI 提问。</p>
               <p>本地数据不会自动上传。发送 AI 请求时，本轮输入及主动选择的上下文将发送到你配置的模型服务。请根据实际使用的模型服务了解其数据处理政策。</p>
               <p>每次提问的「本轮上下文」徽标会写明实际附带的内容：仅书名/元信息、选中段落、当前章节；是否联网也以徽标为准。API Key 只保存在本机设置里（浏览器本地存储与本地 data/settings），不写入服务端日志。</p>
             </div>
@@ -777,9 +772,9 @@ export function mountSettings(root) {
 
         <!-- P0-3：备份从全局侧栏下沉到图书馆自己的设置里。
              只备份图书馆的数据，不包含随手记等其它模块。 -->
-        <section class="set-group">
+        <section class="set-group" id="setGroupBackup">
           <div class="set-group-info">
-            <h3 class="set-group-title">备份与恢复</h3>
+            <h3 class="set-group-title">数据备份与恢复</h3>
             <p class="set-group-desc">只备份<b>图书馆模块</b>自己的数据：书籍文件、标注、书签、会话、技能模板、阅读统计与图书馆设置。不包含随手记等其它模块。</p>
           </div>
           <div class="set-group-body">
@@ -791,6 +786,19 @@ export function mountSettings(root) {
               <input type="checkbox" id="bkIncludeSecrets"> 备份中包含 API Key（默认不包含）
             </label>
             <div class="hint mt12" id="bkMsg">备份文件名格式：图书馆-v版本-年月日-时分.zip。默认导出会清空对话模型 API Key 与 Tavily Key；勾选后才写入备份文件（请勿把含密钥的备份分享给他人）。用不含密钥的备份恢复后，需要重新填写 API Key。</div>
+          </div>
+        </section>
+
+        <section class="set-group" id="setGroupIndex">
+          <div class="set-group-info">
+            <h3 class="set-group-title">索引与性能</h3>
+            <p class="set-group-desc">全文索引只用于本书库内的搜索，不参与 AI 提问。</p>
+          </div>
+          <div class="set-group-body">
+            <div class="set-note">
+              <p>导入时建立关键词索引（按书存于 data/library/index/），仅用于本书库内的全文搜索，不参与 AI 提问。</p>
+              <p>索引在导入时建立、可重建；搜索只加载最近用到的 3 本书，避免一次把整个书库的索引读进内存。</p>
+            </div>
           </div>
         </section>
       </div>
@@ -832,6 +840,10 @@ export function mountSettings(root) {
       inp.onchange = async () => {
         if (!inp.files[0]) return;
         const msg = $('#bkMsg');
+        /* 阶段 8：恢复是覆盖式替换（storage.importAll），重要操作先确认并说明影响 */
+        const yes = await confirmBox('从备份恢复图书馆？',
+          '将用备份里的数据替换当前图书馆数据（书籍、标注、书签、会话、技能、卡片、统计与设置）。此操作不可撤销，建议先导出当前备份。');
+        if (!yes) { msg.textContent = '已取消恢复'; return; }
         msg.textContent = '正在恢复…';
         try {
           const r = await backupProvider.import(inp.files[0]);

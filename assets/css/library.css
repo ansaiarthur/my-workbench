@@ -158,6 +158,8 @@ foliate-view {
 .ai-ctx-modes p { margin: 4px 0 0; line-height: 1.5; }
 .ai-msg-ctx { margin-top: 5px; padding-top: 4px; border-top: 1px dashed var(--border); }
 .ai-msg-ctx .ai-ctx-badge { background: var(--surface); }
+.gsearch-jump { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.gsearch-jump .hint { width: 100%; font-size: 11px; }
 
 /* AI 回答的 Markdown 排版：只用主题变量，深浅色自动跟随 */
 .msg.ai p { margin: 0 0 8px; }

@@ -299,6 +299,12 @@
 
 .set-btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* 阶段 8：设置页按用途分组；不常用的高级项用 <details> 折叠 */
+.set-adv { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
+.set-adv > summary { cursor: pointer; font-size: 12px; color: var(--text-2); user-select: none; }
+.set-adv > summary:hover { color: var(--accent); }
+.set-adv-body { padding-top: 10px; }
+
 @media (max-width: 1060px) {
   .lib-page .set-sheet { padding: 2px 18px; }
   .set-group {

@@ -458,6 +458,17 @@ export const data = {
     「当前章节正文（最多 6000 字，不是检索结果）」；思维导图预设「检索片段」→「用户问题」。
   - 验证：`npm run check` 全绿（32 文件 / 2161 断言，新增 `tools/aiContext.test.mjs` 60 条）；`_probe87` **39/0**
     （mock-llm `/__log` 真实 payload 对照）；回归 `_probe32/31/23/30/33` 一致；详见 `docs/PHASE-7-REPORT-20261226.md`。
+- **桌面端 UI 响应式与交互体验（阶段 8）**：
+  - Electron `minWidth 1100 → 900`（按 90 屏 UI 矩阵实测）；≤1023 时侧栏 216px → **64px 图标栏**（nav `title`）。
+  - 新 `tools/cdp-ui-matrix8.js`：1920/1440/1280/1024/900 × chenwu/shentan × 9 屏（首页 · 图书馆 5 Tab · 随手记 · 任务 · 阅读器 AI 区）
+    = **90/90**；`--widths=720` 18/18（200% 缩放等效）；90 张截图在 `screenshots/ui-matrix8/`（gitignore）；`_probe88` **44/0**。
+  - 交互：随手记回收 **5 秒撤销 Toast**；`manualSort` + `.note-sort-tag`「↕ 手动排序」角标；`Ctrl+K` 全库搜索底部
+    「在随手记/任务中搜索『xxx』」（`lib/crossSearch.js` 只传关键词；其它模块 Ctrl+K 也跳图书馆打开全库搜索；任务加搜索框）；
+    阅读器搜索跳转 1.2s 临时高亮 + 结果 `tabindex=0`/Enter；主题 `bg/ink` + 护眼标签 + `.ap-preview` 迷你预览。
+  - 统计页空态（顶部提示 + 近 7 天 / 阅读日历 / 卡片状态）；设置页 5 组（AI 模型 / 联网与工具权限 / 本地数据与隐私 /
+    数据备份与恢复 / 索引与性能）+ `<details>` 高级折叠 + 备份导入确认；弹窗焦点圈/Esc/焦点还原。
+  - 验证：`npm run check` 全绿（lint 314 / 32 文件 2161 断言）；`cdp-ui-matrix8` 90/90 + 720 zoom 18/18；`_probe88` 44/0；
+    回归 `_probe20/47/70/58/58b/59/63` 通过；详见 `docs/PHASE-8-REPORT-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。

@@ -240,12 +240,15 @@ function emptyState() {
 function cardHTML(n) {
   const kw = view.keyword.trim();
   const pin = n.pinned ? '<span class="note-pin" title="已置顶">📌 置顶</span>' : '';
+  /* 阶段 8：排序状态提示——「置顶」与「手动排序」分开显示，避免把拖过的便签误当成按时间排的 */
+  const sortTag = n.manualSort ? '<span class="note-sort-tag" title="已手动拖动排序（不是按更新时间自然排序）">↕ 手动排序</span>' : '';
   const body = renderNoteMarkdown(n.content || '', { highlight: kw });
   return `<article class="note-card${n.pinned ? ' is-pinned' : ''}" data-id="${esc(n.id)}" data-color="${esc(n.color)}">
     ${n.pinned ? '<span class="note-pinbar"></span>' : ''}
     <div class="note-card-head">
       ${n.title ? `<div class="note-title">${highlightPlain(n.title, kw)}</div>` : ''}
       ${pin}
+      ${sortTag}
     </div>
     <div class="note-content" data-act="notes-open">${body || '<span class="note-empty-text">（空）</span>'}</div>
     <div class="note-card-foot">
@@ -279,7 +282,7 @@ function listRowHTML(n) {
       <div class="note-row-preview">${highlightPlain(preview, kw) || '（空）'}</div>
     </div>
     <div class="note-row-side">
-      <span class="note-time" title="${esc(absTime(n.updatedAt))}">${inTrash ? '回收于 ' + esc(relTime(n.recycledAt)) : esc(relTime(n.updatedAt))}</span>
+      <span class="note-time" title="${esc(absTime(n.updatedAt))}${n.manualSort ? ' · 已手动排序' : ''}">${inTrash ? '回收于 ' + esc(relTime(n.recycledAt)) : esc(relTime(n.updatedAt))}</span>
       <div class="note-row-ops">${ops}</div>
     </div>
   </div>`;

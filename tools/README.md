@@ -31,6 +31,7 @@ CI：`.github/workflows/ci.yml`（push / PR 自动跑 lint、contracts、tests�
 | `zipStreamEval.js`（`npm run perf:zip`） | ZIP 流式解压评估（阶段 6） | 48MB 合成 deflate 条目，四个独立子进程对比 `inspect` / `full`（readZip）/ `perentry` / `stream`（createInflateRaw）的内存峰值；结果写 `docs/perf-zip-stream-20261226.json` |
 | `cdp-run.js` | 用 CDP 在真实时间跑探针页 | `node tools/cdp-run.js "<url>" [timeoutMs]`；需先启动 `node server.js`（默认 8761）与 Edge |
 | `cdp-ui-matrix.js` | 30 屏 UI 截图矩阵 + 横向溢出/JS 错误检查 | 1280/1440/1920 × 浅/深 × 5 Tab；输出 `screenshots/ui-optimization/` |
+| `cdp-ui-matrix8.js` | 阶段 8 全工作台 UI 验收矩阵 | 5 宽度（1920/1440/1280/1024/900）× 浅/深 × 9 屏（首页/图书馆 5 Tab/随手记/任务/阅读器 AI）= 90 屏；先空态断言再 seed 长文本数据；`--widths=720` 测 200% 缩放等效；`--no-shots` / `--quick`；输出 `screenshots/ui-matrix8/`（gitignore） |
 | `perf-baseline.js` | M1 性能基线采集（读 `performance` 埋点） | 结果见 `docs/perf-baseline-20261210.json`、`SELF-TEST.md` |
 | `mock-llm.js` | 本地 mock 模型服务 | 供 AI 流式/工具调用探针使用 |
 | `cleanup-orphan-index.js` | 清理没有对应书籍的索引孤儿 | 默认 dry-run，`--apply` 才真删 |

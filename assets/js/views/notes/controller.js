@@ -8,6 +8,7 @@ import { render, bindGlobalHandlers } from './noteEvents.js';
 import { loadNotes, commitDrop, recycleNote } from './noteActions.js';
 import { closeColumnPanel } from './columnPanel.js';
 import { configureDragHandlers } from './noteDrag.js';
+import { takeCrossSearch } from '../../lib/crossSearch.js';
 
 /* 拖拽落点提交 / 回收弧动作的接线（唯一一处把「拖拽 DOM 机制」与「数据操作」连起来） */
 configureDragHandlers({ onCommitDrop: commitDrop, onRecycle: recycleNote });
@@ -16,6 +17,9 @@ export function mount(el) {
   ns.root = el;
   ns.root.className = 'view';
   bindGlobalHandlers();
+  /* 阶段 8：从 Ctrl+K 面板「在随手记中搜索 xxx」跳来 → 用本模块自己的搜索框消费关键词 */
+  const cross = takeCrossSearch('notes');
+  if (cross) { view.keyword = cross; view.tag = ''; }
   render();
   /* 每次挂载都重新读库：切走再切回来时别的入口可能已经改过数据
      （比如设置页导入、或另一个标签页写入）。只 render 不重读会显示旧列表。 */

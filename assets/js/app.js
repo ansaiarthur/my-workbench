@@ -25,6 +25,8 @@ let current = null;
 let navToken = 0;
 /* 顶栏与快捷键需要知道「当前模块是否声明了全局搜索」 */
 let currentManifest = null;
+/* 阶段 8：在非搜索模块里按 Ctrl+K → 跳到图书馆并打开全库搜索面板 */
+let pendingGlobalSearch = false;
 
 async function route() {
   const raw = (location.hash.replace(/^#\//, '') || 'home').split('?')[0];
@@ -51,6 +53,10 @@ async function route() {
     if (typeof mod.mount !== 'function') throw new Error('模块缺少 mount() 导出');
     current = { manifest: entry.manifest, mod };
     mod.mount(root);
+    if (pendingGlobalSearch) {
+      pendingGlobalSearch = false;
+      setTimeout(() => window.dispatchEvent(new CustomEvent('wb:global-search')), 60);
+    }
     mark('mw:module-mount-end');
     measure('mw:module-mount', 'mw:route-start', 'mw:module-mount-end');
   } catch (err) {
@@ -76,9 +82,18 @@ function initGlobalKeys() {
   });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      if (!currentManifest?.globalSearch) return;
       e.preventDefault();
-      window.dispatchEvent(new CustomEvent('wb:global-search'));
+      if (currentManifest?.globalSearch) {
+        window.dispatchEvent(new CustomEvent('wb:global-search'));
+        return;
+      }
+      /* 阶段 8：其它模块里 Ctrl+K 也能用——跳到图书馆再打开全库搜索（跨模块只跳转，不共享数据） */
+      pendingGlobalSearch = true;
+      if ((location.hash || '').startsWith('#/library')) {
+        void route();
+      } else {
+        location.hash = '#/library';
+      }
     }
   });
 }

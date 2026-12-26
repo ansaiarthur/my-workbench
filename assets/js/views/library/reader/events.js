@@ -17,6 +17,7 @@ import { addAnnotation, hideSel, exportExcerpts, paintAllDocs } from './annotati
 import { readerKeys } from './keyboard.js';
 import { rs, LEFT_W, LEFT_RANGE, RIGHT_RANGE } from './readerState.js';
 import { refreshAiContextPanel } from '../ai.js';
+import { flashSearchHitSoon } from './searchFlash.js';
 
 export function bindEvents(root, { enterReader, leaveReader } = {}) {
   const onAct = async e => {
@@ -169,6 +170,8 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
         if (!ok) return;
       }
       try { await state.view?.goTo(t.dataset.href); } catch (err) { toast('跳转失败', 'warn'); }
+      /* 阶段 8：跳转后把命中词所在段落闪一下（约 1.2s），方便视觉定位 */
+      flashSearchHitSoon(state.searchQuery || '');
     }
   };
   /* 划词浮条在 #view 之外，必须单独绑，否则浮条上的高亮/笔记等按钮点了没反应 */
@@ -186,6 +189,17 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
   };
   root.onchange = e => {
     if (e.target.id === 'noteColor') { state.__noteColor = e.target.value; renderLeftBody(); }
+  };
+  /* 阶段 8：搜索结果键盘可达 —— 搜索框里 Enter 跳第一条；结果条目可 Tab 聚焦后 Enter 跳转 */
+  root.onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    if (e.target?.id === 'searchInput') {
+      const first = $('#searchResults [data-act="goto-search"]');
+      if (first) { e.preventDefault(); first.click(); }
+      return;
+    }
+    const item = e.target?.closest?.('[data-act="goto-search"]');
+    if (item) { e.preventDefault(); item.click(); }
   };
   /* 右栏拖拽调宽：松手才落盘（规格 3.4）。
      拖动过程中若页宽是 pct/full，正文要跟着重算——否则用户把侧栏拉宽后

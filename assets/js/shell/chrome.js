@@ -26,7 +26,7 @@ export function renderNav() {
       html.push(`<div class="nav-item is-planned" data-key="${esc(m.key)}" title="即将推出">
         <span class="nav-icon">${iconSvg(m.icon)}</span><span>${esc(m.title)}</span></div>`);
     } else {
-      html.push(`<a class="nav-item" href="#/${esc(m.key)}" data-key="${esc(m.key)}">
+      html.push(`<a class="nav-item" href="#/${esc(m.key)}" data-key="${esc(m.key)}" title="${esc(m.title)}">
         <span class="nav-icon">${iconSvg(m.icon)}</span><span>${esc(m.title)}</span></a>`);
     }
   }

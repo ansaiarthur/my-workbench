@@ -84,6 +84,7 @@
   color: var(--text-3);
   font-size: 13px;
 }
+.lib-page-stats .stats-empty-note { margin: 0 0 14px; font-size: 13px; color: var(--text-2); line-height: 1.7; }
 
 /* ---------- 右侧：复习指标列表 + 卡片状态条 ---------- */
 .lib-page-stats .stats-metrics {

@@ -134,7 +134,9 @@ function createWindow(port) {
     : { width: 1440, height: 900 };
   mainWindow = new BrowserWindow({
     ...bounds,
-    minWidth: 1100,
+    /* 阶段 8：最小宽度按实际 UI 测试定为 900（tools/cdp-ui-matrix8.js：900/1024/1280/1440/1920 × 浅/深 × 全模块
+       无横向溢出、关键操作可用；≤1023 时侧栏收成图标栏、阅读器左右栏转浮层）。原值 1100 与 CSS 断点 1023 不一致。 */
+    minWidth: 900,
     minHeight: 700,
     title: APP_NAME,
     backgroundColor: '#FAF9F7',

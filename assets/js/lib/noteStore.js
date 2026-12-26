@@ -139,6 +139,8 @@ function normalizeNote(raw) {
     color: COLORS.includes(n.color) ? n.color : COLORS[0],
     tags,
     pinned: n.pinned === true,
+    /* 阶段 8：是否手动拖动排序过（仅用于卡片角标区分「置顶」与「手动排序」，不参与排序键） */
+    manualSort: n.manualSort === true,
     /* order：手动拖拽排序的位置。用户要求「排列仅以手动拖拽为主，不按时间线分布」，
        所以它是主排序键。用数字而不是数组下标快照，重排时只需改受影响的两条。
        缺失时给 Number.MAX_SAFE_INTEGER，让老数据（没有 order）排在手动排过的后面，

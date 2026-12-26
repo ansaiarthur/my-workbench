@@ -87,6 +87,29 @@
 .ap-dot:hover { transform: scale(1.12); }
 .ap-dot.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 .ap-hint { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 11.5px; color: var(--text-3); }
+.ap-group-tag { font-style: normal; font-size: 10px; letter-spacing: 0; opacity: .8; }
+.ap-preview { border: 1px solid var(--border-2); border-radius: 7px; padding: 8px 10px; margin: 0 0 10px; background: var(--bg); color: var(--text); transition: background .12s, color .12s; }
+.ap-preview-k { display: block; font-size: 10px; opacity: .65; letter-spacing: .04em; margin-bottom: 3px; }
+.ap-preview-p { margin: 0; font-size: 13px; line-height: 1.55; font-family: serif; }
+.ap-preview-p::after { content: '  Aa'; color: var(--ap-accent, var(--accent)); font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 
 /* 左下角「检查更新」按钮下面的软件版本号小字 */
 .app-version { font-size: 11px; color: var(--text-3); text-align: center; line-height: 1.2; min-height: 13px; }
+
+/* ── 阶段 8：窄桌面窗口（≤1023）侧栏收成图标栏 ──
+   实测 900px 宽度下三栏 + 侧栏 216px 会让正文区只剩 684px；侧栏缩到 64px（图标 + title 提示），
+   正文区拿回 152px。不是手机/平板布局：只到桌面窗口最小宽度 900（Electron minWidth 同值）。 */
+@media (max-width: 1023px) {
+  :root { --sidebar-w: 64px; }
+  .sidebar { padding: 14px 8px 12px; }
+  .brand { justify-content: center; padding: 2px 0 14px; }
+  .brand-text { display: none; }
+  .nav-group { display: none; }
+  .nav-item { justify-content: center; padding: 10px 0; gap: 0; }
+  .nav-item > span:not(.nav-icon) { display: none; }
+  .sidebar-foot .btn-ghost.wide { font-size: 11px; padding: 6px 2px; line-height: 1.25; white-space: normal; gap: 0; }
+  .sidebar-foot .btn-ghost.wide svg { display: none; }
+  .app-version { display: none; }
+  .topbar { padding: 0 14px; }
+  .view { padding: 16px; }
+}

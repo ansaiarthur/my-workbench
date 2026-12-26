@@ -11,6 +11,8 @@ _mdshot2/
 preview-*.png
 # UI 优化截图矩阵（tools/cdp-ui-matrix.js 生成，可随时重跑，不入库）
 screenshots/ui-optimization/
+# 阶段 8 UI 验收矩阵（tools/cdp-ui-matrix8.js 生成，可随时重跑，不入库）
+screenshots/ui-matrix8/
 # 本地随手截的图，留着不动但不上传
 Github仓库.png
 

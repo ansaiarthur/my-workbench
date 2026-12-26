@@ -139,7 +139,7 @@ export function searchResultsHTML() {
   const page = Math.min(rs.searchPage, Math.max(0, pages - 1));
   const rows = list.slice(page * per, page * per + per);
   const q = esc(state.searchQuery);
-  return rows.map(r => `<div class="sr-item" data-act="goto-search" data-href="${esc(r.href)}" data-book="${esc(r.bookId)}">
+  return rows.map(r => `<div class="sr-item" role="button" tabindex="0" data-act="goto-search" data-href="${esc(r.href)}" data-book="${esc(r.bookId)}">
       ${r.bookTitle !== state.book?.title ? `<div class="c">《${esc(r.bookTitle)}》</div>` : ''}
       <div class="c">${esc(r.chapter)}</div>
       <div>${esc(r.excerpt).replace(new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), m => `<mark>${m}</mark>`)}</div>

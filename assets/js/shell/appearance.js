@@ -7,7 +7,7 @@
    面板挂在 body 上（absolute/fixed），因为 sidebar 是 flex + overflow 容器，
    面板留在里面会被裁掉。点面板外或按 Esc 关闭。 */
 import { $, esc, modal, closeModal, confirmBox, toast } from '../lib/ui.js';
-import { THEMES, applyTheme, currentTheme } from '../lib/theme.js';
+import { THEMES, THEME_GROUP_TAGS, applyTheme, currentTheme } from '../lib/theme.js';
 import { inspectLegacy, releaseLegacy } from '../lib/legacyCleanup.js';
 
 let panel = null;
@@ -56,13 +56,17 @@ function open() {
   panel.innerHTML = `
     <div class="ap-title">外观设置</div>
     <div class="ap-label">主题</div>
+    <div class="ap-preview" id="apPreview" aria-hidden="true">
+      <span class="ap-preview-k">阅读预览</span>
+      <p class="ap-preview-p">把注意力留给文本。</p>
+    </div>
     ${groups.map(g => `
       <div class="ap-group">
-        <span class="ap-group-name">${esc(g)}</span>
+        <span class="ap-group-name">${esc(g)} <em class="ap-group-tag">${esc(THEME_GROUP_TAGS[g] || '')}</em></span>
         <div class="ap-dots">
           ${THEMES.filter(t => t.group === g).map(t => `
             <button class="ap-dot${cur === t.id ? ' on' : ''}" data-theme-id="${esc(t.id)}"
-              title="${esc(t.name)}" aria-label="${esc(t.name)}"
+              title="${esc(t.name)} · ${esc(THEME_GROUP_TAGS[t.group] || '')}" aria-label="${esc(t.name)}"
               style="--swatch:${esc(t.color)}"></button>`).join('')}
         </div>
       </div>`).join('')}
@@ -72,10 +76,29 @@ function open() {
     <div class="ap-hint" style="margin-top:6px">数据已存到本地服务目录；这里清理浏览器里的旧副本。</div>`}`;
 
   document.body.appendChild(panel);
+  /* 阶段 8：迷你阅读预览 + 悬停色板先看（bg / ink 来自 theme.js，与 main.css 同值） */
+  const preview = panel.querySelector('#apPreview');
+  const setPreview = id => {
+    const t = THEMES.find(x => x.id === id) || THEMES[0];
+    if (!preview) return;
+    preview.style.background = t.bg;
+    preview.style.color = t.ink;
+    preview.style.borderColor = t.color;
+    preview.style.setProperty('--ap-accent', t.color);
+  };
+  setPreview(cur);
+  panel.addEventListener('mouseover', e => {
+    const dot = e.target.closest('[data-theme-id]');
+    if (dot) setPreview(dot.dataset.themeId);
+  });
+  panel.addEventListener('mouseout', e => {
+    if (e.target.closest?.('[data-theme-id]')) setPreview(currentTheme());
+  });
   panel.addEventListener('click', e => {
     const dot = e.target.closest('[data-theme-id]');
     if (!dot) return;
     applyTheme(dot.dataset.themeId);          // 内部会持久化并派发 wb:theme
+    setPreview(dot.dataset.themeId);
     const curEl = panel.querySelector('#apCurrent');
     if (curEl) curEl.textContent = nameOf(dot.dataset.themeId);
     syncActive();

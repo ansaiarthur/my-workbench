@@ -3,7 +3,7 @@
    包含：loadNotes（首屏/刷新，一次拉第一页 + summaryCounts）、refreshLists、commitDrop（拖拽落点 → 中间时间戳）、
    recycleNote / restoreNote / purgeNote / purgeAll、togglePin、delNote（+ 5 秒撤销 Toast showUndo）。
    渲染在 noteList.js；表单编辑在 noteEditor.js；拖拽 DOM 机制在 noteDrag.js。 */
-import { $, toast, confirmBox } from '../../lib/ui.js';
+import { $, esc, toast, confirmBox } from '../../lib/ui.js';
 import { noteStore } from '../../lib/noteStore.js';
 import { view, ns, NOTE_PAGE_SIZE } from './noteState.js';
 import { renderFilter, renderBody } from './noteList.js';
@@ -82,7 +82,8 @@ export async function commitDrop(ids, pos) {
   if (next && ts <= timeOf(next)) ts = timeOf(next) + 1;
 
   try {
-    await noteStore.saveNote({ ...src, updatedAt: new Date(ts).toISOString() });
+    /* manualSort：这张便签的次序是手动拖出来的（角标「手动排序」）；排序键仍是 updatedAt */
+    await noteStore.saveNote({ ...src, updatedAt: new Date(ts).toISOString(), manualSort: true });
     await refreshLists();
     toast('顺序已更新');
   } catch (e) {
@@ -97,7 +98,13 @@ export async function recycleNote(id) {
   try {
     await noteStore.recycle(id);
     await refreshLists();
-    toast(`已移到回收站（标记 #${noteStore.RECYCLE_TAG}）`, 'ok');
+    /* 阶段 8：回收弧松手回收后给 5 秒「撤销」Toast（不用模态确认框打断心流）。
+       撤销走 noteStore.restore（清 recycledAt + 只移除 #已回收 标签），数据与回收前一致。 */
+    showToastAction('已移到回收站', '撤销', async () => {
+      await noteStore.restore(id);
+      await refreshLists();
+      toast('已恢复', 'ok');
+    });
   } catch (e) { toast('回收失败：' + (e && e.message ? e.message : e), 'warn'); }
 }
 
@@ -159,22 +166,30 @@ export async function delNote(id) {
   } catch (e) { toast('删除失败：' + (e && e.message ? e.message : e), 'warn'); }
 }
 
-/* 撤销删除：把原记录重新写回（id 不变，等于原地恢复） */
-function showUndo(note) {
+/* 带「撤销」按钮的 Toast（阶段 8）：5 秒后自动消失；点撤销执行 onUndo。
+   回收 / 删除共用，不再各写一份计时器。 */
+function showToastAction(message, label, onUndo, ms = 5000) {
   const wrap = $('#toastWrap');
-  if (!wrap) { toast('已删除'); return; }
+  if (!wrap) { toast(message); return; }
   const el = document.createElement('div');
-  el.className = 'toast show';
-  el.innerHTML = `<span>已删除</span><button class="toast-undo">撤销</button>`;
+  el.className = 'toast show toast-undoable';
+  el.innerHTML = `<span>${esc(message)}</span><button class="toast-undo">${esc(label)}</button>`;
   wrap.appendChild(el);
-  const timer = setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 220); }, 5000);
+  const timer = setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 220); }, ms);
   el.querySelector('.toast-undo').addEventListener('click', async () => {
     clearTimeout(timer);
     el.remove();
-    try {
-      await noteStore.saveNote(note);
-      await loadNotes();
-      toast('已恢复', 'ok');
-    } catch (e) { toast('恢复失败：' + (e && e.message ? e.message : e), 'warn'); }
+    try { await onUndo(); }
+    catch (e) { toast('撤销失败：' + (e && e.message ? e.message : e), 'warn'); }
+  });
+  return el;
+}
+
+/* 撤销删除：把原记录重新写回（id 不变，等于原地恢复） */
+function showUndo(note) {
+  return showToastAction('已删除', '撤销', async () => {
+    await noteStore.saveNote(note);
+    await loadNotes();
+    toast('已恢复', 'ok');
   });
 }

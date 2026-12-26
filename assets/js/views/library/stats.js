@@ -240,6 +240,7 @@ export async function mountStats(root) {
       ${kpiHTML({ n: String(streakDays(daily)), u: '天' }, '连续阅读')}
       ${kpiHTML({ n: String(doneCount), u: '本' }, '已读完')}
     </div>
+    ${(!review.total && !study.count) ? `<div class="card stats-empty-note"><b>暂时没有复习记录。</b> 完成第一张复习卡片后，这里就会显示你的学习趋势。</div>` : ''}
 
     <div class="stats-row stats-row-main">
       <div class="card stats-chart-card">
@@ -257,7 +258,7 @@ export async function mountStats(root) {
         </div>
         <div class="stats-state-block">
           <div class="card-title">卡片状态</div>
-          ${cardStateHTML(cardStats)}
+          ${cardStats.total ? cardStateHTML(cardStats) : '<div class="empty">还没有卡片；在阅读器工具栏点「卡片」可以按章生成</div>'}
         </div>
         <div class="hint stats-note">正确率按 grade ≥ 3 计算；平均耗时只统计带 latencyMs 的复习记录。</div>
       </div>
@@ -286,11 +287,11 @@ export async function mountStats(root) {
         <div class="stats-more-grid">
           <section class="stats-subcard">
             <div class="card-title">近 7 天时长</div>
-            <div class="stats-chart">${barsSVG(daily)}</div>
+            <div class="stats-chart">${week > 0 ? barsSVG(daily) : '<div class="stats-chart-empty">暂无近 7 天阅读时长</div>'}</div>
           </section>
           <section class="stats-subcard">
             <div class="card-title">阅读日历（近 12 周）</div>
-            <div class="stats-heat">${heatSVG(daily)}</div>
+            <div class="stats-heat">${activeDays > 0 ? heatSVG(daily) : '<div class="stats-chart-empty">暂无阅读日历记录</div>'}</div>
           </section>
           <section class="stats-subcard">
             <div class="card-title">按书分布</div>
