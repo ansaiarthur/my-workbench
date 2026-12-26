@@ -34,6 +34,7 @@
 | **`docs/LIBRARY-AI-PHASE-1…7-REPORT-20261226.md`** | **图书馆 AI 学习体验重构阶段 1–7 报告**：引导 / 费曼 / 卡片来源 / 记忆强化引擎 / 首页·阅读器入口 / 学习档案·周总结 / 完整 UI 回归 |
 | **`docs/LIMITATIONS-FIX-20261226.md`** | **已知限制优先修复 4 项**：dataStore rename 重试、reader 监听去重、过时探针 23/81、薄弱点信号 |
 | **`docs/requirements/`** | **已完成任务书归档**：工程优化任务书 + 图书馆 AI 需求文档（文首「已完成并归档」状态；含 `README.md` 索引） |
+| **`docs/0.2.0-发布说明-20261226.md`** | **v0.2.0 发布说明**（2026-12-26）：工程优化 0–9 + 图书馆 AI 0–7 汇总；GitHub Release https://github.com/ansaiarthur/my-workbench/releases/tag/v0.2.0 |
 | `SELF-TEST.md` | 自测清单与探针说明 |
 | `变更说明-20261211.md`（已归档到 `过期文件/`） | 历史逐次改动日志 |
 
