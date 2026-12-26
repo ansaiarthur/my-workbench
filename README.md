@@ -564,6 +564,12 @@ export const data = {
   - `cdp-ui-matrix8 --no-shots` **全量 90/90**（5 宽度 1920–900 × 浅/深 × 9 屏，0 exception / 0 log error）；广泛回归 34 探针通过。
   - 验证：`npm run check` 全绿（lint 346 / 42 文件 2469 断言）；`_probe23` / `_probe81` 既有失败（基线复现，探针过时）；
     详见 `docs/LIBRARY-AI-PHASE-7-REPORT-20261226.md`。**图书馆 AI 学习体验重构阶段 0–7 全部完成**。
+- **已知限制 · 优先修复 4 项（2026-12-26）**：
+  - `dataStore.atomicWrite/atomicWriteStream` 的 rename 加有限退避重试（EPERM/EBUSY/EACCES，20/50/100/200ms，最多 5 次尝试）；
+  - `reader/events.js` 的 resize / root click / root wheel 改命名 handler + 先 remove 再 add（不再随 `enterReader` 重复挂）；
+  - 更新过时探针 `_probe23`（guide 预设已移除 → mine-old）、`_probe81`（books/chunks 走服务端 + 完整导出 → 42/0）；
+  - `chapterGuide.buildWeakPointSignals` + `guideUI`：cards 的 lapses/partialCount/lastOutcome → 引导 signals 的 `weakPoints` → prompt / 上下文徽标。
+  - 验证：lint 348 / 42 文件 **2486** 断言；`_probe97` 5/0、`_probe98` 7/0；详见 `docs/LIMITATIONS-FIX-20261226.md`。
 
 > **迁移已完成**：方案与阶段划分见 [`docs/DATA-MIGRATION.md`](docs/DATA-MIGRATION.md)；
 > 性能与桌面化约束见 [`docs/PERF-CONTRACT.md`](docs/PERF-CONTRACT.md)。
