@@ -209,6 +209,8 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
   };
   /* 划词浮条在 #view 之外，必须单独绑，否则浮条上的高亮/笔记等按钮点了没反应 */
   root.onclick = onAct;
+  /* 每次 enterReader 都会重新 bindEvents：命名 handler + 先 remove 再 add，避免监听越挂越多 */
+  root.removeEventListener('wheel', maybeWheelTurn);
   root.addEventListener('wheel', maybeWheelTurn, { passive: false });
   const selBar = $('#selBar');
   if (selBar) selBar.onclick = onAct;
@@ -281,12 +283,11 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
     window.addEventListener('pointerup', up, { once: true });
   };
   /* 窗口尺寸变化时，pct/full 模式的正文要按新的可用宽度重算 */
-  window.addEventListener('resize', () => reflowWidth());
+  window.removeEventListener('resize', onWindowResize);
+  window.addEventListener('resize', onWindowResize);
   /* 点阅读区空白处收起工具栏下拉 */
-  root.addEventListener('click', e => {
-    const menu = document.getElementById('tbMenu');
-    if (menu?.open && !e.target.closest('.tb-menu')) menu.open = false;
-  });
+  root.removeEventListener('click', onRootClick);
+  root.addEventListener('click', onRootClick);
   document.removeEventListener('keydown', readerKeys);
   document.addEventListener('keydown', readerKeys);
   window.removeEventListener('wb:theme', onThemeChange);
@@ -294,6 +295,14 @@ export function bindEvents(root, { enterReader, leaveReader } = {}) {
 }
 
 function onThemeChange() { paintAllDocs(); renderPanes(); }
+
+/* 命名 handler（模块级）：bindEvents 每次 enterReader 都会被调用一次——
+   匿名函数无法 remove，resize / click / wheel 监听会随开书次数越挂越多。 */
+function onWindowResize() { reflowWidth(); }
+function onRootClick(e) {
+  const menu = document.getElementById('tbMenu');
+  if (menu?.open && !e.target.closest('.tb-menu')) menu.open = false;
+}
 
 export async function doSearch() {
   if (!state.searchQuery.trim()) { state.searchResults = []; }
